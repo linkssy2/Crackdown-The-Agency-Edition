@@ -2,9 +2,17 @@
 
 [Project home](../README.md) · [Linux requirements](LINUX.md) · [Controls](../CONTROLS.md)
 
-Extract the entire Windows x64 ZIP or native Linux x86-64 archive into a new writable folder. Keep the included compiler and support folders together with the launcher. Allow **10 GB of free space** beyond your original game files, plus room for saves and caches.
+If you downloaded the [Windows or Linux release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/latest), extract the entire archive into a new writable folder and skip to [Gather your files](#gather-your-files). If you cloned the project or used **Code → Download ZIP**, follow the main branch instructions below. Keep the included compiler and support folders together with the launcher. Allow **10 GB of free space** beyond your original game files, plus room for saves and caches.
 
 On Linux, choose a native filesystem such as ext4 that allows executables. In WSL, use your Linux home directory. Windows-mounted drives can lack the atomic rename operation that setup needs to finish.
+
+## Install from the main branch
+
+1. Extract the source ZIP or open your clone in a writable folder. Leave the installer scripts with the rest of the project.
+2. On **Windows**, double-click `Install Crackdown.cmd`. On **Linux**, run `bash install.sh` with Bash, curl, tar, sha256sum and Python 3.10+ available.
+3. Open the newly created **Crackdown Windows** or **Crackdown Linux** folder. Use the `assets/` folder and `recomplauncher.json` inside it. The top-level source manifest is a build input.
+
+The installer fetches only the platform package from the 0.1.0 release and verifies its SHA-256 before extraction. For offline setup, place that exact ZIP or tar.gz beside the installer with its original filename. Existing installation folders are left alone. If your system blocks scripts, use the [platform release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.0) directly.
 
 ## Gather your files
 

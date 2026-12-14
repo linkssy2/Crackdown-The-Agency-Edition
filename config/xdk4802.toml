@@ -1,0 +1,196 @@
+# Unknown optional wrappers retain explicit traps. Layout gaps fail closed in XDK_REQUIRE.
+[symbols]
+D3DDevice_CreateVertexShader = 0
+D3DDevice_CreatePixelShader = 0
+# Extended host counters are under test; original diagnostic wrappers remain active.
+D3DQuery_Issue = 0
+D3DQuery_GetData = 0
+D3DDevice_DrawVertices = 0x826B9C08
+D3DDevice_DrawIndexedVertices = 0x826B9FF8
+D3DDevice_DrawVerticesUP = 0
+D3DDevice_DrawIndexedVerticesUP = 0
+# 8270D1A4 calls BeginVertices, copies into its return, then ends via device+3314.
+D3DDevice_BeginVertices = 0x826B91E0
+D3DDevice_BeginIndexedVertices = 0x826B96D0
+D3DDevice_ClearF = 0x826C04A0
+D3DDevice_Resolve = 0x826BE578
+# Histogram caller825AA16C directly uses the internal(face,level) lock, bypassing LockRect.
+D3DTexture_Lock2D = 0x826AE1C0
+D3DDevice_BeginTiling = 0x826BD488
+D3DDevice_EndTiling = 0x826BDA38
+D3DDevice_SetPredication = 0x826BD300
+D3DDevice_SetViewport = 0x826B1C60
+# Title brightness caller823B2DF0; native converter826C4E90, device LUT3924.
+D3DDevice_SetGammaRamp = 0x826B2508
+D3DDevice_Swap = 0x826BCA98
+D3D_MakeSpace = 0x826BB408
+D3D_WaitForGpu = 0x826BBEE0
+D3D_InterruptHandler = 0x826BB720
+D3D_CreateHardwareThreads = 0x826CE5A0
+XAudioInitialize = 0x82A49E50
+XAudioCreateSourceVoice = 0x82A4A030
+XAudioCreateSubmixVoice = 0x82A4A090
+XAudioCreateSubmixVoiceInner = 0x82A544F8
+XAudioGetMasteringVoice = 0x82A49FA8
+XAudioVoice_AddRef = 0x82A49648
+XAudioVoice_Release = 0x82A496B0
+XAudioVoice_SetEffectState = 0x82A49718
+XAudioVoice_SetEffectParam = 0x82A497E8
+XAudioVoice_GetEffectParam = 0x82A49778
+XAudioVoice_SetVoiceOutput = 0x82A49858
+XAudioVoice_SetVoiceOutputVolume = 0x82A498B0
+XAudioVoice_GetVoiceState = 0x82A49908
+XAudioVoice_Stop = 0x82A49AC0
+XAudioVoice_SetVolume = 0x82A49C88
+XAudioSourceVoice_SubmitPacket = 0x82A49960
+XAudioSourceVoice_FlushPackets = 0x82A499C0
+XAudioSourceVoice_Start = 0x82A49A78
+XAudioSourceVoice_StartInner = 0x82A53EE8
+XAudioSourceVoice_Discontinuity = 0x82A49B18
+XAudioSourceVoice_GetPacketPosition = 0x82A49B80
+XAudioSourceVoice_SetPacketPosition = 0x82A49BD8
+XAudioSourceVoice_SetPacketLoopCount = 0x82A49C30
+XAudioSourceVoice_SetPitch = 0x82A49D00
+XAudioSourceVoice_SetFrequencyScale = 0x82A49D78
+XAudioVoice_SetVoiceFormat = 0x82A49DF0
+
+[layout]
+# Query ABI: 826C0B54, 826C0D50/54, and 826C0E64..826C0F54.
+Query_Device = 0
+Query_Type = 4
+Query_ResultWords = 4
+# Draw constant uploads and register shadows; draw-functions.txt and layout-candidates.json.
+Device_ConstantsDirty = 0
+Device_FetchConstants = 0x400
+Device_VsConstants = 0x700
+Device_BoolConstants = 0x2700
+# State block save/restore: 826C4488..826C4494 and 826C45D0..826C45DC.
+Device_LoopConstants = 0x2720
+Device_Reg2000 = 0x2800
+# Screen scissor setter 826B1C24/28: registers 2081/2082 at +2844/+2848.
+Device_Reg2080 = 0x2840
+Device_Reg2100 = 0x284C
+Device_Reg2180 = 0x28A0
+Device_Reg2200 = 0x28B4
+Device_Reg2280 = 0x28E4
+Device_Reg2300 = 0x2938
+Device_Reg2380 = 0x29D0
+# WaitForGpu and MakeSpace read these fields.
+Device_Writeback = 0x2A10
+Device_Fence = 0x2A1C
+Device_GammaRamp = 0x3924
+Device_GpuFlags = 0x2A3D
+# 826BB178..826BB198: bit 2 writes CPU fences; every kick advances by two.
+Device_GpuFlagCpuFences = 4
+Device_KickFences = 1
+Device_RingWrite = 0x30
+Device_RingSegmentEnd = 0x34
+Device_RingLimit = 0x38
+# Ring allocation 826BBBE8 and rotation 826BA890.
+Device_RingBase = 0x38C0
+Device_RingEnd = 0x38C4
+Device_RingSegment = 0x38C8
+Device_RingSegmentStart = 0x38D8
+# 826CE5B0..826CE5B8 skips hardware worker creation when bit 8 is set.
+Device_CreateFlags = 0x5598
+Device_NoHardwareThreads = 0x100
+# SetIndices, SetRenderTarget[0..3], SetDepthStencilSurface, stream setter and shader setters.
+Device_IndexBuffer = 0x2F7C
+Device_RenderTargets = 0x2F80
+Device_DepthStencil = 0x2F90
+Device_StreamStrides = 0x2FD8
+Device_PixelShader = 0x307C
+Device_VertexShader = 0x3080
+Device_VertexDeclaration = 0x2D14
+Device_VerticesEnd = 0x3314
+# Texture binding 826B1F18 and vertex fetch construction 826C6020/826C606C.
+Texture_FetchConstant = 0x1C
+VertexDeclaration_Count = 0x18
+VertexDeclaration_Elements = 0x34
+# Indexed draw 826BA2B0..826BA338.
+IndexBuffer_Format = 0
+IndexBuffer_Address = 0x18
+IndexBuffer_Endian = 29
+# Container headers checked in RTWUberShader.bin and boundshaders.bsh.
+# Vertex object creation 826B3650..826B3744; embedded header at +368, physical code at +20.
+Shader_Magic = 0x102A11
+Shader_Info = 0x18
+ShaderInfo_Code = 0
+ShaderInfo_CodeSize = 4
+ShaderInfo_ProgramControl = 8
+ShaderInfo_ContextMisc = 0xC
+ShaderInfo_Interpolators = 0x14
+VertexInfo_Skip = 0x18
+VertexInfo_ElementCount = 0x1C
+# 826C67D8 counts exports from ShaderInfo_Interpolators >> 5, not info+20.
+VertexInfo_Elements = 0x24
+PixelInfo_Inputs = 0x20
+VertexShader_Code = 0x20
+VertexShader_Container = 0x368
+VertexShader_LiteralBase = 0x20
+VertexShader_Literals = 0x368
+PixelShader_Code = 0x18
+PixelShader_Container = 0x28
+PixelShader_LiteralBase = 0x18
+PixelShader_Literals = 0x28
+# Vblank worker 826BC2D0: queue, counter, callback and critical section.
+Device_VblankCallback = 0x3F28
+Device_VblankCount = 0x3F2C
+Device_Swaps = 0x3F40
+Device_FlipQueue = 0x3F44
+Device_VblankLock = 0x3FD0
+# Tiling routines and viewport extent.
+PredicatedTilingReplay = 1
+Device_TilingFlags = 0x2A3C
+Device_TilingOn = 0x20
+Device_TileCount = 0x30B4
+Device_TileRects = 0x30B8
+Device_TileRectsAligned = 0x31A8
+Device_TileRectsAlignedStride = 8
+Device_TilingTargets = 0x309C
+Device_TilingExtent = 0x3264
+# Voice wrapper virtual slots in audio-wrappers.txt.
+XAudioVoiceSlot_AddRef = 4
+XAudioVoiceSlot_Release = 8
+XAudioVoiceSlot_SetEffectState = 0x18
+XAudioVoiceSlot_SetEffectParam = 0x20
+XAudioVoiceSlot_GetEffectParam = 0x1C
+XAudioVoiceSlot_SetVoiceOutput = 0x24
+XAudioVoiceSlot_SetVoiceFormat = 0x58
+XAudioVoiceSlot_SetVoiceOutputVolume = 0x28
+XAudioVoiceSlot_GetVoiceState = 0x30
+XAudioVoiceSlot_Stop = 0x3C
+XAudioVoiceSlot_SetVolume = 0x5C
+XAudioVoiceSlot_GetFormat = 0x40
+XAudioSourceSlot_SubmitPacket = 0x1C
+XAudioSourceSlot_SubmitBuffer = 0x24
+XAudioSourceSlot_Discontinuity = 0x38
+XAudioSourceSlot_GetPacketPosition = 0x3C
+XAudioSourceSlot_SetPacketPosition = 0x40
+XAudioSourceSlot_SetPacketLoopCount = 0x48
+XAudioSourceSlot_SetPitch = 0x60
+XAudioSourceSlot_SetFrequencyScale = 0x68
+XAudio_VoiceSourcePart = 0x4C
+# Source initialization 82A536FC, 82A53740.
+XAudio_SourceDoneCallback = 0x50
+XAudio_SourceDoneContext = 0x58
+# 82A533F8/FC forwards init+48 to common init+1C, consumed by SetVoiceOutput at82A5C2EC.
+XAudio_SourceOutput = 0x48
+# A null per-output map requests the 4802 automatic channel matrix; nonnull empty maps stay empty.
+XAudio_DefaultMap = 1
+# Native output/source gain ramps, stop fades and restart cursor; live acceptance remains scene-specific.
+XAudio_OutputRamp = 1
+XAudio_SourceXma = 4
+# Mixer dispatch 82056CF8: type 0 loads floats, type 2 unsigned bytes; stride table 82055E50.
+XAudio_SourceFloat = 0
+XAudio_SourcePcm8 = 2
+# 82A55008 copies packet context; 82A58AAC passes it to the completion callback.
+XAudio_PacketContext = 0x54
+# PCM SetPacketPosition82A58574 reads a BE32 byte offset through its second argument.
+XAudio_PacketPositionPointer = 1
+# 82A54160/68 construct a 48000 Hz submix regardless of init+4.
+XAudio_SubmixFixedRate = 48000
+# 8225C858 supplies the seven-entry effect factory table through initialization +4.
+XAudio_InitializeEffects = 4
+# Reverb param0 at82A4C49C consumes packed48B native fields (density fraction, room size in meters).
+XAudio_ReverbNative = 1

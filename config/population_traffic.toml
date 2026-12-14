@@ -1,0 +1,110 @@
+# Allocate before the title sizes its traffic grid and initializes the actor list.
+[[hook]]
+at = 0x823357C0
+after = true
+call = "PrepareTrafficGrid"
+regs = ["r11"]
+
+[[hook]]
+at = 0x82332A28
+after = true
+call = "TrafficActorStart"
+regs = ["r3"]
+
+[[hook]]
+at = 0x82332A64
+after = true
+call = "TrafficSlotCount"
+regs = ["r11"]
+
+[[hook]]
+at = 0x82332AAC
+after = true
+call = "TrafficSlotCount"
+regs = ["r11"]
+
+[[hook]]
+at = 0x82332AC4
+after = true
+call = "TrafficActorEnd"
+regs = ["r11"]
+
+[[hook]]
+at = 0x82332AE8
+after = true
+call = "TrafficActorLast"
+regs = ["r11"]
+
+[[hook]]
+at = 0x82332C60
+after = true
+call = "TrafficSetupTable"
+regs = ["r9"]
+
+# The active and free lists share one array. Gate new slots on live Max distance.
+[[hook]]
+at = 0x82333330
+call = "AdmitExtraTraffic"
+regs = ["r9", "r30"]
+on_true = 0x82333334
+
+[[hook]]
+at = 0x82333338
+after = true
+call = "TrafficSpawnTable"
+regs = ["r7"]
+
+[[hook]]
+at = 0x82333654
+after = true
+call = "TrafficRetireTable"
+regs = ["r5", "r7"]
+
+[[hook]]
+at = 0x82332FA0
+after = true
+call = "TrafficUpdateTable"
+regs = ["r28", "r29"]
+
+# The opaque and faded queues grow from opposite ends. Includes both secondary passes.
+[[hook]]
+at = 0x823332AC
+after = true
+call = "TrafficQueueStart"
+regs = ["r10"]
+
+[[hook]]
+at = 0x823332E4
+after = true
+call = "TrafficQueueLast"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82331D7C
+after = true
+call = "TrafficQueueReader"
+regs = ["r31"]
+
+[[hook]]
+at = 0x82331DD0
+after = true
+call = "TrafficQueueReader"
+regs = ["r31"]
+
+[[hook]]
+at = 0x82331E24
+after = true
+call = "TrafficQueueReader"
+regs = ["r31"]
+
+[[hook]]
+at = 0x823BE0EC
+after = true
+call = "TrafficQueueReader"
+regs = ["r31"]
+
+[[hook]]
+at = 0x823BE13C
+after = true
+call = "TrafficQueueReader"
+regs = ["r31"]

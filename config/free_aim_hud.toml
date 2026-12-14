@@ -1,0 +1,101 @@
+# Direct-ray cache freshness and HUD-only selection. Native targeting getters remain unchanged.
+# Fresh exact-hit capture and optional diagnostics. No targeting/damage state changes.
+[[hook]]
+at = 0x82494734
+call = "TraceFreeAimHit"
+regs = ["r1", "r3", "r31"]
+
+[[hook]]
+at = 0x8249474C
+call = "TraceFreeAimHit"
+regs = ["r1", "r3", "r31"]
+
+[[hook]]
+at = 0x82577268
+call = "BeginFreeAimRay"
+regs = ["r3"]
+
+[[hook]]
+at = 0x825778C8
+call = "MarkFreeAimRay"
+regs = ["r1", "r29"]
+
+# Native part-icon and vehicle-occupant health queries only.
+[[hook]]
+at = 0x823F4420
+call = "SelectFreeAimSprite"
+regs = ["r11", "r31"]
+
+# Split only the selected leg icon's shared quad. All other draws run unchanged.
+[[hook]]
+at = 0x823D1508
+call = "DrawFreeAimLegs"
+regs = ["r1", "r3", "r4", "r5", "r6", "r7", "r30"]
+on_true = 0x823D150C
+
+[[hook]]
+at = 0x823F4478
+call = "RestoreFreeAimCarTint"
+regs = ["r31"]
+
+# Keep the selected part pulse when a soft hover has no hard lock mask.
+[[hook]]
+at = 0x823F4818
+call = "PreserveFreeAimPartTint"
+regs = ["r3", "r24", "r29", "r28"]
+
+[[hook]]
+at = 0x823F4CFC
+call = "FreeAimPartPresent"
+regs = ["r3"]
+
+[[hook]]
+at = 0x823F4D1C
+call = "FreeAimPartIndex"
+regs = ["r3"]
+
+[[hook]]
+at = 0x823F4D3C
+call = "FreeAimPartPresent"
+regs = ["r3"]
+
+[[hook]]
+at = 0x823F4D5C
+call = "FreeAimPartEntity"
+regs = ["r3"]
+
+# The vehicle layout binds five of the six shared part sprites.
+[[hook]]
+at = 0x823F51A0
+call = "ClearFreeAimCarMarker"
+regs = ["r31"]
+
+[[hook]]
+at = 0x823F5D98
+call = "FreeAimPartIndex"
+regs = ["r3"]
+
+[[hook]]
+at = 0x823F5DB4
+call = "FreeAimPartPresent"
+regs = ["r3"]
+
+[[hook]]
+at = 0x823F5580
+call = "SelectFreeAimHud"
+regs = ["r3"]
+
+[[hook]]
+at = 0x823F5620
+call = "SelectFreeAimHud"
+regs = ["r3"]
+
+[[hook]]
+at = 0x823F59F4
+call = "SelectFreeAimHud"
+regs = ["r3"]
+
+[[hook]]
+at = 0x823F5D50
+call = "SelectFreeAimHud"
+regs = ["r3"]

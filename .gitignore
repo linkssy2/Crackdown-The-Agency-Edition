@@ -1,0 +1,55 @@
+# Personal installation and extracted game files
+/Crackdown Windows/
+/Crackdown Linux/
+/Crackdown-The-Agency-Edition-*/
+/.agency-install.*/
+/assets/
+/game/
+/support/
+/payload/
+/compiler/
+/title-update/
+/dlc-packages/
+/TU_*
+/AA10729E*
+/E4DDBC10*
+*.iso
+*.ISO
+*.xex
+*.zip
+*.tar.gz
+*.rar
+*.7z
+
+# Local translations, dependencies and build products
+/generated/
+/out/
+/build/
+/.deps/
+/sdk/runtime/xex/xex.cpp
+/reference/
+/evidence/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.obj
+*.o
+*.so
+*.so.*
+__pycache__/
+*.pyc
+
+# Local profiles, saves and diagnostics
+hdd/
+hdd[0-9]*/
+settings.toml
+logs/
+captures/
+CrashDumps/
+*.dmp
+*.log
+.vs/
+.vscode/
+.idea/
+.env

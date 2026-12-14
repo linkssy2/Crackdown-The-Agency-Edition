@@ -1,0 +1,262 @@
+includes = ["xdk4802.toml", "frame_rate.toml", "free_aim.toml", "intro_skip.toml", "distant_objects.toml", "distant_traffic.toml", "population_traffic.toml", "distant_people.toml", "population_people.toml", "character_lod.toml", "distant_buildings.toml", "building_slots.toml"]
+# Recompiler input for default.xex, written by xex_symbols
+
+[xex]
+path = "assets/default.xex"
+title = 0x4D5307DC
+entry = 0x82745DA8
+out = "generated/game"
+partitions = 128
+data_ranges = [[0x82462448, 0x82462514], [0x82625094, 0x826250BC]]
+library = "Crackdown.dll"  # <exe>.dll, which the executable delay loads
+
+# extra entry points
+[functions]
+
+# functions the host replaces or calls by name, 0 where the image has none
+[symbols]
+
+[data]
+
+# System Link. Keep the guest's storage result check and the discovery wire layout.
+[[hook]]
+at = 0x82323888
+call = "InitializeCoopCache"
+regs = ["r3", "r4", "r5"]
+on_true = 0x8232388C
+
+[[hook]]
+at = 0x8253EF58
+call = "CommitCoopCache"
+regs = ["r3"]
+on_true = 0x8253EF5C
+
+[[hook]]
+at = 0x82462BDC
+call = "InitializeSystemLinkReply"
+regs = ["r1"]
+
+# The title's async XStorage lookup and its cancellation before buffer release.
+[[hook]]
+at = 0x827185F8
+call = "DownloadCrackdownTitleFile"
+regs = ["r3", "r4", "r5", "r6", "r7", "r8", "r9", "r31"]
+on_true = 0x827185FC
+
+[[hook]]
+at = 0x827183B0
+call = "CancelCrackdownTitleFile"
+regs = ["r3"]
+on_true = 0x827183B4
+
+# Both menus hide Downloads. A running trial or campaign keeps its own Save and Quit.
+[[hook]]
+at = 0x82678394
+call = "EnableDesktopQuit"
+regs = ["r1", "r3", "r11", "r31"]
+
+[[hook]]
+at = 0x8267860C
+call = "HideFrontDownloads"
+regs = ["r1", "r3", "r4", "r31"]
+
+[[hook]]
+at = 0x82678774
+call = "ActivateDesktopQuit"
+regs = ["r3"]
+on_true = 0x82678798
+
+[[hook]]
+at = 0x8265DBF8
+call = "DesktopQuitHint"
+regs = ["r1", "r3", "r4", "r28", "r29"]
+on_true = 0x8265DBFC
+
+# Active player camera: final angles before native yaw/quaternion setter and conditional pitch store.
+[[hook]]
+at = 0x824FC15C
+call = "ApplyMouseCameraModern"
+regs = ["r18", "r28", "f25", "f31", "r19", "r27", "f22", "f30"]
+
+[[hook]]
+at = 0x824FABF0
+call = "ApplyMouseCameraClassic"
+regs = ["r20", "r27", "f28", "f31", "r21"]
+
+# Local player input context, before the original foot/vehicle dispatch. Vehicle cameras
+# have a separate native angle path; this heartbeat enables driving input without raw look.
+[[hook]]
+at = 0x82501098
+call = "UpdateGameplayInputContext"
+regs = ["r27"]
+
+# A held keyboard interaction has already passed the B threshold. Credit
+# that time only on the matching object-hold and short-kick timers.
+[[hook]]
+at = 0x8240B860
+call = "CreditKeyboardPickupHold"
+regs = ["r30", "r31", "f0"]
+
+[[hook]]
+at = 0x8240BA60
+call = "CreditKeyboardPickupHold"
+regs = ["r30", "r31", "f0"]
+
+# Original Options pages retain their callbacks and own the added PC settings.
+[[hook]]
+at = 0x82627640
+call = "CloseNativePcOptions"
+regs = ["r3"]
+
+# Finite normalized-dot rounding drift in verified spatial-audio angles.
+# Keep native acos and unrelated callers unchanged; only v1 is touched.
+[[hook]]
+at = 0x82252BCC
+call = "ClampSpatialAudioDot"
+regs = ["v1"]
+
+# Reflector corner azimuths feed its center/width and every reflected gain.
+[[hook]]
+at = 0x82253B50
+call = "ClampReflectorCorner0"
+regs = ["v1"]
+
+[[hook]]
+at = 0x82253C4C
+call = "ClampReflectorCorner1"
+regs = ["v1"]
+
+[[hook]]
+at = 0x82253D48
+call = "ClampReflectorCorner2"
+regs = ["v1"]
+
+[[hook]]
+at = 0x82253E44
+call = "ClampReflectorCorner3"
+regs = ["v1"]
+
+# Diagnose the original reflection-gain stores; these hooks only read guest state.
+[[hook]]
+at = 0x82255B58
+call = "TraceSpatialGainStore"
+regs = ["r1", "r8", "r25", "r30", "r31", "f0", "f9", "f19", "f27", "f28", "f29", "f30", "f31"]
+
+[[hook]]
+at = 0x82255C88
+call = "TraceSpatialGainMerge"
+regs = ["r1", "r11", "r25", "r30", "r31", "f0", "f9", "f19", "f27", "f28", "f29", "f30", "f31"]
+
+# Base disc only: bounds and table contents verified by tools/verify_switches.py.
+# Network error dispatch: unsigned (error - 10043) <= 50, absolute word table.
+[[switch]]
+at = 0x82462444
+targets = [0x82462514, 0x82462538]
+
+# Ten-way dispatch: r3 <= 9, absolute word table immediately after bctr.
+[[switch]]
+at = 0x82625090
+targets = [0x826250BC, 0x826250C4, 0x826250CC, 0x826250D4, 0x826250DC, 0x826250E4, 0x826250EC, 0x826250F4, 0x826250FC, 0x82625104]
+
+# r9 <= 14 at 0x82799940; halfword offsets at 0x82010448, relative to 0x82799674.
+[[switch]]
+at = 0x827999CC
+targets = [0x82799A10, 0x82799A18, 0x82799A20, 0x82799A28, 0x82799A30, 0x82799A38, 0x82799A40, 0x82799A48, 0x82799A50, 0x82799A58, 0x82799A60, 0x82799A6C, 0x82799A74, 0x82799A7C, 0x82799A84]
+# Native XUI update: after deferred processing, before releasing the UI lock.
+[[hook]]
+at = 0x8261C410
+call = "UpdateNativeMenuMouse"
+regs = ["r1", "r30"]
+
+# Skip only the indexed draw, keeping the mesh loop and its cleanup intact.
+[[hook]]
+at = 0x825ED640
+call = "SkipExpiredFlash"
+regs = ["r3", "r4", "r5", "r6", "r7", "r25"]
+on_true = 0x825ED644
+
+# Supplied TU6 for media 596F9615. Addresses are keyed by the original disc image.
+[[update]]
+sha1 = "e50e6ae5019b7b5bbf9a17837d3c814f8defae22"
+[update.addresses]
+0x8221A138 = 0x8223D788
+0x8228BD68 = 0x822B30C4
+0x8228BF70 = 0x822B32CC
+0x82290498 = 0x822B83A0
+0x82290B10 = 0x822B8A18
+0x822B5638 = 0x822DBB34
+0x8230BFB4 = 0x8233EEBC
+0x8232F1BC = 0x82364124
+0x8232F1D0 = 0x82364138
+0x8232F608 = 0x82364590
+0x8232F814 = 0x823648E8
+0x823300F0 = 0x8236486C
+0x823300F8 = 0x82364874
+0x82330120 = 0x823648A0
+0x82330154 = 0x823651B4
+0x82330180 = 0x823651E0
+0x82330228 = 0x82365294
+0x82330284 = 0x82365310
+0x823302A8 = 0x82365334
+0x8233030C = 0x823653AC
+0x82330384 = 0x82365424
+0x823303AC = 0x8236544C
+0x82330488 = 0x82365574
+0x82330614 = 0x82365724
+0x82330668 = 0x823657D8
+0x82330720 = 0x82365894
+0x823309F8 = 0x82365BC0
+0x82330A58 = 0x82365C20
+0x82330B38 = 0x82365D00
+0x82331604 = 0x823667A4
+0x8233161C = 0x823667E0
+0x82331764 = 0x82366A6C
+0x8233185C = 0x82366B64
+0x82331898 = 0x82366BA0
+0x82331928 = 0x82366C30
+0x82331994 = 0x82366C9C
+0x823319F4 = 0x82366CFC
+0x82331A30 = 0x82366D38
+0x82331AA0 = 0x82366DA8
+0x82331D7C = 0x823670AC
+0x82331DD0 = 0x823670FC
+0x82331E24 = 0x8236714C
+0x82332AC4 = 0x82367D64
+0x82332AE8 = 0x82367D88
+0x823332AC = 0x82368568
+0x823332E4 = 0x823685A0
+0x82335664 = 0x8236A870
+0x823383B8 = 0x8236D5BC
+0x823383BC = 0x8236D5C0
+0x8233871C = 0x8236D92C
+0x82338DF4 = 0x8236E07C
+0x8233ABE4 = 0x8236FE18
+0x823417E4 = 0x82376B34
+0x82343C2C = 0x823792C4
+0x82343CCC = 0x82379364
+0x82343D6C = 0x82379404
+0x82343E0C = 0x823794A4
+0x823BE0EC = 0x823FEEF8
+0x823BE13C = 0x823FEF44
+0x823F4478 = 0x8243E7FC
+0x823F5580 = 0x8243F94C
+0x82462448 = 0x824B49A0
+0x82462510 = 0x824B4A68
+0x824F8A78 = 0x8255ABD0
+0x824FB148 = 0x8255DB88
+0x824FC15C = 0x8255EC60
+0x825778C8 = 0x825E2280
+0x82625094 = 0x8269742C
+0x826250B8 = 0x82697450
+0x826250BC = 0x82697454
+0x826250C4 = 0x8269745C
+0x826250CC = 0x82697464
+0x826250D4 = 0x8269746C
+0x826250DC = 0x82697474
+0x826250E4 = 0x8269747C
+0x826250EC = 0x82697484
+0x826250F4 = 0x8269748C
+0x826250FC = 0x82697494
+0x82625104 = 0x8269749C
+0x8267860C = 0x826F4FBC
+

@@ -1,0 +1,34 @@
+# cLOD4Environment render groups only. Keep the native slot budget and fades.
+# The ordinary block/physics pass has already completed by this instruction.
+[[hook]]
+at = 0x82605BF4
+call = "PrioritizeDistantBuildings"
+regs = ["r1", "r8", "r26", "f1"]
+
+# Static high-detail blocks have a separate visual residency score at +744.
+# The general streaming sort and physics priorities are already stored.
+[[hook]]
+at = 0x82605A78
+call = "PrioritizeDetailedBuildings"
+regs = ["r6", "r8", "f1"]
+
+# Only after native sorting. Additional requests enter the visual mask
+# check after the native candidate list ends, outside the physics dispatch.
+[[hook]]
+at = 0x82604CC4
+call = "PrepareVisibleBuildingSlots"
+regs = ["r14", "r16"]
+[[hook]]
+at = 0x8260522C
+call = "NextVisibleBuilding"
+regs = ["r7", "r11", "r16", "r23", "r28"]
+on_true = 0x82604D7C
+
+# When all slots are occupied, only let a speculative visual request
+# compete with a fully idle block outside both current sets. The reject
+# branch releases the native streaming lock.
+[[hook]]
+at = 0x826050C0
+call = "ProtectVisibleBuilding"
+regs = ["r16", "r28", "r31"]
+on_true = 0x826051DC

@@ -1,0 +1,49 @@
+includes = ["traffic_activity.toml"]
+
+# The crowd pool has already chosen the visible proxy and its fade. Only this
+# local draw index selects the paired geometry and material for LOD4 or LOD5.
+[[hook]]
+at = 0x8233ABE4
+after = true
+call = "ChooseDistantTrafficLod"
+regs = ["r31", "r9"]
+
+# This branch retires a far car. The near handoff to real traffic, frustum
+# test, LOD, and render queues downstream are still managed by the title.
+[[hook]]
+at = 0x82333008
+call = "RetainDistantTraffic"
+regs = ["r10", "r25", "r28", "r30", "r31"]
+on_true = 0x82333030
+
+# Only the activity-volume return flows through this instruction. The title
+# still applies the actor's own opacity immediately afterward.
+[[hook]]
+at = 0x82395778
+call = "ExtendVehicleDrawRadius"
+regs = ["r31", "f1"]
+
+# Rebuild the native per-view inner traffic ring before either distance
+# is squared. The two draw queues and all retirement calls remain native.
+[[hook]]
+at = 0x82332DD8
+call = "TrafficApproachBand"
+regs = ["r9", "f0", "f13"]
+
+# The road octree uses a squared radius. The line and curve intersections
+# each subtract the native five-unit inset before placing traffic.
+[[hook]]
+at = 0x82514AE8
+call = "TrafficRoadSearch"
+regs = ["r28", "r29", "r31", "f1"]
+
+[[hook]]
+at = 0x821302E0
+call = "TrafficRoadRadius"
+regs = ["r1", "r3", "lr", "f1"]
+
+# Prefer a visible inbound route before the native pick and swap.
+[[hook]]
+at = 0x82514A50
+call = "PreferApproachingTrafficRoad"
+regs = ["r9", "r10", "r11", "lr"]

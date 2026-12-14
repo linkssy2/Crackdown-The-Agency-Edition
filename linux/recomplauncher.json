@@ -1,0 +1,104 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Crackdown: The Agency Edition",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Crackdown for Xbox 360",
+      "help": "Choose your disc image or the extracted folder containing default.xex.",
+      "formats": [
+        { "type": "file", "extensions": ["iso"] },
+        { "type": "folder" }
+      ],
+      "check": { "ids": ["4D5307DC"] }
+    },
+    {
+      "id": "update",
+      "role": "update",
+      "optional": true,
+      "label": "Title Update 6",
+      "help": "Choose the unpacked update for media ID 596F9615. Leave blank to reuse the update in assets.",
+      "formats": [{ "type": "file" }],
+      "sha256": "3c544a9815aef625e4f79b49998b7a8454a37b52b8854c94568fa1ad7bee28a1"
+    },
+    {
+      "id": "dlc1",
+      "role": "dlc",
+      "optional": true,
+      "label": "Free-For-All Pack",
+      "help": "Choose the unpacked package starting with AA10729E. Leave blank to reuse it from assets.",
+      "formats": [{ "type": "file" }],
+      "sha256": "1764e9e8f3444d601e052d802aa1fce0512a15e2c3a9c2ce4add9f9659082e5d"
+    },
+    {
+      "id": "dlc2",
+      "role": "dlc",
+      "optional": true,
+      "label": "Four-Play Pack",
+      "help": "Choose the unpacked package starting with E4DDBC10. Leave blank to reuse it from assets.",
+      "formats": [{ "type": "file" }],
+      "sha256": "110996deb33de3eac903785aaf0773c3316592eace0391f546a146fa8048687e"
+    }
+  ],
+  "folders": {
+    "game": [{ "path": "{install}/assets" }],
+    "logs": [{ "path": "{install}/logs" }, { "path": "{install}/launcher/logs" }]
+  },
+  "settings": [
+    {
+      "id": "fps_cap",
+      "label": "Frame limit",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Display refresh", "set": { "fps_cap": "1" } },
+        { "label": "Unlimited", "set": { "fps_cap": "0" } },
+        { "label": "30 FPS", "set": { "fps_cap": "30" } },
+        { "label": "60 FPS", "set": { "fps_cap": "60" } },
+        { "label": "120 FPS", "set": { "fps_cap": "120" } }
+      ]
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Off", "set": { "vsync": "false" } },
+        { "label": "On", "set": { "vsync": "true" } }
+      ]
+    }
+  ],
+  "start": {
+    "program": ["linux/recomplauncher.sh"],
+    "args": [
+      "launch"
+    ]
+  },
+  "prepare": {
+    "program": ["linux/recomplauncher.sh"],
+    "args": [
+      "prepare",
+      "--game={input:game}",
+      "--tu={input:update}",
+      "--dlc1={input:dlc1}",
+      "--dlc2={input:dlc2}"
+    ],
+    "label": "Prepare Crackdown, Title Update 6 and both DLC packs",
+    "keeps_copy": true,
+    "done": ["{install}/assets/.crackdown-ready.json"]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "toml",
+      "file": [{ "path": "{install}/settings.toml" }]
+    }
+  ],
+  "saves": [
+    "{install}/hdd7/hdd/Content/E000000000000001/4D5307DC/00000001",
+    "{install}/hdd7/profile.bin",
+    "{install}/hdd7/achievements.bin",
+    "{install}/settings.toml"
+  ]
+}

@@ -1,0 +1,28 @@
+# Keep the original selector, screen construction and loading barriers. Only
+# shorten the known static cards through their native timer/Advance path.
+[[hook]]
+at = 0x82654054
+call = "SkipStartupCardWarmup"
+regs = ["r11", "r31"]
+
+[[hook]]
+at = 0x82654168
+call = "SkipStartupCardDuration"
+regs = ["f31", "r31"]
+
+# Both natural terminal paths have completed all frontend/profile initialization.
+[[hook]]
+at = 0x82654038
+call = "ArmStartupPrompt"
+regs = ["r30"]
+
+[[hook]]
+at = 0x826545DC
+call = "ArmStartupPrompt"
+regs = ["r30"]
+
+# One initial-title entry only; native user0/profile loading remains intact.
+[[hook]]
+at = 0x8266C890
+call = "SkipStartupPrompt"
+regs = ["r11", "r31"]

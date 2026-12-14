@@ -1,0 +1,62 @@
+{
+  "XUIFrontEnd/Scene.xzp": {
+    "size": 25914713,
+    "sha256": "9ca02bfedd706fce30197156edeb7aeea6751f0cdd6c111fac56ef020ae5f95d"
+  },
+  "XUIFrontEnd/menuHUD_3.xzp": {
+    "size": 64591,
+    "sha256": "b505b2db97dee625527715a5a3a36a677ffd9a639109248fa4a999b7953f6fce"
+  },
+  "Local/cs-CZ/XUIFrontEnd/Scene.xzp": {
+    "size": 5248198,
+    "sha256": "681ba4e943811464ffa7e707fc1d24b7a0fdf54492f6207c5af57d44ce1e69b4"
+  },
+  "Local/de-DE/XUIFrontEnd/Scene.xzp": {
+    "size": 5250565,
+    "sha256": "414145694cae920f5b936f30aa951583aa648903dc4dfc5357a10a86517970e3"
+  },
+  "Local/en-US/XUIFrontEnd/Scene.xzp": {
+    "size": 5107339,
+    "sha256": "7ec530a4caf34754828932bbabe2e78b9947f835fc8bb38bb2728d57e14bfb01"
+  },
+  "Local/es-ES/XUIFrontEnd/Scene.xzp": {
+    "size": 5253441,
+    "sha256": "3787527aeb5cafd569b818804f49d0d26150b251b9de3c8557d828f3fd89bec5"
+  },
+  "Local/es-LA/XUIFrontEnd/Scene.xzp": {
+    "size": 5253441,
+    "sha256": "3787527aeb5cafd569b818804f49d0d26150b251b9de3c8557d828f3fd89bec5"
+  },
+  "Local/fr-FR/XUIFrontEnd/Scene.xzp": {
+    "size": 5239831,
+    "sha256": "0cd3500eb72f42e6d2add69c41563cc940a94f710bf6c371136150b5bb193bf6"
+  },
+  "Local/hu-HU/XUIFrontEnd/Scene.xzp": {
+    "size": 5239229,
+    "sha256": "f52982ad4cdfd5dd9b657cece0b501ff7f7727c8314a069f38c608698be756e2"
+  },
+  "Local/it-IT/XUIFrontEnd/Scene.xzp": {
+    "size": 5247918,
+    "sha256": "8fab8da4abb4f7c573d172e57e6050c10a75e9fa98dd8718d19cca5a19afa038"
+  },
+  "Local/ja-JP/XUIFrontEnd/Scene.xzp": {
+    "size": 5070053,
+    "sha256": "c4fbf2830efc02f672df2d7eca11fffd4336bbe77f3dfc451d2789cba3247f4e"
+  },
+  "Local/ko-KR/XUIFrontEnd/Scene.xzp": {
+    "size": 5085319,
+    "sha256": "f240848ea9c0583f14fa42557f4aa927c56fa674b78745587f3a2141b9e38022"
+  },
+  "Local/pl-PL/XUIFrontEnd/Scene.xzp": {
+    "size": 5239721,
+    "sha256": "0fddbafd38d2a0b614190a65e4b7cd73aeeffd1ef2f94477cd9ed00bbc370bed"
+  },
+  "Local/sk-SK/XUIFrontEnd/Scene.xzp": {
+    "size": 5248198,
+    "sha256": "681ba4e943811464ffa7e707fc1d24b7a0fdf54492f6207c5af57d44ce1e69b4"
+  },
+  "Local/zh-TW/XUIFrontEnd/Scene.xzp": {
+    "size": 5099099,
+    "sha256": "11cc101bcd10e7943803ea785d36ea79dd4057eef35a887166a23431f37a501b"
+  }
+}

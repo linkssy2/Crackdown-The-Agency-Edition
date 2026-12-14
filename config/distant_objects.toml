@@ -1,0 +1,44 @@
+# The object update owns both LOD indices and later applies the title's explicit overrides and transitions.
+[[hook]]
+at = 0x823B6354
+call = "ChooseDistantObjectLod"
+regs = ["r30", "r7", "r3"]
+
+# Final authored distance after the per-object and per-class offsets are combined.
+[[hook]]
+at = 0x823B666C
+after = true
+call = "ScaleDistantObjectView"
+regs = ["f6", "f12"]
+
+# The live forest draw recomputes this normalized level separately for every admitted tree instance.
+[[hook]]
+at = 0x82724910
+after = true
+call = "ChooseDistantTreeLod"
+regs = ["r31", "f1"]
+
+# Extend the native forest-group padding, individual tree radius squared and species fade end together.
+[[hook]]
+at = 0x82568B28
+after = true
+call = "ScaleForestGroupRadius"
+regs = ["f0"]
+
+[[hook]]
+at = 0x82568CFC
+after = true
+call = "ScaleForestInstanceRadius"
+regs = ["v9"]
+
+# Native directional filter has passed; preserve the bounded shortlist and witness a newly admitted tree.
+[[hook]]
+at = 0x82568D78
+call = "CheckForestAdmission"
+regs = ["r1", "r11", "r31"]
+
+[[hook]]
+at = 0x8272489C
+after = true
+call = "ScaleTreeFadeEnd"
+regs = ["f12"]

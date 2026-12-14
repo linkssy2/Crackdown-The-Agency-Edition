@@ -4,7 +4,7 @@ Return to Pacific City in an unofficial native PC recompilation of **Crackdown**
 
 Built with **[Xbox360XEXRecomp](https://github.com/TGP482/Xbox360XEXRecomp)** by **[TGP482](https://github.com/TGP482)** and contributors. [Full credits](docs/CREDITS.md)
 
-**[Downloads](#downloads)** · **[Installation](docs/INSTALL.md)** · **[Controls](CONTROLS.md)** · **[Linux](docs/LINUX.md)** · **[0.1.0 release notes](docs/RELEASE_NOTES_0.1.0.md)** · **[Report a bug](https://github.com/linkssy2/Crackdown-The-Agency-Edition/issues)**
+**[Downloads](#downloads)** · **[Installation](docs/INSTALL.md)** · **[Controls](CONTROLS.md)** · **[Source and build notes](SOURCE.md)** · **[Linux](docs/LINUX.md)** · **[0.1.0 release notes](docs/RELEASE_NOTES_0.1.0.md)** · **[Report a bug](https://github.com/linkssy2/Crackdown-The-Agency-Edition/issues)**
 
 ![The animated Windows launcher showing Agency Tower and the Play, Game files and Settings buttons](docs/images/launcher.png)
 
@@ -13,13 +13,17 @@ Built with **[Xbox360XEXRecomp](https://github.com/TGP482/Xbox360XEXRecomp)** by
 
 ## Downloads
 
-Use **[GitHub Releases](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases)** for the packages and `SHA256SUMS.txt`. Downloads appear when a release is published. The green **Code** button downloads this documentation only.
+For the quickest setup, download a platform package below. [Verify your download](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.0/SHA256SUMS.txt) or read the [release notes](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.0).
 
 | Package | Choose it for |
 | --- | --- |
-| `Crackdown-The-Agency-Edition-0.1.0-Windows.zip` | Windows x64 with Direct3D 12 by default |
-| `Crackdown-The-Agency-Edition-0.1.0-Linux-experimental.tar.gz` | Native x86-64 Linux with Vulkan |
-| `Crackdown-The-Agency-Edition-0.1.0-Source.zip` | Reviewed project source and selected developer tools |
+| [Crackdown-The-Agency-Edition-0.1.0-Windows.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.0/Crackdown-The-Agency-Edition-0.1.0-Windows.zip) | Windows x64 with Direct3D 12 by default |
+| [Crackdown-The-Agency-Edition-0.1.0-Linux-experimental.tar.gz](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.0/Crackdown-The-Agency-Edition-0.1.0-Linux-experimental.tar.gz) | Native x86-64 Linux with Vulkan |
+| [Crackdown-The-Agency-Edition-0.1.0-Source.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.0/Crackdown-The-Agency-Edition-0.1.0-Source.zip) | Reviewed project source and selected developer tools |
+
+### Already cloned the repository or used Code → Download ZIP?
+
+Open the extracted project folder and double-click **Install Crackdown.cmd** on Windows or run `bash install.sh` on Linux. The installer downloads and verifies the 0.1.0 package, then creates **Crackdown Windows** or **Crackdown Linux** in that folder. Open the new folder and start at step 2 below. [Offline setup and troubleshooting](docs/INSTALL.md#install-from-the-main-branch)
 
 ## First run
 
@@ -41,6 +45,10 @@ Use **[GitHub Releases](https://github.com/linkssy2/Crackdown-The-Agency-Edition
 Fresh ISO installs on Windows and native Linux reached solo Campaign at the Agency garage. All 47 files from the two DLC packs matched across platforms. Linux was tested under WSL 2 with software Vulkan. A full playthrough, physical Linux GPU performance and all DLC activities remain unverified.
 
 Press **F10** for the RexLiveless Guide. Solo play works offline. Local co-op tests used two clients and a test service. Public matchmaking remains unverified, and the game can show a sign-in warning even after Guide login. See the [release notes](docs/RELEASE_NOTES_0.1.0.md) for limits.
+
+## Source and building
+
+The [launcher](launcher/), [Linux port](linux/), [game integration](src/), [XEXRecomp code](sdk/) and [build tools](tools/) are on this branch. See [SOURCE.md](SOURCE.md) for prerequisites, the omitted upstream SDK file and offline tests. Point RecompLauncher at the **installed platform folder** containing its runtime and manifest.
 
 ## Reporting issues
 

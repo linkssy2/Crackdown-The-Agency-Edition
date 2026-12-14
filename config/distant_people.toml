@@ -1,0 +1,34 @@
+# The single-camera loop has already rejected a pedestrian beyond 580.
+# Rejoin the existing distance, frustum and proxy checks for eligible actors.
+[[hook]]
+at = 0x82330284
+call = "RetainDistantPedestrian"
+regs = ["r28", "r30", "r31", "f13", "f26", "f29", "f31", "r6", "r16", "r17"]
+on_true = 0x823302A8
+
+# Keep the original visibility checks and select the complete skin/rig pair.
+[[hook]]
+at = 0x82330384
+call = "ChoosePedestrianLod"
+regs = ["r30", "r31", "r11"]
+
+# Give additional visible actors their own palette before the original
+# allocator tries to recycle an earlier visible actor's buffer.
+[[hook]]
+at = 0x823303F0
+call = "ClaimPedestrianOverflow"
+regs = ["r30", "r31", "r11"]
+on_true = 0x8233043C
+
+# The title has now reserved animation buffers for all visible nearby people.
+[[hook]]
+at = 0x823307D4
+call = "UpgradePedestrianProxies"
+regs = ["r31", "r1"]
+
+# Process the finite prefix of the skinned hierarchy after pose sampling.
+# Leave the final joint and all scratch register results to the title.
+[[hook]]
+at = 0x8233BC88
+call = "BuildPedestrianPalette"
+regs = ["r1", "r10", "r11", "r22", "r23", "r24", "r25", "r27", "r28", "r29", "v38", "v39", "v40"]

@@ -1,0 +1,23 @@
+# Full characters use two six-slot mesh selectors, independent of the
+# pedestrian proxy chain. Explicit model overrides skip these instructions.
+[[hook]]
+at = 0x823BABB8
+call = "ChooseCharacterMesh"
+regs = ["r5", "r7", "r25"]
+
+[[hook]]
+at = 0x823BA484
+call = "ChooseCharacterMeshAlternate"
+regs = ["r4", "r7", "r25"]
+
+# Tier 3 keeps the same root motion and events as 4 on independent clips.
+[[hook]]
+at = 0x82217544
+call = "ChooseCharacterAnimation"
+regs = ["r4", "r31"]
+
+# Restore the missing near-tier pose work after 82217768 and before 822226E0.
+[[hook]]
+at = 0x8221D700
+call = "FinishCharacterPose"
+regs = ["r1", "r31", "f31"]

@@ -1,0 +1,344 @@
+# Allocate the spatial grid for the same number of membership nodes.
+[[hook]]
+at = 0x82335664
+after = true
+call = "PedestrianSlotCount"
+regs = ["r11"]
+
+# Clear the relocated active, nearby, actor, draw and secondary tables on each initialization.
+[[hook]]
+at = 0x8232F158
+after = true
+call = "ClearPedestrianTable"
+regs = ["r3", "r5"]
+
+[[hook]]
+at = 0x8232F16C
+after = true
+call = "ClearPedestrianTable"
+regs = ["r3", "r5"]
+
+[[hook]]
+at = 0x8232F180
+after = true
+call = "ClearPedestrianTable"
+regs = ["r3", "r5"]
+
+[[hook]]
+at = 0x8232F1BC
+after = true
+call = "ClearPedestrianTable"
+regs = ["r3", "r5"]
+
+[[hook]]
+at = 0x8232F1D0
+after = true
+call = "ClearPedestrianTable"
+regs = ["r3", "r5"]
+
+[[hook]]
+at = 0x8232F238
+after = true
+call = "PedestrianSlotCount"
+regs = ["r11"]
+
+# Initialize every slot, including the per-actor index (+658 disc, +342 TU6).
+[[hook]]
+at = 0x8232F608
+after = true
+call = "PedestrianLastActor"
+regs = ["r10", "r11"]
+
+[[hook]]
+at = 0x8232F814
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x823300F0
+after = true
+call = "PedestrianActorStart"
+regs = ["r30", "r31"]
+
+[[hook]]
+at = 0x823300F8
+after = true
+call = "PedestrianSlotCount"
+regs = ["r11"]
+
+[[hook]]
+at = 0x82330120
+after = true
+call = "PedestrianTableR11"
+regs = ["r11"]
+
+[[hook]]
+at = 0x82330154
+after = true
+call = "PedestrianQueueTail"
+regs = ["r11"]
+
+[[hook]]
+at = 0x82330180
+after = true
+call = "PedestrianQueueTail"
+regs = ["r11"]
+
+# Admission, replacement scan, free list and swap removal.
+[[hook]]
+at = 0x82330B88
+after = true
+call = "PedestrianAdmission"
+regs = ["r11", "cr6", "xer_so"]
+
+[[hook]]
+at = 0x823315FC
+after = true
+call = "PedestrianReplacement"
+regs = ["r10", "cr6", "xer_so"]
+
+[[hook]]
+at = 0x82331604
+after = true
+call = "PedestrianActiveStart"
+regs = ["r11", "r10"]
+
+[[hook]]
+at = 0x8233161C
+after = true
+call = "PedestrianActiveEnd"
+regs = ["r10", "r11"]
+
+[[hook]]
+at = 0x82331628
+after = true
+call = "PedestrianFirstActive"
+regs = ["r3"]
+
+[[hook]]
+at = 0x82331638
+after = true
+call = "PedestrianTableR7"
+regs = ["r7"]
+
+[[hook]]
+at = 0x82331B8C
+after = true
+call = "PedestrianTableR6"
+regs = ["r6"]
+
+[[hook]]
+at = 0x82331B90
+after = true
+call = "PedestrianTableR5"
+regs = ["r5"]
+
+# Single and multiple focus updates. Keep the nearby list separate from the actor and draw arrays.
+[[hook]]
+at = 0x82330228
+after = true
+call = "PedestrianTableR28"
+regs = ["r28"]
+
+[[hook]]
+at = 0x82330488
+after = true
+call = "PedestrianMultiFocus"
+regs = ["r28", "r24"]
+
+[[hook]]
+at = 0x823303AC
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82330614
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82330720
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x8233030C
+after = true
+call = "PedestrianTableR9"
+regs = ["r9"]
+
+[[hook]]
+at = 0x82330668
+after = true
+call = "PedestrianTableR9"
+regs = ["r9"]
+
+# Both ends of the two draw queues, including the alternate render passes.
+[[hook]]
+at = 0x823309F8
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82330A58
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82330B38
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82331764
+after = true
+call = "PedestrianTableR31"
+regs = ["r31"]
+
+[[hook]]
+at = 0x8233185C
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82331898
+after = true
+call = "PedestrianTableR29"
+regs = ["r29"]
+
+[[hook]]
+at = 0x82331928
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82331994
+after = true
+call = "PedestrianTableR31"
+regs = ["r31"]
+
+[[hook]]
+at = 0x823319F4
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82331A30
+after = true
+call = "PedestrianTableR29"
+regs = ["r29"]
+
+[[hook]]
+at = 0x82331AA0
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82338DF4
+after = true
+call = "PedestrianTableR31"
+regs = ["r31"]
+
+# Nearby list reads and look-ahead loads.
+[[hook]]
+at = 0x8233669C
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x823366B4
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x823372D0
+after = true
+call = "PedestrianTableR5"
+regs = ["r5"]
+
+[[hook]]
+at = 0x823383B8
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x823383BC
+after = true
+call = "PedestrianTableR9"
+regs = ["r9"]
+
+[[hook]]
+at = 0x82342364
+after = true
+call = "PedestrianTableR30"
+regs = ["r30"]
+
+[[hook]]
+at = 0x82344958
+after = true
+call = "PedestrianTableR9"
+regs = ["r9"]
+
+# Actor ID lookups and the 30-at-a-time population scan unrolled by five.
+[[hook]]
+at = 0x8232FAF4
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x823417E4
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82343B8C
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82343C2C
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82343CCC
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82343D6C
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82343E0C
+after = true
+call = "PedestrianTableR10"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82343EBC
+after = true
+call = "PedestrianSweepLimit"
+regs = ["r11", "cr6", "xer_so"]
+

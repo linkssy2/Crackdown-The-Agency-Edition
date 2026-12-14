@@ -1,0 +1,309 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="Crackdown: The Agency Edition" Width="1200" Height="704" WindowStartupLocation="CenterScreen"
+ Background="#020C20" WindowStyle="None" ResizeMode="CanMinimize" FontFamily="Segoe UI"
+ Foreground="#F2F8FF" TextOptions.TextFormattingMode="Ideal" UseLayoutRounding="True">
+ <Window.Resources>
+  <DrawingImage x:Key="Badge">
+   <DrawingImage.Drawing>
+    <DrawingGroup>
+     <GeometryDrawing Brush="#0CB3FA" Geometry="M16,0 L32,16 16,32 0,16Z"/>
+     <GeometryDrawing Brush="#03215A" Geometry="M16,3 L29,16 16,29 3,16Z"/>
+     <GeometryDrawing Brush="#EAFBFF" Geometry="M16,7 L24,22 16,18 8,22Z"/>
+    </DrawingGroup>
+   </DrawingImage.Drawing>
+  </DrawingImage>
+  <LinearGradientBrush x:Key="Glass" StartPoint="0,0" EndPoint="0,1">
+   <GradientStop Color="#DF125CBC" Offset="0"/><GradientStop Color="#CB082E71" Offset=".09"/>
+   <GradientStop Color="#CD001743" Offset=".74"/><GradientStop Color="#C00A3989" Offset="1"/>
+  </LinearGradientBrush>
+  <LinearGradientBrush x:Key="Electric" StartPoint="0,0" EndPoint="0,1">
+   <GradientStop Color="#FF86E8FF" Offset="0"/><GradientStop Color="#FF138CFF" Offset=".08"/>
+   <GradientStop Color="#FF005BD5" Offset=".38"/><GradientStop Color="#FF0035A3" Offset=".8"/>
+   <GradientStop Color="#FF0079EE" Offset="1"/>
+  </LinearGradientBrush>
+  <LinearGradientBrush x:Key="Edge" StartPoint="0,0" EndPoint="1,.8">
+   <GradientStop Color="#BCF9FF" Offset="0"/><GradientStop Color="#6BC9FF" Offset=".53"/><GradientStop Color="#2074CA" Offset="1"/>
+  </LinearGradientBrush>
+  <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
+  <Style x:Key="Link" TargetType="Button">
+   <Setter Property="Foreground" Value="#DAEAFF"/><Setter Property="FontSize" Value="16"/>
+   <Setter Property="Padding" Value="12,6"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border Background="{TemplateBinding Background}" BorderThickness="0,0,0,2" BorderBrush="Transparent" x:Name="Base" Padding="{TemplateBinding Padding}">
+      <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" RecognizesAccessKey="True"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Base" Property="Background" Value="#332899FF"/><Setter Property="Foreground" Value="White"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Base" Property="BorderBrush" Value="#68DBFF"/><Setter TargetName="Base" Property="Background" Value="#402899FF"/></Trigger>
+      <Trigger Property="IsPressed" Value="True"><Setter TargetName="Base" Property="Background" Value="#780682FF"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Base" Property="Opacity" Value=".48"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+   <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style x:Key="Menu" TargetType="Button">
+   <Setter Property="Height" Value="54"/><Setter Property="Width" Value="358"/>
+   <Setter Property="HorizontalAlignment" Value="Left"/><Setter Property="Margin" Value="0,0,0,12"/>
+   <Setter Property="FontSize" Value="23"/><Setter Property="FontFamily" Value="Segoe UI Semibold"/>
+   <Setter Property="Foreground" Value="White"/><Setter Property="Background" Value="{StaticResource Glass}"/>
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Grid>
+      <Path x:Name="Plate" Fill="{TemplateBinding Background}" Stroke="{StaticResource Edge}" StrokeThickness="1.4" Stretch="Fill" Data="M 0,18 L 18,0 358,0 358,47 351,54 0,54 Z"/>
+      <Path x:Name="Light" Opacity="0" Stroke="#D0F9FF" StrokeThickness="2" Stretch="Fill" Data="M 0,18 L 18,0 358,0 358,47 351,54 0,54 Z">
+       <Path.Effect><DropShadowEffect Color="#009BFF" ShadowDepth="0" BlurRadius="9" Opacity="1"/></Path.Effect>
+      </Path>
+      <Path x:Name="Rail" Data="M 0,0 L 0,22" Stroke="#5ADFFF" StrokeThickness="2" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="7,5,0,0" Visibility="Hidden"/>
+      <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="20" Text="{TemplateBinding Tag}" Margin="26,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Foreground="#CDF7FF"/>
+      <ContentPresenter Margin="65,-2,40,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+      <Path x:Name="Next" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,22,0" Stroke="#C0EBFF" StrokeThickness="2" Opacity=".7" Data="M 0,0 L 6,6 0,12"/>
+     </Grid>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsDefault" Value="True"><Setter TargetName="Light" Property="Opacity" Value=".7"/><Setter TargetName="Next" Property="Data" Value="M 0,0 L 7,7 0,14 M 8,0 L 15,7 8,14"/></Trigger>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Plate" Property="Fill" Value="{StaticResource Electric}"/><Setter TargetName="Light" Property="Opacity" Value="1"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Light" Property="Opacity" Value="1"/><Setter TargetName="Rail" Property="Visibility" Value="Visible"/></Trigger>
+      <Trigger Property="IsPressed" Value="True"><Setter TargetName="Plate" Property="Fill" Value="#007BE4"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter Property="Cursor" Value="Arrow"/><Setter TargetName="Next" Property="Visibility" Value="Hidden"/><Setter TargetName="Light" Property="Opacity" Value=".28"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
+  <Style TargetType="CheckBox">
+   <Setter Property="Foreground" Value="White"/><Setter Property="FontSize" Value="21"/>
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="CheckBox">
+     <Border Background="Transparent" x:Name="Field" BorderThickness="1" Padding="12,11">
+      <DockPanel>
+       <Grid Width="54" Height="26" DockPanel.Dock="Right">
+        <Border x:Name="Track" BorderBrush="#6795C0" Background="#152D48" BorderThickness="1" CornerRadius="13"/>
+        <Ellipse x:Name="Knob" Width="18" Height="18" Fill="#B3CBDA" HorizontalAlignment="Left" Margin="4,0"/>
+       </Grid>
+       <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
+      </DockPanel>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsChecked" Value="True"><Setter TargetName="Track" Property="Background" Value="#007DE7"/><Setter TargetName="Track" Property="BorderBrush" Value="#67DFFF"/><Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/><Setter TargetName="Knob" Property="Fill" Value="White"/></Trigger>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Field" Property="Background" Value="#211299FF"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Field" Property="BorderBrush" Value="#74DEFF"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Field" Property="Opacity" Value=".58"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Explanation" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="16"/><Setter Property="LineHeight" Value="23"/><Setter Property="Foreground" Value="#B5D2EE"/>
+    <Setter Property="Margin" Value="14,0,56,20"/><Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+ </Window.Resources>
+ <Viewbox Stretch="Uniform">
+  <Grid Width="1200" Height="704" x:Name="Surface" ClipToBounds="True">
+   <Grid IsHitTestVisible="False" ClipToBounds="True">
+    <Canvas x:Name="Skyline">
+     <Rectangle Width="1200" Height="640">
+      <Rectangle.Fill>
+       <LinearGradientBrush StartPoint=".55,0" EndPoint=".6,1">
+        <GradientStop Color="#08173A" Offset="0"/><GradientStop Color="#1966A6" Offset=".39"/>
+        <GradientStop Color="#BB89AD" Offset=".57"/><GradientStop Color="#FFB076" Offset=".71"/>
+        <GradientStop Color="#153967" Offset=".79"/><GradientStop Color="#04204D" Offset="1"/>
+       </LinearGradientBrush>
+      </Rectangle.Fill>
+     </Rectangle>
+     <Ellipse Canvas.Left="620" Canvas.Top="127" Width="710" Height="484">
+      <Ellipse.Fill><RadialGradientBrush>
+       <GradientStop Color="#FFE3AB"/><GradientStop Color="#55FF937B" Offset=".66"/><GradientStop Color="#00FF937B" Offset="1"/>
+      </RadialGradientBrush></Ellipse.Fill>
+     </Ellipse>
+     <Ellipse Canvas.Left="884" Canvas.Top="225" Width="194" Height="194" Fill="#FFF3CF"/>
+     <Path Fill="#5CEBFAFF" Data="M483 275 L774 261 692 275Z M886 277 L1200 259 1200 266Z M924 303 H1210 V295Z M541 356 L914 342 902 348Z"/>
+     <Path Fill="#6E466080" Data="M366 482 V344 H401 V384 H494 V330 H507 V299 H546 V351 H563 V385 H602 V333 H627 V315 H661 V381 H690 V357 H761 V311 H804 V390 H910 V336 H926 V374 H1003 V319 H1022 V301 H1051 V394 H1121 V352 H1159 V369 H1200 V482Z"/>
+     <Path Fill="#1E416E" Data="M380 490 V389 H437 V346 H521 V384 H563 V361 H604 V411 H658 V380 H738 V369 H764 V414 H880 V391 H916 V432 H975 V395 H1028 V349 H1069 V299 L1104 272 V357 H1184 V329 H1200 V490Z"/>
+     <Path Stroke="#94E4FF" Opacity=".6" StrokeThickness="2" StrokeDashArray="2 3" Data="M448 365 H520 M448 375 H520 M570 375 H603 M678 395 H725 M678 405 H725 M1032 365 H1087 M1032 375 H1087 M1032 385 H1087 M1032 395 H1087 M1080 325 H1102 M1080 336 H1102"/>
+     <Path Fill="#0C2D55" Data="M748 494 V403 L775 368 V233 L794 206 V170 L814 146 V238 H838 V146 L858 170 V206 L877 233 V368 L904 403 V494Z"/>
+     <Path Fill="#165D92" Data="M775 368 V233 L794 206 V393 L776 429Z M836 266 V171 L812 256 V449 H836Z M853 205 L878 236 V358 L853 386Z"/>
+     <Path Stroke="#87DBFF" StrokeThickness="2" Data="M774 363 V234 L794 207 V171 L813 148 V225 M839 226 V148 L858 171 V207 L877 234 V363 M823 248 H831 V393 H823Z"/>
+     <Path Stroke="#FFCA9F" StrokeThickness="3" Data="M852 169 L859 176 V207 L879 235 V366 L907 402 V440"/>
+     <Path Fill="#106AAA" Data="M764 256 H888 L879 264 H773Z M764 275 H888 L879 283 H773Z M764 294 H888 L879 302 H773Z M764 313 H888 L879 321 H773Z"/>
+     <Path Stroke="#93E7FF" StrokeThickness="2" Data="M764 256 H888 M764 275 H888 M764 294 H888 M764 313 H888 M795 342 H858 M795 350 H858 M795 358 H858"/>
+     <Canvas x:Name="Beacon">
+      <Path Fill="#407CEFFF" Data="M824 228 L620 42 H701Z M827 228 L940 42 H988Z"/>
+      <Path Stroke="#B6FFFF" Data="M826 226 V57 M721 226 H933"/>
+      <Ellipse Width="148" Height="148" Canvas.Left="752" Canvas.Top="152">
+       <Ellipse.Fill><RadialGradientBrush><GradientStop Color="White"/><GradientStop Color="#AD24F1FF" Offset=".16"/><GradientStop Color="#007DCFFF" Offset="1"/></RadialGradientBrush></Ellipse.Fill>
+      </Ellipse>
+      <Ellipse Width="12" Height="12" Canvas.Left="820" Canvas.Top="220" Fill="White"/>
+     </Canvas>
+     <Path Fill="#062346" Data="M315 506 V438 H448 V398 H479 V414 H581 V387 H611 V440 H676 V421 H705 V403 H753 V431 H906 V449 H928 V411 H951 V459 H997 V425 H1085 V381 H1140 V421 H1200 V506Z"/>
+     <Path Stroke="#43C7FA" StrokeThickness="1.5" StrokeDashArray="3 6" Data="M456 428 H557 M456 444 H557 M587 410 H600 M717 420 H748 M756 450 H901 M756 458 H901 M1099 399 H1135 M1099 407 H1135 M1099 415 H1135"/>
+     <Path Stroke="#FFC095" StrokeThickness="3" Data="M546 491 Q641 289 736 491 M969 491 Q1101 314 1240 491"/>
+     <Path Stroke="#FFB375" StrokeThickness="3" StrokeDashArray="2 4" Data="M310 478 H1210"/>
+     <Path Stroke="#64B7F2" StrokeThickness="2" Data="M310 491 H1200 M482 517 H671 M655 525 H981 M757 536 H813 M860 536 H924 M1051 531 H1200 M598 560 H805 M1015 558 H1156 M663 584 H730 M767 610 H991" Opacity=".64"/>
+     <Path Fill="#7DFB9472" Data="M923 507 H1060 L1011 514 H891Z M936 530 H1033 L984 536 H915Z M870 544 H985 L1018 551 H904Z M903 563 H967 L942 571 H858Z"/>
+    </Canvas>
+    <Rectangle>
+     <Rectangle.Fill><LinearGradientBrush StartPoint="0,.5" EndPoint="1,.5">
+      <GradientStop Color="#FF01081B" Offset="0"/><GradientStop Color="#FF010C26" Offset=".13"/>
+      <GradientStop Color="#EA021335" Offset=".245"/><GradientStop Color="#BC021439" Offset=".348"/>
+      <GradientStop Color="#45001C42" Offset=".49"/><GradientStop Color="#00041936" Offset=".682"/>
+     </LinearGradientBrush></Rectangle.Fill>
+    </Rectangle>
+    <Rectangle>
+     <Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+      <GradientStop Color="#7D00122E" Offset="0"/><GradientStop Color="#00001020" Offset=".24"/>
+      <GradientStop Color="#00001020" Offset=".67"/><GradientStop Color="#D7000F2B" Offset=".944"/>
+     </LinearGradientBrush></Rectangle.Fill>
+    </Rectangle>
+    <Rectangle Width="590" HorizontalAlignment="Left" Opacity=".11">
+     <Rectangle.Fill><DrawingBrush TileMode="Tile" Viewport="0,0,36,36" ViewportUnits="Absolute">
+      <DrawingBrush.Drawing><GeometryDrawing><GeometryDrawing.Pen><Pen Brush="#5EA7DA" Thickness=".6"/></GeometryDrawing.Pen>
+       <GeometryDrawing.Geometry><GeometryGroup><LineGeometry StartPoint="0,0" EndPoint="36,0"/><LineGeometry StartPoint="0,0" EndPoint="0,36"/></GeometryGroup></GeometryDrawing.Geometry>
+      </GeometryDrawing></DrawingBrush.Drawing>
+     </DrawingBrush></Rectangle.Fill>
+     <Rectangle.OpacityMask><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#FFFFFFFF"/><GradientStop Offset="1" Color="#00FFFFFF"/></LinearGradientBrush></Rectangle.OpacityMask>
+    </Rectangle>
+   </Grid>
+   <Grid x:Name="Home" KeyboardNavigation.TabNavigation="Continue">
+    <StackPanel Width="420" Margin="48,136,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
+     <Path Fill="#62DAFF" Data="M0 10 H138 L152 0 H252 L266 10 H404 L399 14 H261 L247 5 H157 L143 14 H5Z" HorizontalAlignment="Center"/>
+     <Viewbox Width="418" Height="107">
+      <TextBlock x:Name="Wordmark" FontFamily="Bahnschrift Condensed, Impact, Segoe UI" FontWeight="Black"
+                 FontSize="100" Text="CRACKDOWN" TextWrapping="NoWrap">
+       <TextBlock.Foreground><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Offset=".3" Color="#FFFFFF"/><GradientStop Offset=".68" Color="#BEECFF"/>
+        <GradientStop Offset=".9" Color="#3584CE"/>
+       </LinearGradientBrush></TextBlock.Foreground>
+       <TextBlock.Effect><DropShadowEffect Color="#0059E8" ShadowDepth="4" Direction="270" BlurRadius="1"/></TextBlock.Effect>
+      </TextBlock>
+     </Viewbox>
+    </StackPanel>
+    <Grid Width="404" Height="42" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="56,276,0,0" IsHitTestVisible="False">
+     <Path Data="M12,0 H392 L373,41 H31 Z" Fill="#FF000611" Stroke="#000511" StrokeThickness="4"/>
+     <Path Data="M12,0 H392 L373,41 H31 Z" Fill="{StaticResource Glass}" Stroke="{StaticResource Edge}" StrokeThickness="1.5"/>
+     <Path Data="M30,7 L42,34 M38,7 L50,34 M366,7 L354,34 M374,7 L362,34" Stroke="#67DDFF" StrokeThickness="3"/>
+     <TextBlock x:Name="Edition" Text="THE AGENCY EDITION" FontFamily="Bahnschrift" FontWeight="Bold"
+                FontSize="26" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin=".5,.5" TextWrapping="NoWrap">
+      <TextBlock.RenderTransform><SkewTransform AngleX="-10"/></TextBlock.RenderTransform>
+      <TextBlock.Foreground><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+       <GradientStop Offset=".24" Color="White"/><GradientStop Offset=".57" Color="#DCF4FF"/><GradientStop Offset=".8" Color="#8EBFFF"/>
+      </LinearGradientBrush></TextBlock.Foreground>
+      <TextBlock.Effect><DropShadowEffect ShadowDepth="2" BlurRadius="2" Color="#000718"/></TextBlock.Effect>
+     </TextBlock>
+    </Grid>
+    <StackPanel x:Name="Choices" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="81,404,0,0" KeyboardNavigation.DirectionalNavigation="Cycle">
+     <Button x:Name="Play" Style="{StaticResource Menu}" Height="62" FontSize="28" Background="{StaticResource Electric}" Content="Play" Tag="&#xE768;" IsDefault="True"/>
+     <Button x:Name="Files" Style="{StaticResource Menu}" Content="Game files" Tag="&#xED25;"/>
+     <Button x:Name="Options" Style="{StaticResource Menu}" Content="Settings" Tag="&#xE713;"/>
+    </StackPanel>
+    <Canvas IsHitTestVisible="False" x:Name="Effects">
+     <Path x:Name="Marker" Canvas.Left="53" Canvas.Top="426" Fill="#A5F5FF" Data="M0,0 L12,9 0,18 4,9 Z"><Path.Effect><DropShadowEffect Color="#00ACFF" ShadowDepth="0" BlurRadius="9"/></Path.Effect></Path>
+     <Ellipse x:Name="Glint" Width="103" Height="12" Canvas.Left="106" Canvas.Top="399">
+      <Ellipse.Fill><RadialGradientBrush><GradientStop Color="White" Offset="0"/><GradientStop Color="#AD73E9FF" Offset=".15"/><GradientStop Color="#001DAAFF" Offset="1"/></RadialGradientBrush></Ellipse.Fill>
+     </Ellipse>
+    </Canvas>
+   </Grid>
+   <Grid x:Name="Panel" Visibility="Collapsed">
+    <Grid.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+     <GradientStop Color="#F402102A" Offset="0"/><GradientStop Color="#F7041631" Offset=".53"/>
+     <GradientStop Color="#0002153C" Offset=".81"/></LinearGradientBrush></Grid.Background>
+    <Grid Margin="66,65,540,82">
+     <Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition Height="77"/><RowDefinition/></Grid.RowDefinitions>
+     <Button x:Name="Back" Style="{StaticResource Link}" HorizontalAlignment="Left" ToolTip="Back to main menu (Esc)" AutomationProperties.Name="Back to main menu">
+      <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72B;" VerticalAlignment="Center" Foreground="#79DDFF"/><TextBlock Text="Main menu" Margin="10,0,0,0"/></StackPanel>
+     </Button>
+     <TextBlock Grid.Row="1" x:Name="Heading" FontSize="41" FontFamily="Segoe UI Semibold" Margin="10,2,0,14"/>
+     <StackPanel x:Name="OptionsPage" Grid.Row="2" Visibility="Collapsed" Width="495" HorizontalAlignment="Left">
+      <CheckBox x:Name="Quiet" Content="Reduce motion"/>
+      <TextBlock x:Name="QuietHelp" Style="{StaticResource Explanation}" Text="Use a still skyline and turn off menu animations."/>
+      <CheckBox x:Name="MinimizeOnPlay" Content="Minimize on play" IsChecked="True"/>
+      <TextBlock Style="{StaticResource Explanation}" Text="Show the launcher again when the game closes."/>
+      <CheckBox x:Name="Diagnostic" Content="Diagnostics for one run"/>
+      <TextBlock Style="{StaticResource Explanation}" Text="Save logs for the next setup or game session."/>
+      <Border BorderThickness="0,1,0,0" BorderBrush="#415CB4E5" Margin="12,2,0,12" Padding="0,12,0,0">
+       <TextBlock FontSize="15" Foreground="#A4BEDC" Text="Change graphics, audio and controls in the game's Options menu."/>
+      </Border>
+      <Button x:Name="CheckUpdates" Style="{StaticResource Link}" HorizontalAlignment="Left" Visibility="Collapsed"
+              AutomationProperties.Name="Check for updates" ToolTip="Check GitHub for a newer version of The Agency Edition">
+       <StackPanel Orientation="Horizontal">
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72C;" VerticalAlignment="Center" Foreground="#79DDFF" Margin="0,0,10,0"/>
+        <TextBlock Text="Check for updates"/>
+       </StackPanel>
+      </Button>
+      <TextBox x:Name="UpdateResult" FontSize="15" Foreground="#89E6FF" Margin="10,2,0,0" MaxHeight="65"
+               VerticalScrollBarVisibility="Auto" TextWrapping="Wrap" BorderThickness="0" IsReadOnly="True"
+               Background="Transparent" AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Update status"
+               Visibility="Collapsed"/>
+     </StackPanel>
+     <StackPanel x:Name="FilesPage" Grid.Row="2" Visibility="Collapsed" Width="533" HorizontalAlignment="Left" Margin="12,0,0,0">
+      <TextBlock Text="Installed game" FontSize="19" FontFamily="Segoe UI Semibold"/>
+      <TextBlock x:Name="GameState" Foreground="#A7DAFF" FontSize="16" TextWrapping="Wrap" Margin="0,5,0,16" MaxHeight="66"/>
+      <Border BorderBrush="#444DB5FF" BorderThickness="0,1,0,0" Padding="0,17,0,0"/>
+      <TextBlock Text="Title update and DLC" FontSize="19" FontFamily="Segoe UI Semibold"/>
+      <TextBlock Style="{StaticResource Explanation}" Margin="0,6,14,16"
+                 Text="The game loads installed content automatically. DLC requires Title Update 6. The update may change your profile 7 saves."/>
+      <StackPanel x:Name="Packages"/>
+      <StackPanel Orientation="Horizontal" Margin="0,22,0,0">
+       <Button x:Name="Prepare" Content="Prepare files" Tag="&#xE896;" Style="{StaticResource Menu}" FontSize="19" Width="252" Height="48" Margin="0,0,14,0" Visibility="Collapsed"/>
+       <Button x:Name="Refresh" Content="Refresh files" Tag="&#xE72C;" Style="{StaticResource Menu}" FontSize="19" Height="48" Margin="0"/>
+      </StackPanel>
+     </StackPanel>
+    </Grid>
+   </Grid>
+   <Grid VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,42,94" IsHitTestVisible="False">
+    <Grid.Effect><DropShadowEffect BlurRadius="8" Opacity=".92" ShadowDepth="1"/></Grid.Effect>
+    <StackPanel Orientation="Horizontal">
+     <Grid Width="35" Height="35" VerticalAlignment="Center">
+      <Path Data="M17,1 L33,17 17,33 1,17 Z" Stroke="#BAEFFF" StrokeThickness="1.3"/>
+      <Path Data="M17,10 L24,17 17,24 10,17 Z" Fill="#7ADDFF"/>
+     </Grid>
+     <StackPanel Margin="13,0,0,0">
+      <TextBlock FontFamily="Bahnschrift" Text="PACIFIC CITY" Foreground="#C0EFFF" FontSize="13"/>
+      <TextBlock FontFamily="Segoe UI Semibold" Text="Agency Tower" FontSize="23" Margin="0,-2,0,0"/>
+     </StackPanel>
+    </StackPanel>
+   </Grid>
+   <Border VerticalAlignment="Bottom" Height="67" BorderThickness="0,1,0,0" BorderBrush="#6667C7FF">
+    <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+     <GradientStop Color="#E5082757" Offset="0"/><GradientStop Color="#F4021434" Offset=".12"/><GradientStop Color="#FF000C24" Offset="1"/>
+    </LinearGradientBrush></Border.Background>
+    <Grid Margin="35,0,24,0">
+     <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
+      <Grid Width="24" Height="24" Margin="0,0,12,0">
+       <Ellipse Width="17" Height="17" Stroke="{Binding Fill, ElementName=Signal}" Opacity=".45"/>
+       <Ellipse x:Name="Signal" Width="9" Height="9" Fill="#59F7CF"/>
+      </Grid>
+      <TextBlock x:Name="Status" Text="Checking game files" FontFamily="Segoe UI Semibold" FontSize="17" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+      <Border Margin="22,3" Width="1" Background="#5480AF"/>
+      <TextBlock Text="Profile 7" FontSize="16" VerticalAlignment="Center" Foreground="#B6D5F7"/>
+     </StackPanel>
+     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+      <Button x:Name="Folder" Style="{StaticResource Link}" AutomationProperties.Name="Open folder" ToolTip="Open the game folder">
+       <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xED25;" VerticalAlignment="Center" Margin="0,0,10,0" Foreground="#7CCFFF"/><TextBlock Text="Open folder"/></StackPanel>
+      </Button>
+      <Button x:Name="Log" Style="{StaticResource Link}" AutomationProperties.Name="View log" Margin="7,0,0,0" ToolTip="Open the latest diagnostic log from this session" Visibility="Collapsed">
+       <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8A5;" VerticalAlignment="Center" Margin="0,0,10,0" Foreground="#7CCFFF"/><TextBlock Text="View log"/></StackPanel>
+      </Button>
+     </StackPanel>
+    </Grid>
+   </Border>
+   <Border x:Name="TitleBar" VerticalAlignment="Top" Height="41" Background="#92000A21" BorderBrush="#375DABEC" BorderThickness="0,0,0,1">
+    <Grid>
+     <StackPanel Orientation="Horizontal" Margin="20,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+      <Image x:Name="Insignia" Source="{Binding Icon, RelativeSource={RelativeSource AncestorType=Window}}" Width="23" Height="23" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,10,0"/>
+      <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" FontSize="14" FontFamily="Segoe UI Semibold" VerticalAlignment="Center"/>
+      <TextBlock Text="/" FontSize="14" Foreground="#74B4E5" Margin="10,0" VerticalAlignment="Center"/>
+      <TextBlock Text="PC Launcher" FontSize="14" Foreground="#BDD9F9" VerticalAlignment="Center"/>
+     </StackPanel>
+     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+      <Button x:Name="Minimize" Style="{StaticResource Link}" Width="52" ToolTip="Minimize" AutomationProperties.Name="Minimize" FontFamily="Segoe MDL2 Assets" FontSize="14" Content="&#xE921;"/>
+      <Button x:Name="Close" Style="{StaticResource Link}" Width="52" ToolTip="Close launcher" AutomationProperties.Name="Close launcher" FontFamily="Segoe MDL2 Assets" FontSize="14" Content="&#xE8BB;"/>
+     </StackPanel>
+    </Grid>
+   </Border>
+   <Border BorderBrush="#596A97C9" BorderThickness="1" IsHitTestVisible="False"/>
+  </Grid>
+ </Viewbox>
+</Window>

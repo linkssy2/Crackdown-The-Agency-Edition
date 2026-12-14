@@ -1,0 +1,188 @@
+using System;
+using System.IO;
+
+namespace PacificCity
+{
+    internal static class RuntimeTests
+    {
+        static void Check(bool ok, string message)
+        {
+            if (!ok) throw new InvalidOperationException("Runtime test failed. " + message);
+        }
+
+        static void Stub(string dir, string name)
+        {
+            var file = Path.Combine(dir, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            File.WriteAllText(file, "fixture");
+        }
+
+        internal static void Run()
+        {
+            string root = Directory.GetCurrentDirectory();
+            string dir = Path.Combine(root, @"out\build\release");
+            int verified = 0;
+            string error = Runtime.Verify(root, (name, state) => { if (state == "Verified") verified++; });
+            Check(verified == 3, "installed TU6 and pack hashes");
+            Check(Runtime.SupportsUpdate(dir) ? error == null : error != null && error.Contains("TU6 game build"),
+                error ?? "missing build compatibility warning");
+            string scratch = Path.GetDirectoryName(typeof(RuntimeTests).Assembly.Location);
+            string temp = Path.Combine(scratch, "Crackdown-launcher-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            try
+            {
+                string game = Path.Combine(temp, @"out\build\release");
+                string assets = Path.Combine(temp, "assets");
+                Check(Runtime.CheckPackages(temp) == null, "base launch requires optional packages");
+                Check(Runtime.CheckCompatibility(game, false, true).Contains("requires Title Update 6"), "DLC without TU6");
+                Check(Runtime.CheckCompatibility(game, true, false).Contains("TU6 game build"), "update with old host");
+                string path = @"dlc-packages\4D5307DC\00000002\E4DDBC100F97B6954B84E82ED807E79B5A4314C04D";
+                Stub(assets, path);
+                string sample = Path.Combine(assets, path);
+                Check(Runtime.CheckPackages(temp).Contains("Four-Play Pack"), "corrupt DLC accepted");
+                Check(Runtime.PackageState(sample, 7, new string('0', 64)) == "Hash mismatch", "hash mismatch");
+                Check(Runtime.Verify(temp).Contains("Crackdown.exe"), "missing host");
+                foreach (var name in new[] { "Crackdown.exe", "Crackdown.dll", "avcodec-62.dll", "avutil-60.dll",
+                    "swresample-6.dll", "dxcompiler.dll", "dxil.dll" }) Stub(game, name);
+                Check(Runtime.Verify(temp).Contains("profile 7"), "missing profile");
+                Check(!Runtime.SupportsUpdate(game), "base-only installation accepted for TU6");
+                Stub(game, @"compiler\xex_recomp.exe");
+                Stub(game, @"compiler\config\game.toml");
+                Check(!Runtime.SupportsUpdate(game), "older compiler config accepted for TU6");
+                File.Copy(Path.Combine(root, @"config\game.toml"), Path.Combine(game, @"compiler\config\game.toml"), true);
+                Check(Runtime.SupportsUpdate(game), "TU6 compiler config rejected");
+                File.Delete(Path.Combine(game, @"compiler\xex_recomp.exe"));
+                Stub(game, "Crackdown.update.dll");
+                Check(Runtime.SupportsUpdate(game), "prebuilt TU6 rejected");
+                Check(Runtime.CheckCompatibility(game, true, false) == null, "TU6 without optional DLC rejected");
+                Check(Runtime.CheckCompatibility(game, true, true) == null, "TU6 with DLC rejected");
+                Stub(game, @"hdd7\profile.bin");
+                Check(Runtime.Verify(temp).Contains("default.xex"), "missing disc");
+                Stub(assets, "default.xex");
+                Stub(assets, "global.dff");
+                Check(Runtime.Verify(temp).Contains("fullcity.dff"), "missing city");
+                foreach (var name in new[] { "fullcity.dff", "fullcity_0100_EnvironmentBlocks.dff",
+                    @"Streaming\global.resblock", @"Streaming\fullcity.resblock",
+                    @"Streaming\fullcity_0100_EnvironmentBlocks.resblock", @"XUIFrontEnd\scene.xzp",
+                    @"crowd\crowdConcat.ccf" }) Stub(assets, name);
+                Check(Runtime.Verify(temp).Contains("version"), "wrong XEX");
+                Directory.CreateDirectory(Path.Combine(game, "assets"));
+                Check(Runtime.Verify(temp).Contains("hides"), "shadowed assets");
+
+                string portable = Path.Combine(temp, "Portable setup");
+                game = Path.Combine(portable, "game");
+                assets = Path.Combine(portable, "assets");
+                foreach (var name in new[] { "Crackdown.exe", "avcodec-62.dll",
+                    "avutil-60.dll", "swresample-6.dll", "dxcompiler.dll", "dxil.dll" }) Stub(game, name);
+                Check(Runtime.Verify(portable).Contains("Prepare files"), "portable first launch requires a saved profile");
+                var shortcut = Runtime.StartCommand(portable, false, true);
+                Check(shortcut.FileName == Path.Combine(portable, "Crackdown Launcher.exe") &&
+                    shortcut.WorkingDirectory == portable && !shortcut.UseShellExecute, "shortcut setup fallback");
+                Stub(assets, ".crackdown-ready.json");
+                Check(Runtime.Verify(portable).Contains("Crackdown.update.dll"), "missing compiled update");
+                Stub(game, "Crackdown.update.dll");
+                Check(Runtime.Verify(portable).Contains("Prepare files"), "disc missing after setup");
+                Check(Runtime.CheckPackages(portable).Contains("Title Update 6"), "portable update requirement");
+                Check(!Directory.Exists(Path.Combine(game, "hdd7")), "verification created a profile");
+                Stub(game, "hdd7");
+                Check(Runtime.Verify(portable).Contains("profile 7"), "file masquerading as portable profile");
+                File.Delete(Path.Combine(game, "hdd7"));
+                var play = Runtime.GameStart(portable, false);
+                Check(play.WorkingDirectory == game && play.FileName == Path.Combine(game, "Crackdown.exe") &&
+                    play.Arguments == "--instance 7" && play.EnvironmentVariables["XEX_LANE_VERTEX_REUSE"] == "0",
+                    "portable profile 7 launch");
+                var setup = Runtime.PrepareStart(portable);
+                Check(setup.FileName == Path.Combine(portable, @"support\payload\python\python.exe") &&
+                    setup.Arguments == @"-B support\payload\setup_backend.py prepare" && setup.WorkingDirectory == portable &&
+                    setup.RedirectStandardOutput && setup.RedirectStandardError && !setup.UseShellExecute && setup.CreateNoWindow,
+                    "portable setup command");
+                Check(Runtime.PrepareStart(portable, true).Arguments == setup.Arguments + " --diagnostic", "opt-in setup logging");
+                Check(Runtime.ProgressText("progress 0.75 Checking game files") == "75%  Checking game files" &&
+                    Runtime.ProgressText("progress 1.5 over limit") == null && Runtime.ProgressText("messages") == null,
+                    "setup progress");
+                setup.FileName = typeof(RuntimeTests).Assembly.Location;
+                setup.Arguments = "--fixture-prepare";
+                string message = null;
+                Runtime.RunHelper(setup, text => message = text).GetAwaiter().GetResult();
+                Check(message == "75%  Checking game files", "redirected setup progress");
+                setup.Arguments += " fail";
+                string failure = null;
+                try { Runtime.RunHelper(setup, text => { }).GetAwaiter().GetResult(); }
+                catch (InvalidOperationException e) { failure = e.Message; }
+                Check(failure == "Missing files", "setup failure detail");
+                var update = Runtime.UpdateStart(portable);
+                Check(update.FileName == Path.Combine(portable, @"support\payload\python\python.exe") &&
+                    update.Arguments == @"-B support\payload\check_updates.py" && update.WorkingDirectory == portable &&
+                    update.RedirectStandardOutput && update.RedirectStandardError && !update.UseShellExecute && update.CreateNoWindow,
+                    "portable release check command");
+                update.FileName = typeof(RuntimeTests).Assembly.Location;
+                update.Arguments = "--fixture-update";
+                Check(Runtime.RunHelper(update, timeout: 10000).GetAwaiter().GetResult() == "Current release",
+                    "release check result");
+                update.Arguments += " fail";
+                failure = null;
+                try { Runtime.RunHelper(update, timeout: 10000).GetAwaiter().GetResult(); }
+                catch (InvalidOperationException e) { failure = e.Message; }
+                Check(failure == "Offline", "release check failure detail");
+                update.Arguments = "--fixture-update sleep";
+                bool timedOut = false;
+                try { Runtime.RunHelper(update, timeout: 50).GetAwaiter().GetResult(); }
+                catch (TimeoutException) { timedOut = true; }
+                Check(timedOut, "release check timeout");
+                Stub(assets, "SETUP.txt");
+                Check(Runtime.InputDirectory(portable) == Path.Combine(temp, "assets"), "existing sibling installation");
+                Stub(assets, path);
+                Stub(assets, "default.xex");
+                Check(Runtime.InputDirectory(portable) == assets, "direct files must take precedence");
+                string last = null;
+                Runtime.CheckPackages(portable, (name, state) => { last = state; });
+                Check(last == "Check size", "direct portable assets");
+                Directory.CreateDirectory(Path.Combine(assets, ".installed"));
+                Runtime.CheckPackages(portable, (name, state) => { last = state; });
+                Check(last == "Not installed", "mixed direct and incomplete prepared assets");
+                Stub(assets, @".installed\default.xex");
+                Stub(assets, Path.Combine(".installed", path));
+                Runtime.CheckPackages(portable, (name, state) => { last = state; });
+                Check(last == "Check size", "prepared portable assets");
+                Directory.CreateDirectory(Path.Combine(game, "assets"));
+                Check(Runtime.Verify(portable).Contains("hides"), "portable shadowed assets");
+            }
+            finally
+            {
+                if (Path.GetFullPath(temp) == temp && Path.GetDirectoryName(temp) == scratch &&
+                    Path.GetFileName(temp).StartsWith("Crackdown-launcher-", StringComparison.Ordinal))
+                    Directory.Delete(temp, true);
+            }
+
+            var keys = new[] { "XEX_DIAGNOSTICS", "XEX_PERF", "XEX_HITCH_TRACE", "XEX_TITLE_STORAGE_CHECK", "XEX_SYSTEM_LINK_PEER", "XEX_TITLE_UPDATE",
+                "XEX_SYSTEM_LINK_LOCAL", "XEX_PAD_SCRIPT", "REXLIVELESS_SERVER", "REXLIVELESS_MOCK",
+                "REXLIVELESS_LOOPBACK_SLOT", "XEX_LANE_VERTEX_REUSE", "SDL_AUDIO_DRIVER" };
+            var previous = Array.ConvertAll(keys, key => Environment.GetEnvironmentVariable(key));
+            try
+            {
+                foreach (var key in keys) Environment.SetEnvironmentVariable(key, key == "SDL_AUDIO_DRIVER" ? "dummy" : "1");
+                var start = Runtime.GameStart(root, false);
+                Check(start.FileName == Path.Combine(dir, "Crackdown.exe") && start.WorkingDirectory == dir &&
+                    start.Arguments == "--instance 7" && !start.UseShellExecute, "direct profile 7 launch");
+                var env = start.EnvironmentVariables;
+                foreach (var key in keys)
+                    if (key != "XEX_LANE_VERTEX_REUSE" && key != "XEX_DIAGNOSTICS") Check(!env.ContainsKey(key), key);
+                Check(env["XEX_LANE_VERTEX_REUSE"] == "0" && env["XEX_TILED_BATCH"] == "0" &&
+                    env["XEX_STATIC_MESH"] == "1" && env["XEX_SMALL_CITY"] == "wide" && env["XEX_STATIC_SHADOW"] == "0" &&
+                    env["XEX_FULL_SCREEN_WORLD"] == "1" && env["XEX_RENDER_COMBINED"] == "1" &&
+                    env["XEX_WORLD_RESOLVE_PAIR"] == "1" && env["XEX_FULL_HEIGHT_WORLD"] == "1" &&
+                    env["XEX_BATCH_VERTEX_COPIES"] == "ahead", "renderer");
+                var diag = Runtime.GameStart(root, true).EnvironmentVariables;
+                Check(env["XEX_DIAGNOSTICS"] == "0" && diag["XEX_DIAGNOSTICS"] == "1" &&
+                    diag["XEX_HITCH_TRACE"] == "1" && diag.Count == env.Count + 1, "diagnostics");
+                foreach (string key in env.Keys) if (key != "XEX_DIAGNOSTICS") Check(diag[key] == env[key], "unexpected diagnostic change");
+                Check(Environment.GetEnvironmentVariable("XEX_LANE_VERTEX_REUSE") == "1", "parent environment changed");
+            }
+            finally
+            {
+                for (int i = 0; i < keys.Length; ++i) Environment.SetEnvironmentVariable(keys[i], previous[i]);
+            }
+            Console.WriteLine("PASS automatic TU6 and both pack hashes, base only, optional DLC, incompatible host guard, corrupt files, profile 7 child settings and diagnostics. No game started.");
+        }
+    }
+}

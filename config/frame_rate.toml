@@ -1,0 +1,135 @@
+# Base-disc live frame limits through120 FPS. Every callback is inert unless image validation
+# succeeds and the frame boundary applies the request. The shared 1/30 stays unchanged.
+[[hook]]
+# After native floating-point mode setup, before any simulation work.
+at = 0x826A771C
+call = "BeginHighFrameRate"
+regs = []
+
+[[hook]]
+# Host Pace already limits each swap. Preserve native waits without a new paced swap.
+at = 0x826A78D8
+call = "SkipPacedNativeDelay"
+regs = ["r3"]
+
+# Before both the stack copy and main update call; query hook is only its locked path.
+[[hook]]
+at = 0x826A7768
+call = "ScaleGameStep"
+regs = ["f1"]
+
+[[hook]]
+at = 0x8254C594
+call = "ScaleGameStep"
+regs = ["f1"]
+
+[[hook]]
+at = 0x82287170
+after = true
+call = "FrameMs82287170"
+regs = ["r11"]
+
+[[hook]]
+at = 0x82388E74
+after = true
+call = "FrameMs82388E74"
+regs = ["r9"]
+
+[[hook]]
+at = 0x823F0EB4
+after = true
+call = "FrameMs823F0EB4"
+regs = ["r11"]
+
+[[hook]]
+at = 0x8248F254
+after = true
+call = "FrameMs8248F254"
+regs = ["r11"]
+
+[[hook]]
+at = 0x824F9CF8
+after = true
+call = "FrameMs824F9CF8"
+regs = ["r10"]
+
+[[hook]]
+at = 0x824FB3E4
+after = true
+call = "FrameMs824FB3E4"
+regs = ["r10"]
+
+[[hook]]
+at = 0x82505ED0
+after = true
+call = "FrameMs82505ED0"
+regs = ["r9"]
+
+[[hook]]
+at = 0x8257AAE8
+after = true
+call = "FrameMs8257AAE8"
+regs = ["r11"]
+
+[[hook]]
+at = 0x8259A3A8
+after = true
+call = "FrameMs8259A3A8"
+regs = ["r11"]
+
+[[hook]]
+at = 0x825E120C
+after = true
+call = "FrameMs825E120C"
+regs = ["r27"]
+
+[[hook]]
+at = 0x82651768
+after = true
+call = "FrameMs82651768"
+regs = ["r11"]
+
+[[hook]]
+at = 0x826517CC
+after = true
+call = "FrameMs826517CC"
+regs = ["r11"]
+
+[[hook]]
+at = 0x826A78F4
+after = true
+call = "FrameMs826A78F4"
+regs = ["r11"]
+
+# Loaded operands only: no global literal or pedestrian-object rewrite.
+[[hook]]
+at = 0x823308E0
+call = "ScaleAnimationStep"
+regs = ["f0"]
+
+[[hook]]
+at = 0x823FF538
+call = "ScaleCosmeticStep"
+regs = ["f13"]
+
+[[hook]]
+at = 0x822B5638
+call = "ScaleGroundSnap"
+regs = ["f0", "f20"]
+
+[[hook]]
+at = 0x8233871C
+call = "ScaleCrowdStep"
+regs = ["f13"]
+
+# Wave safety timeout counts30Hz ticks; original completion/Stop conditions remain.
+[[hook]]
+at = 0x8225AB74
+after = true
+call = "ResetWaveTimeout"
+regs = ["r25"]
+
+[[hook]]
+at = 0x8225B258
+call = "ScaleWaveTimeout"
+regs = ["r11", "r30"]

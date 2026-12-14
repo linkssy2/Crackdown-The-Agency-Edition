@@ -1,0 +1,6 @@
+# Preserve the reviewed source bytes, including mixed upstream line endings.
+* -text
+*.sh text eol=lf
+/Install*.cmd text eol=crlf
+*.png binary
+*.ttf binary

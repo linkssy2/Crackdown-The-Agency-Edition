@@ -1,0 +1,28 @@
+# Reserve space for up to ten more entries without changing the native backing loop.
+[[hook]]
+at = 0x8253A858
+call = "ReserveBuildingTable"
+regs = ["r3", "r4", "r24", "r29"]
+
+[[hook]]
+at = 0x8253A93C
+call = "ConfirmBuildingTable"
+regs = ["r24", "r27", "r28", "r29"]
+
+# A second initialization can skip the backing loop if the table is still live.
+[[hook]]
+at = 0x8253B9AC
+call = "KeepBuildingTableSize"
+regs = ["r4", "r31"]
+
+# After all native pools are populated, try extra slots for LOD1 alone.
+[[hook]]
+at = 0x82324ED0
+call = "ExpandBuildingTable"
+regs = ["r1", "r3", "r11", "r30"]
+
+# Apply the visual budget once per detail pass, preserving special reservations.
+[[hook]]
+at = 0x8260457C
+call = "SelectBuildingBudget"
+regs = ["r16"]

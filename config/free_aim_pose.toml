@@ -1,0 +1,57 @@
+# Native targeting-input convergence: r3 is the foot targeting component.
+# The inactive weapon state has no per-frame callback until ready entry.
+[[hook]]
+at = 0x8257A1C4
+call = "RequestFreeAimPose"
+regs = ["r1", "r3"]
+
+# Only the ready-state idle timer sees held M/K aim as a hold request.
+[[hook]]
+at = 0x8230B740
+call = "HoldFreeAimPose"
+regs = ["r3", "r31"]
+
+# The close-object transition competes with held mouse ready. The separate
+# owner request at 8230BFC0 still takes the native lower path.
+[[hook]]
+at = 0x8230BFB4
+call = "PreserveFreeAimReady"
+regs = ["r31", "r11"]
+
+# Choose the camera-relative heading before the native movement switch.
+[[hook]]
+at = 0x824FD1DC
+call = "MaintainFreeAimFacing"
+regs = ["r29", "r30"]
+
+# Ready weapon's visual projection uses the native ray/facing limits without
+# requiring a locked entity. Do not change the later target-point query.
+[[hook]]
+at = 0x824FD9A4
+call = "ProjectFreeAimPose"
+regs = ["r3", "r30"]
+
+# Authored static firing-start pose only replaces the native ready pair.
+[[hook]]
+at = 0x82242B18
+call = "SelectFreeAimStance"
+regs = ["r4", "r5", "r6"]
+
+# Stationary and moving upper-body carry requests converge here.
+[[hook]]
+at = 0x822404E0
+call = "SelectFreeAimReturn"
+regs = ["r29", "r4", "r6"]
+
+# Blend from a completed reload or moving swap into the held mouse-aim layer.
+# The source clip and destination are still available before the layer swap.
+[[hook]]
+at = 0x8221A138
+call = "BlendFreeAimReturn"
+regs = ["r30", "r31", "f1"]
+
+# Rotation sampling is complete; preserve native recovery timing/cache/root motion.
+[[hook]]
+at = 0x8233D4FC
+call = "HoldFreeAimRecovery"
+regs = ["r1", "r4", "r16"]

@@ -1,0 +1,31 @@
+# Extend only the current actor's comparisons. Both original membership
+# paths still own the volume list, events and activation/deactivation queues.
+[[hook]]
+at = 0x82135808
+call = "RetainWatchedTraffic"
+regs = ["r26", "r27", "r28", "f27", "f31"]
+on_true = 0x82135904
+
+[[hook]]
+at = 0x82135928
+call = "AdmitWatchedTraffic"
+regs = ["r26", "r27", "r28", "f28", "f31"]
+on_true = 0x82135930
+
+# Both queue drains recheck the outer radius before sending the activation
+# event. Keep their native order and event budgets.
+[[hook]]
+at = 0x82131608
+call = "CheckQueuedTrafficDistance"
+regs = ["r3", "r28", "r29", "r30", "r31", "lr", "f0", "f13"]
+
+[[hook]]
+at = 0x821318EC
+call = "CheckQueuedTrafficDistance"
+regs = ["r3", "r28", "r29", "r30", "r31", "lr", "f0", "f13"]
+
+# Adjust only the ordinary district weight, before the bank and road scales.
+[[hook]]
+at = 0x82511CD0
+call = "ScaleOrdinaryTrafficDemand"
+regs = ["r1", "r3", "r4", "r5", "r10", "r30", "r31", "lr", "f0", "f1", "f11", "f13"]

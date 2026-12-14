@@ -1,0 +1,304 @@
+using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace PacificCity
+{
+    internal static class Runtime
+    {
+        const string Release = @"out\build\release";
+        const string DiscSha256 = "7AAA7A8920D1C3C737E58CF583DEBAFE6013BE0A96BEC3EC136E5DE7E3377E5A";
+        const string Dlc = @"dlc-packages\4D5307DC\00000002\";
+        const string Update = @"title-update\596F9615\TU_16L61US_0000004000000.00000000001G1";
+        const string Setup = @"support\payload\setup_backend.py";
+
+        internal static bool Portable(string root)
+        {
+            return Directory.Exists(Path.Combine(root, "game")) || File.Exists(Path.Combine(root, Setup));
+        }
+
+        internal static string GameDirectory(string root)
+        {
+            return Path.GetFullPath(Path.Combine(root, Portable(root) ? "game" : Release));
+        }
+
+        internal static string InputDirectory(string root)
+        {
+            string assets = Path.Combine(root, "assets");
+            // Match FindGame's side-by-side installation fallback only for an empty package.
+            if (Portable(root) && File.Exists(Path.Combine(assets, "SETUP.txt")) &&
+                !Directory.Exists(Path.Combine(assets, ".installed")) && !File.Exists(Path.Combine(assets, ".installed")) &&
+                !File.Exists(Path.Combine(assets, "default.xex")))
+            {
+                string parent = Path.GetFullPath(Path.Combine(root, "..", "assets"));
+                if (File.Exists(Path.Combine(parent, "default.xex")) ||
+                    File.Exists(Path.Combine(parent, @".installed\default.xex"))) return parent;
+            }
+            return assets;
+        }
+
+        static string AssetDirectory(string root)
+        {
+            string assets = InputDirectory(root);
+            string installed = Path.Combine(assets, ".installed");
+            return Portable(root) && Directory.Exists(installed) ? installed : assets;
+        }
+
+        static bool Matches(string path, string hash)
+        {
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(path))
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "") == hash;
+        }
+
+        internal static string PackageState(string path, int bytes, string hash)
+        {
+            try
+            {
+                var file = new FileInfo(path);
+                if (file.Length != bytes) return "Check size";
+                return Matches(path, hash) ? "Verified" : "Hash mismatch";
+            }
+            catch (FileNotFoundException) { return "Not installed"; }
+            catch (DirectoryNotFoundException) { return "Not installed"; }
+            catch (IOException) { return "Read error"; }
+            catch (UnauthorizedAccessException) { return "Access denied"; }
+        }
+
+        internal static string CheckCompatibility(string game, bool update, bool dlc)
+        {
+            if (dlc && !update)
+                return "The installed DLC requires Title Update 6. Restore the update, then refresh.";
+            if (update && !SupportsUpdate(game))
+                return "Install the TU6 game build, then refresh. This build only supports the base game.";
+            return null;
+        }
+
+        internal static string CheckPackages(string root, Action<string, string> display = null)
+        {
+            string assets = AssetDirectory(root);
+            bool required = Portable(root);
+            string problem = null;
+            bool update = false, dlc = false;
+            foreach (var pack in new[] {
+                new { Name = "Title Update 6", Path = Update,
+                    Bytes = 2453504, Hash = "3C544A9815AEF625E4F79B49998B7A8454A37B52B8854C94568FA1AD7BEE28A1" },
+                new { Name = "Free-For-All Pack", Path = Dlc + "AA10729E62721B4EAF674486684E31CD9B94AC4F4D",
+                    Bytes = 92962816, Hash = "1764E9E8F3444D601E052D802AA1FCE0512A15E2C3A9C2CE4ADD9F9659082E5D" },
+                new { Name = "Four-Play Pack", Path = Dlc + "E4DDBC100F97B6954B84E82ED807E79B5A4314C04D",
+                    Bytes = 9089024, Hash = "110996DEB33DE3EAC903785AAF0773C3316592EACE0391F546A146FA8048687E" }
+            })
+            {
+                string state = PackageState(Path.Combine(assets, pack.Path), pack.Bytes, pack.Hash);
+                if (display != null) display(pack.Name, state);
+                if (state == "Not installed" && !required) continue;
+                if (state != "Verified" && problem == null)
+                    problem = "Restore " + pack.Name + " in the assets folder, then " +
+                        (required ? "select Prepare files." : "refresh.");
+                if (pack.Path == Update) update = true;
+                else dlc = true;
+            }
+            return problem ?? CheckCompatibility(GameDirectory(root), update, dlc);
+        }
+
+        internal static bool IsRunning()
+        {
+            var games = Process.GetProcessesByName("Crackdown");
+            foreach (var game in games) game.Dispose();
+            return games.Length != 0;
+        }
+
+        internal static bool SupportsUpdate(string game)
+        {
+            // A fresh compiler installation can build the update DLL on first use.
+            var dll = new FileInfo(Path.Combine(game, "Crackdown.update.dll"));
+            if (dll.Exists && dll.Length > 0) return true;
+            string config = Path.Combine(game, @"compiler\config\game.toml");
+            return File.Exists(Path.Combine(game, @"compiler\xex_recomp.exe")) &&
+                File.Exists(config) && File.ReadAllText(config).Contains("e50e6ae5019b7b5bbf9a17837d3c814f8defae22");
+        }
+
+        internal static string Verify(string root, Action<string, string> display = null)
+        {
+            try
+            {
+                // Report each package even when the installed host still needs an update.
+                string packageProblem = CheckPackages(root, display);
+                bool portable = Portable(root);
+                string game = GameDirectory(root);
+                string folderName = portable ? "game" : "release";
+                foreach (string name in new[] { "Crackdown.exe", "Crackdown.dll", "avcodec-62.dll",
+                    "avutil-60.dll", "swresample-6.dll", "dxcompiler.dll", "dxil.dll" })
+                {
+                    if (portable && name == "Crackdown.dll") continue;
+                    var file = new FileInfo(Path.Combine(game, name));
+                    if (!file.Exists || file.Length == 0)
+                        return "Restore " + name + " in the " + folderName + " folder, then refresh.";
+                }
+                var profile = new DirectoryInfo(Path.Combine(game, "hdd7"));
+                var marker = new FileInfo(Path.Combine(profile.FullName, "profile.bin"));
+                // The portable host creates profile 7 on first launch. Never ship a personal save.
+                if ((!portable && (!profile.Exists || !marker.Exists)) ||
+                    (profile.Exists && (profile.Attributes & FileAttributes.ReparsePoint) != 0) ||
+                    (marker.Exists && (marker.Attributes & FileAttributes.ReparsePoint) != 0) ||
+                    File.Exists(profile.FullName) || Directory.Exists(marker.FullName))
+                    return "Check the profile 7 folder and its profile.bin in the " + folderName + " folder.";
+
+                // XEXRecomp chooses the nearest assets directory above the executable.
+                foreach (string folder in portable ? new[] { "game" } : new[] { Release, @"out\build", "out" })
+                    if (Directory.Exists(Path.Combine(root, folder, "assets")))
+                        return "Another assets folder in " + folder + " hides the project's game files.";
+                if (portable)
+                {
+                    var ready = new FileInfo(Path.Combine(root, @"assets\.crackdown-ready.json"));
+                    if (!ready.Exists || ready.Length == 0 || (ready.Attributes & FileAttributes.ReparsePoint) != 0)
+                        return "Put the game, Title Update 6 and both packs in assets, then select Prepare files.";
+                    var module = new FileInfo(Path.Combine(game, "Crackdown.update.dll"));
+                    if (!module.Exists || module.Length == 0)
+                        return "Select Prepare files to rebuild Crackdown.update.dll.";
+                }
+                string assets = AssetDirectory(root);
+                foreach (string name in new[] { "default.xex", "global.dff", "fullcity.dff",
+                    "fullcity_0100_EnvironmentBlocks.dff", @"Streaming\global.resblock",
+                    @"Streaming\fullcity.resblock", @"Streaming\fullcity_0100_EnvironmentBlocks.resblock",
+                    @"XUIFrontEnd\scene.xzp", @"crowd\crowdConcat.ccf" })
+                {
+                    var file = new FileInfo(Path.Combine(assets, name));
+                    if (!file.Exists || file.Length == 0)
+                        return portable && name == "default.xex" ?
+                            "Put the game, Title Update 6 and both packs in assets, then select Prepare files." :
+                            "Restore " + name + " in the assets folder, then " + (portable ? "select Prepare files." : "refresh.");
+                }
+                if (!Matches(Path.Combine(assets, "default.xex"), DiscSha256))
+                    return "The game version does not match this build. Restore the original disc's default.xex.";
+                return packageProblem;
+            }
+            catch (IOException error) { return "Check the game files and refresh. " + error.Message; }
+            catch (UnauthorizedAccessException error) { return "Check folder access and refresh. " + error.Message; }
+        }
+
+        internal static ProcessStartInfo PrepareStart(string root, bool diagnostic = false)
+        {
+            return PythonStart(root, Setup + " prepare" + (diagnostic ? " --diagnostic" : ""));
+        }
+
+        internal static ProcessStartInfo UpdateStart(string root)
+        {
+            return PythonStart(root, @"support\payload\check_updates.py");
+        }
+
+        static ProcessStartInfo PythonStart(string root, string arguments)
+        {
+            var start = new ProcessStartInfo(Path.Combine(root, @"support\payload\python\python.exe"),
+                "-B " + arguments) {
+                WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+            };
+            start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            start.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+            return start;
+        }
+
+        internal static string ProgressText(string line)
+        {
+            string[] fields = line.Split(new[] { ' ' }, 3);
+            double value;
+            if (fields.Length != 3 || fields[0] != "progress" ||
+                !Double.TryParse(fields[1], NumberStyles.Float, CultureInfo.InvariantCulture, out value) ||
+                !(value >= 0 && value <= 1)) return null;
+            return Math.Round(value * 100) + "%  " + fields[2];
+        }
+
+        internal static async Task<string> RunHelper(ProcessStartInfo command, Action<string> showProgress = null,
+                                                      int timeout = Timeout.Infinite)
+        {
+            using (var helper = Process.Start(command))
+            {
+                if (helper == null) throw new InvalidOperationException("Windows could not start the launcher helper.");
+                var exit = Task.Run(() => {
+                    if (helper.WaitForExit(timeout)) return;
+                    try { helper.Kill(); } catch (InvalidOperationException) { }
+                    throw new TimeoutException("The update check timed out. Try again.");
+                });
+                var errors = helper.StandardError.ReadToEndAsync();
+                string line, result = null;
+                while ((line = await helper.StandardOutput.ReadLineAsync()) != null)
+                {
+                    string progress = ProgressText(line);
+                    if (progress != null && showProgress != null) showProgress(progress);
+                    else if (!String.IsNullOrWhiteSpace(line)) result = line.Trim();
+                }
+                await exit;
+                string detail = (await errors).Trim();
+                if (helper.ExitCode != 0)
+                    throw new InvalidOperationException(detail.Length > 0 ? detail :
+                        result ?? "Launcher helper exited with code " + helper.ExitCode + ".");
+                return result;
+            }
+        }
+
+        internal static ProcessStartInfo GameStart(string root, bool diagnostic)
+        {
+            string dir = GameDirectory(root);
+            var start = new ProcessStartInfo(Path.Combine(dir, "Crackdown.exe"), "--instance 7") {
+                WorkingDirectory = dir, UseShellExecute = false
+            };
+            // Only the game child gets the production settings. Do not inherit test sessions or input scripts.
+            var env = start.EnvironmentVariables;
+            var keys = new string[env.Count];
+            env.Keys.CopyTo(keys, 0);
+            foreach (string key in keys)
+                if (key.StartsWith("XEX_", StringComparison.OrdinalIgnoreCase) ||
+                    key.StartsWith("REXLIVELESS_", StringComparison.OrdinalIgnoreCase)) env.Remove(key);
+            if (String.Equals(env["SDL_AUDIO_DRIVER"], "dummy", StringComparison.OrdinalIgnoreCase))
+                env.Remove("SDL_AUDIO_DRIVER");
+            env["XEX_LANE_VERTEX_REUSE"] = "0";
+            env["XEX_TILED_BATCH"] = "0";
+            env["XEX_RENDER_COMBINED"] = "1";
+            env["XEX_FULL_SCREEN_WORLD"] = "1";
+            env["XEX_FULL_HEIGHT_WORLD"] = "1";
+            env["XEX_WORLD_RESOLVE_PAIR"] = "1";
+            env["XEX_BATCH_VERTEX_COPIES"] = "ahead";
+            env["XEX_STATIC_MESH"] = "1";
+            env["XEX_STATIC_SHADOW"] = "0";
+            env["XEX_SMALL_CITY"] = "wide";
+            env["XEX_DIAGNOSTICS"] = diagnostic ? "1" : "0";
+            if (diagnostic) env["XEX_HITCH_TRACE"] = "1";
+            return start;
+        }
+
+        internal static ProcessStartInfo StartCommand(string root, bool diagnostic, bool shortcut)
+        {
+            string error = Verify(root);
+            if (error == null) return GameStart(root, diagnostic);
+            if (shortcut && Portable(root))
+                return new ProcessStartInfo(Path.Combine(root, "Crackdown Launcher.exe")) {
+                    WorkingDirectory = root, UseShellExecute = false
+                };
+            throw new InvalidOperationException(error);
+        }
+
+        internal static Process Play(string root, bool diagnostic, bool shortcut = false)
+        {
+            using (var gate = new Mutex(false, @"Local\XEXRecomp.Crackdown.TestLaunch"))
+            {
+                bool acquired;
+                try { acquired = gate.WaitOne(0); }
+                catch (AbandonedMutexException) { acquired = true; }
+                if (!acquired) throw new InvalidOperationException("Another game launch is in progress.");
+                try
+                {
+                    if (IsRunning()) throw new InvalidOperationException("Crackdown is already running.");
+                    return Process.Start(StartCommand(root, diagnostic, shortcut));
+                }
+                finally { gate.ReleaseMutex(); }
+            }
+        }
+    }
+}

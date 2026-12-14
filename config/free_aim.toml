@@ -1,0 +1,82 @@
+includes = ["free_aim_hud.toml", "free_aim_pose.toml"]
+
+# Only the primary mouse selection caller of the shared camera helper.
+[[hook]]
+at = 0x825767F4
+call = "MouseVehicleSelection"
+regs = ["r1", "r5", "r30"]
+
+# The native camera ray already owns the temporary at sp+0x180. With a
+# mouse at normal zoom skip the cone replacement and take native release
+# immediately on a miss, including its notification and reference cleanup.
+[[hook]]
+at = 0x82577950
+call = "DirectMouseSelection"
+regs = ["r29"]
+on_true = 0x825779C0
+[[hook]]
+at = 0x82577FB0
+call = "DirectMouseSelection"
+regs = ["r29"]
+on_true = 0x82577FD4
+
+# Primary arm layer only. r7 points at a temporary copy owned by the solver's caller.
+[[hook]]
+at = 0x822189B8
+call = "StabilizeFreeAimReach"
+regs = ["r1", "r3", "r7", "f1"]
+
+# Angle modes 2/3 attach to a target or recenter without one. Keep native mode1.
+[[hook]]
+at = 0x824FB148
+call = "FreeAimCameraModern"
+regs = ["r28", "r30", "r27"]
+[[hook]]
+at = 0x824F9AF8
+call = "FreeAimCameraClassic"
+regs = ["r27", "r30"]
+
+# Reuse native state4 lock-on framing and its normal enter/exit transition.
+# Do not set camera+17AB: other consumers use it for target-follow orientation.
+[[hook]]
+at = 0x8228AF80
+call = "RequestFreeAimView"
+regs = ["r11", "r31"]
+[[hook]]
+at = 0x8228AFA4
+call = "RequestFreeAimView"
+regs = ["r11", "r31"]
+[[hook]]
+at = 0x8228AFC8
+call = "RequestFreeAimView"
+regs = ["r11", "r31"]
+[[hook]]
+at = 0x82290498
+call = "FreeAimViewTarget"
+regs = ["r3", "r31"]
+[[hook]]
+at = 0x82290B10
+call = "FreeAimViewYaw"
+regs = ["r31", "f1"]
+[[hook]]
+at = 0x82290CB8
+call = "FreeAimViewPitch"
+regs = ["r31", "f13"]
+
+# Native release transition also derives angles from the old target point.
+[[hook]]
+at = 0x8228BCC0
+call = "FreeAimExitPitch"
+regs = ["r26", "r31", "f0"]
+[[hook]]
+at = 0x8228BF70
+call = "FreeAimExitPitch"
+regs = ["r26", "r31", "f0"]
+[[hook]]
+at = 0x8228BD68
+call = "FreeAimExitYaw"
+regs = ["r26", "r31", "f1"]
+[[hook]]
+at = 0x8228C118
+call = "FinishFreeAimViewTransition"
+regs = ["r26", "r31"]
