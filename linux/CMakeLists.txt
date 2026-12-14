@@ -24,7 +24,9 @@ set_target_properties(xex_recomp PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output}/
 target_link_options(xex_recomp PRIVATE -s)
 find_package(OpenSSL REQUIRED)
 find_package(PNG REQUIRED)
-find_library(faudio FAudio REQUIRED)
+find_library(faudio_runtime NAMES libFAudio.so.0 REQUIRED)
+find_library(faudio_stb NAMES libstb.so.0 REQUIRED)
+find_library(faudio_sdl NAMES libSDL2-2.0.so.0 REQUIRED)
 if(sdl_archive)
     add_library(SDL3::SDL3-static STATIC IMPORTED)
     set_target_properties(SDL3::SDL3-static PROPERTIES IMPORTED_LOCATION "${sdl_archive}"
@@ -54,7 +56,7 @@ set_source_files_properties("${imgui}/backends/imgui_impl_sdl3.cpp" PROPERTIES C
 target_compile_definitions(Crackdown PRIVATE PPC_DYNAMIC_CODE IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
 target_compile_options(Crackdown PRIVATE -march=x86-64-v2 -ffp-contract=off -fno-strict-aliasing -Wno-ignored-pragmas)
 target_link_options(Crackdown PRIVATE -fuse-ld=lld-22 -rdynamic -Wl,--disable-new-dtags -Wl,--exclude-libs,libSDL3.a)
-target_link_libraries(Crackdown PRIVATE SDL3::SDL3-static OpenSSL::Crypto PNG::PNG ${faudio} dl pthread)
+target_link_libraries(Crackdown PRIVATE SDL3::SDL3-static OpenSSL::Crypto PNG::PNG ${faudio_runtime} dl pthread)
 set_target_properties(Crackdown PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${output}" BUILD_RPATH "$ORIGIN/lib")
 include("${root}/third_party/rexliveless/CMakeLists.txt")
 rexglue_guide_attach(Crackdown)
@@ -62,7 +64,7 @@ rexglue_guide_attach(Crackdown)
 # Explicit SONAMEs keep private staging independent of the build machine.
 file(MAKE_DIRECTORY "${output}/lib")
 foreach(file "${native}/ffmpeg/lib/libavcodec.so.62" "${native}/ffmpeg/lib/libavutil.so.60"
-             "${dxc}/lib/libdxcompiler.so")
+             "${dxc}/lib/libdxcompiler.so" "${faudio_runtime}" "${faudio_stb}" "${faudio_sdl}")
     get_filename_component(name "${file}" NAME)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
     file(COPY_FILE "${file}" "${output}/lib/${name}" ONLY_IF_DIFFERENT)

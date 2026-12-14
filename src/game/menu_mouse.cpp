@@ -141,7 +141,7 @@ struct NativeUi {
         uint32_t list = 0, instance = 0, item = 0;
         int index = -1, scroll = 0;
     };
-    ListTarget List(uint32_t handle, float x, float y) {
+    ListTarget List(uint32_t handle, float x, float y, uint32_t skins = 0) {
         uint32_t child = 0;
         for (unsigned depth = 0; handle && depth < 32; ++depth) {
             const uint32_t list = Invoke(0x826DDE80, {handle, action_classes[4]});
@@ -149,7 +149,15 @@ struct NativeUi {
                 ListTarget target{handle, list};
                 if (child && child == R32(list + 0x1C)) target.scroll = -1;
                 else if (child && child == R32(list + 0x18)) target.scroll = 1;
-                if (target.scroll || !child || !Contains(handle, x, y)) return target;
+                if (target.scroll || !child) return target;
+                if (handle == skins) {
+                    // The 272x304 portrait extends below its 229-high list.
+                    // Both frame textures have 32 units of transparent padding
+                    // and an 18-unit bevel in the upper left.
+                    float lx, ly, width, height;
+                    if (!LocalPoint(child, x, y, lx, ly, width, height) ||
+                        lx < 32 || lx >= 240 || ly < 32 || ly >= 272 || lx + ly < 82) return target;
+                } else if (!Contains(handle, x, y)) return target;
                 const uint32_t count = R32(list + 0x6C), rows = R32(list + 0x70);
                 if (count > 1024 || !Readable(rows, count * 4)) return target;
                 for (unsigned i = 0; i < count; ++i) if (R32(rows + i * 4) == child) {
@@ -192,18 +200,21 @@ struct NativeUi {
         }
         return -1;
     }
+    uint32_t ActiveTabPage(uint32_t parent) {
+        const uint32_t tab = Invoke(0x826DDE80, {parent, R32(crackdown::ImageValue(0x835AABAC, 0x835D235C))});
+        if (!Readable(tab, 0x14) || (R32(tab + 4) & 4) ||
+            R32(tab + 8) != 3 || R32(tab + 0xC) >= 3) return 0;
+        const uint32_t selected = R32(tab + 0x10);
+        if (!selected || Link(selected, 0x826E18B8) != parent) return 0;
+        const uint32_t element = Element(selected), control = Control(selected);
+        if (!Readable(element, 0xF0) || (R32(element + 0xEC) & 5) != 1 ||
+            (control && (!Readable(control, 0x14) || !(R32(control + 0x10) & 1)))) return 0;
+        return selected;
+    }
     bool TabHeadersVisible(const std::array<uint32_t, 3>& parents) {
         // Only the authored main/pause menu header family can recover absent
         // native focus. Ordinary scenes and gameplay HUDs still require focus.
-        if (!parents[0] || parents[1] != parents[0] || parents[2] != parents[0]) return false;
-        const uint32_t tab = Invoke(0x826DDE80, {parents[0], R32(crackdown::ImageValue(0x835AABAC, 0x835D235C))});
-        if (!Readable(tab, 0x14) || (R32(tab + 4) & 4) ||
-            R32(tab + 8) != 3 || R32(tab + 0xC) >= 3) return false;
-        const uint32_t selected = R32(tab + 0x10);
-        if (!selected || Link(selected, 0x826E18B8) != parents[0]) return false;
-        const uint32_t element = Element(selected), control = Control(selected);
-        return Readable(element, 0xF0) && (R32(element + 0xEC) & 5) == 1 &&
-               (!control || (Readable(control, 0x14) && (R32(control + 0x10) & 1)));
+        return parents[0] && parents[1] == parents[0] && parents[2] == parents[0] && ActiveTabPage(parents[0]);
     }
     enum class TabResult { Unchanged, Transitioning, Changed };
     TabResult SelectTab(uint32_t parent, unsigned selected) {
@@ -247,14 +258,70 @@ uint32_t TopScene() {
     return Readable(wrapper, 8) ? R32(wrapper + 4) : 0;
 }
 
+// Campaign uses a horizontal TabScene with separate arrow labels, and a
+// recentering list whose adjacent portraits are recycled after every step.
+struct CampaignSelectors {
+    uint32_t difficulty = 0, page = 0, skins = 0;
+    std::array<uint32_t, 4> arrows{};
+
+    void Find(NativeUi& ui, uint32_t scene) {
+        constexpr std::array<std::u16string_view, 1> popup = {u"solo-co-opSettingsPopUp"};
+        constexpr std::array<std::u16string_view, 6> ids = {
+            u"XuiScene_Difficulty_LeftArrow", u"XuiScene_Difficulty_RightArrow",
+            u"XuiScene-AgentArrow-Left", u"XuiScene-AgentArrow-Right",
+            u"XuiTabScene1", u"scrollingSkins"};
+        if (!scene || ui.IdIndex(scene, popup) < 0) return;
+        unsigned count = 0;
+        for (uint32_t child = ui.Link(scene, 0x826E1928); child && ++count <= 128;
+             child = ui.Link(child, 0x826E1998)) {
+            const int id = ui.IdIndex(child, ids);
+            if (id < 0) continue;
+            const uint32_t element = ui.Element(child), control = ui.Control(child);
+            if (!Readable(element, 0xF0) || (R32(element + 0xEC) & 5) != 1 ||
+                (control && (!Readable(control, 0x14) || !(R32(control + 0x10) & 1)))) continue;
+            if (id < 4) arrows[id] = child;
+            else if (id == 4) {
+                page = ui.ActiveTabPage(child);
+                if (page) difficulty = child;
+            } else if (id == 5 && ui.Invoke(0x826DDE80, {child, ui.action_classes[4]})) skins = child;
+        }
+    }
+    uint32_t Target(NativeUi& ui, const NativeUi::ListTarget& list, float x, float y, int& step) const {
+        for (unsigned i = 0; i < arrows.size(); ++i) {
+            const uint32_t target = i < 2 ? difficulty : skins;
+            if (target && arrows[i] && ui.Contains(arrows[i], x, y)) {
+                step = i % 2 ? 1 : -1;
+                return target;
+            }
+        }
+        if (page && ui.Contains(page, x, y, nullptr, ui.Link(page, 0x826E1928))) return difficulty;
+        if (!skins || list.list != skins || !list.item) return 0;
+        const int current = int32_t(ui.Invoke(0x826FA8C8, {skins, 0}));
+        step = (list.index > current) - (list.index < current);
+        return skins;
+    }
+};
+
 struct Hit {
     uint32_t handle = 0;
+    uint32_t focus = 0;
     unsigned controls = 0, visited = 0;
     bool focused = false;
     std::array<uint32_t, 3> tab_header_parents{};
     uint32_t tab_parent = 0;
     int tab_index = -1;
     float tab_distance = 0;
+
+    bool FocusWithin(NativeUi& ui, uint32_t owner) const {
+        // Native focus lands on the selected portrait or a decoration inside
+        // the active difficulty page. Neither is the selector itself.
+        uint32_t current = focus;
+        for (unsigned depth = 0; owner && current && depth < 32; ++depth) {
+            if (current == owner) return true;
+            current = ui.Link(current, 0x826E18B8);
+        }
+        return false;
+    }
 
     void Consider(NativeUi& ui, uint32_t candidate, float distance) {
         // The three headers overlap by 45 and 65 canvas units. The selected
@@ -286,7 +353,10 @@ void Visit(NativeUi& ui, uint32_t handle, float x, float y, Hit& hit,
     const uint32_t control = ui.Control(handle);
     if (control) {
         if (!Readable(control, 0x14) || !(R32(control + 0x10) & 1)) return;
-        ancestor_focused |= ui.Invoke(0x826E0418, {handle}) != 0;
+        if (ui.Invoke(0x826E0418, {handle})) {
+            hit.focus = handle;
+            ancestor_focused = true;
+        }
         if (ui.Actionable(handle)) {
             ++hit.controls;
             hit.focused |= ancestor_focused;
@@ -321,7 +391,10 @@ void UpdateNativeMenuMouse(PPCContext& ctx, uint8_t* base) {
     // Generic pages require native focus. The original three-tab menu remains
     // recoverable through its visible headers when native focus leaves them.
     const bool tab_headers = ui.TabHeadersVisible(state.tab_header_parents);
-    const bool visible = state.controls != 0 && (state.focused || tab_headers);
+    CampaignSelectors campaign;
+    if (state.controls) campaign.Find(ui, scene ? scene : root);
+    const bool visible = state.controls != 0 && (state.focused || tab_headers ||
+                                                 state.FocusWithin(ui, campaign.difficulty));
     crackdown::PublishNativeMenuMouse(visible);
     static uint32_t previous_scene = 0;
     static bool previous_visible = false;
@@ -358,7 +431,33 @@ void UpdateNativeMenuMouse(PPCContext& ctx, uint8_t* base) {
         Hit hit;
         Visit(ui, scene ? scene : root, event.x * width, event.y * height, hit);
         if (retry && (hit.handle != retry || hit.tab_parent != pending_parent)) break;
-        if (!hit.handle) { if (event.action == crackdown::MenuMouseAction::Up) pressed = 0; continue; }
+        auto list = ui.List(hit.handle, event.x * width, event.y * height, campaign.skins);
+        int step = 0;
+        if (const auto target = campaign.Target(ui, list, event.x * width, event.y * height, step)) {
+            using Action = crackdown::MenuMouseAction;
+            if (!hit.FocusWithin(ui, target)) {
+                ui.Invoke(0x826DF800, {target, 0});
+                Hit focused;
+                if (TopScene() == scene && !crackdown::PcSettingsInputCaptured())
+                    Visit(ui, target, 0, 0, focused, false);
+                if (!focused.focus) { pressed = 0; break; }
+            }
+            if (event.action == Action::Move) continue;
+            if (event.action == Action::Down) {
+                pressed = target; pressed_index = step;
+                continue;
+            }
+            const bool activate = pressed == target && pressed_index == step;
+            pressed = 0;
+            if (event.action == Action::Wheel) step = event.wheel > 0 ? -1 : 1;
+            else if (!activate || !step) continue;
+            ui.Key(manager, step < 0 ? 0x5812 : 0x5813);
+            break;
+        }
+        if (!hit.handle || (campaign.skins && list.list == campaign.skins)) {
+            if (event.action == crackdown::MenuMouseAction::Up) pressed = 0;
+            continue;
+        }
         if (hit.tab_parent && event.action != crackdown::MenuMouseAction::Wheel) {
             // A placeholder has no Press handler. Let the native tab selection
             // restore focus to its page, even when the pointer stays on the tab.
@@ -376,7 +475,6 @@ void UpdateNativeMenuMouse(PPCContext& ctx, uint8_t* base) {
             if (result == NativeUi::TabResult::Changed) break;
             continue;
         }
-        auto list = ui.List(hit.handle, event.x * width, event.y * height);
         if (list.list) {
             if (event.action == crackdown::MenuMouseAction::Wheel) {
                 pressed = 0; ui.Scroll(list, event.wheel > 0 ? -1 : 1); break;

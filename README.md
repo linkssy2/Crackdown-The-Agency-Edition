@@ -4,26 +4,30 @@ Return to Pacific City in an unofficial native PC recompilation of **Crackdown**
 
 Built with **[Xbox360XEXRecomp](https://github.com/TGP482/Xbox360XEXRecomp)** by **[TGP482](https://github.com/TGP482)** and contributors. [Full credits](docs/CREDITS.md)
 
-**[Downloads](#downloads)** · **[Installation](docs/INSTALL.md)** · **[Controls](CONTROLS.md)** · **[Source and build notes](SOURCE.md)** · **[Linux](docs/LINUX.md)** · **[0.1.0 release notes](docs/RELEASE_NOTES_0.1.0.md)** · **[Report a bug](https://github.com/linkssy2/Crackdown-The-Agency-Edition/issues)**
+**[Downloads](#downloads)** · **[Installation](docs/INSTALL.md)** · **[Controls](CONTROLS.md)** · **[Source and build notes](SOURCE.md)** · **[Linux](docs/LINUX.md)** · **[0.1.1 release notes](docs/RELEASE_NOTES_0.1.1.md)** · **[Report a bug](https://github.com/linkssy2/Crackdown-The-Agency-Edition/issues)**
 
 ![The animated Windows launcher showing Agency Tower and the Play, Game files and Settings buttons](docs/images/launcher.png)
 
 > [!IMPORTANT]
-> **0.1.0 is an early build.** You need your own supported Xbox 360 disc, Title Update 6, Free-For-All and Four-Play. Back up your saves before updating. Native Linux support is experimental.
+> **0.1.1 is an early build.** You need your own supported Xbox 360 disc, Title Update 6, Free-For-All and Four-Play. Back up your saves before updating. Native Linux support is experimental.
+
+**New in 0.1.1** — Use the mouse to change Campaign difficulty and select an agent. The camera holds your viewing angle when driving solo. To restore automatic centering, set **Options → Controls → Vehicle camera auto-center** to **On**. The Linux package now includes FAudio.
+
+**Upgrading from 0.1.0?** [Back up your saves and settings](docs/INSTALL.md#saves-and-updates) and install in a fresh folder. Run **Game files → Prepare files** on Windows or **Game files → Prepare from assets** on Linux once to rebuild the 29-row Controls menu.
 
 ## Downloads
 
-For the quickest setup, download a platform package below. [Verify your download](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.0/SHA256SUMS.txt) or read the [release notes](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.0).
+For the quickest setup, download a platform package below. [Verify your download](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.1/SHA256SUMS.txt) or read the [release notes](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.1).
 
 | Package | Choose it for |
 | --- | --- |
-| [Crackdown-The-Agency-Edition-0.1.0-Windows.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.0/Crackdown-The-Agency-Edition-0.1.0-Windows.zip) | Windows x64 with Direct3D 12 by default |
-| [Crackdown-The-Agency-Edition-0.1.0-Linux-experimental.tar.gz](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.0/Crackdown-The-Agency-Edition-0.1.0-Linux-experimental.tar.gz) | Native x86-64 Linux with Vulkan |
-| [Crackdown-The-Agency-Edition-0.1.0-Source.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.0/Crackdown-The-Agency-Edition-0.1.0-Source.zip) | Reviewed project source and selected developer tools |
+| [Crackdown-The-Agency-Edition-0.1.1-Windows.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.1/Crackdown-The-Agency-Edition-0.1.1-Windows.zip) | Windows x64 with Direct3D 12 by default |
+| [Crackdown-The-Agency-Edition-0.1.1-Linux-experimental.tar.gz](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.1/Crackdown-The-Agency-Edition-0.1.1-Linux-experimental.tar.gz) | Native x86-64 Linux with Vulkan |
+| [Crackdown-The-Agency-Edition-0.1.1-Source.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.1/Crackdown-The-Agency-Edition-0.1.1-Source.zip) | Reviewed project source and selected developer tools |
 
 ### Already cloned the repository or used Code → Download ZIP?
 
-Open the extracted project folder and double-click **Install Crackdown.cmd** on Windows or run `bash install.sh` on Linux. The installer downloads and verifies the 0.1.0 package, then creates **Crackdown Windows** or **Crackdown Linux** in that folder. Open the new folder and start at step 2 below. [Offline setup and troubleshooting](docs/INSTALL.md#install-from-the-main-branch)
+Open the extracted project folder and double-click **Install Crackdown.cmd** on Windows or run `bash install.sh` on Linux. The installer downloads and verifies the 0.1.1 package, then creates **Crackdown Windows** or **Crackdown Linux** in that folder. Open the new folder and start at step 2 below. [Offline setup and troubleshooting](docs/INSTALL.md#install-from-the-main-branch)
 
 ## First run
 
@@ -42,9 +46,9 @@ Open the extracted project folder and double-click **Install Crackdown.cmd** on 
 
 ## What’s been tested
 
-Fresh ISO installs on Windows and native Linux reached solo Campaign at the Agency garage. All 47 files from the two DLC packs matched across platforms. Linux was tested under WSL 2 with software Vulkan. A full playthrough, physical Linux GPU performance and all DLC activities remain unverified.
+Fresh 0.1.0 ISO installs on Windows and native Linux reached the Agency garage in solo Campaign. All 47 files from the two DLC packs matched across platforms. The 0.1.1 Campaign selectors were tested on Windows and native Linux under WSL 2 with software Vulkan. A full playthrough, physical Linux GPU performance, Steam Deck and all DLC activities remain unverified.
 
-Press **F10** for the RexLiveless Guide. Solo play works offline. Local co-op tests used two clients and a test service. Public matchmaking remains unverified, and the game can show a sign-in warning even after Guide login. See the [release notes](docs/RELEASE_NOTES_0.1.0.md) for limits.
+Press **F10** for the RexLiveless Guide. Solo play works offline. Local co-op tests used two clients and a test service. Public matchmaking remains unverified, and the game can show a sign-in warning even after Guide login. Player voice chat is unavailable.
 
 ## Source and building
 

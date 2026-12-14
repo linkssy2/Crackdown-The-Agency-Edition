@@ -1,6 +1,6 @@
-# Crackdown: The Agency Edition 0.1.0 · Source
+# Crackdown: The Agency Edition 0.1.1 · Source
 
-This branch includes the reviewed 0.1.0 source for the [PC project](https://github.com/linkssy2/Crackdown-The-Agency-Edition). For a playable installation, use a [platform package](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases) and your own game files. See [installation](docs/RECOMPLAUNCHER.md), [controls](CONTROLS.md) and [credits](docs/CREDITS.md).
+This branch includes the reviewed 0.1.1 source for the [PC project](https://github.com/linkssy2/Crackdown-The-Agency-Edition). For a playable installation, use a [platform package](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases) and your own game files. See [installation](docs/RECOMPLAUNCHER.md), [controls](CONTROLS.md) and [credits](docs/CREDITS.md).
 
 ## What is here
 

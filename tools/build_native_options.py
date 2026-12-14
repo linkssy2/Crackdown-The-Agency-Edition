@@ -170,7 +170,7 @@ def controls_scene(data, template, timeline, list_template):
     control=import_button(editor,page,list_template,timeline,'pcControlsList')
     properties(editor,control,Visual='pcControlsListStyle',Position=[180.,112.,0.],Width=920.,Height=326.,
                Wrap=False,NavUp='pcApply',NavDown='pcApply',NavLeft='',NavRight='',
-               ItemsText=''.join(f'Control {i+1}\r\n' for i in range(28)),ItemsImage='',ItemsNavPath='')
+               ItemsText=''.join(f'Control {i+1}\r\n' for i in range(29)),ItemsImage='',ItemsNavPath='')
     for i,ident in enumerate(('pcApply','pcReset')):
         node=import_button(editor,page,template,timeline,ident)
         other='pcReset' if i==0 else 'pcApply'

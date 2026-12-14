@@ -92,7 +92,7 @@ def allowed(name, windows):
     elif name in LINUX_APPS or name in {"linux/agency.png", "linux/skyline.svg", "linux/frontend.py",
                                         "linux/launcher.py", "LINUX-LAUNCHER.md", "RECOMPLAUNCHER.md"}:
         return True
-    elif re.fullmatch(r"lib/lib[\w+-]+\.so(\.\d+)*", name):
+    elif name == "lib/libSDL2-2.0.so.0" or re.fullmatch(r"lib/lib[\w+-]+\.so(\.\d+)*", name):
         return True
     return bool(re.fullmatch(
         r"licenses/(.+/)?(LICENSE(-LLVM|-MS|-MIT)?(\.txt|\.md|\.MIT)?|[\w-]+\.copyright|"
@@ -118,6 +118,10 @@ def audit(path, banned, art):
     required = {"recomplauncher.json", "assets/SETUP.txt", payload + "disc-manifest.json",
                 payload + "setup_backend.py", payload + "overlays.py", payload + "build_game.py"}
     required |= WIN_APPS if windows else LINUX_APPS | {"linux/agency.png", "linux/skyline.svg"}
+    if not windows:
+        required |= {"lib/libFAudio.so.0", "lib/libstb.so.0", "lib/libSDL2-2.0.so.0",
+                     "licenses/native/libfaudio0.copyright", "licenses/native/libstb0.copyright",
+                     "licenses/SDL2/LICENSE.txt"}
     actual, expected, seen, images = {}, {}, set(), Counter()
     total = 0
     for full, size, stream, executable in members(path, windows):

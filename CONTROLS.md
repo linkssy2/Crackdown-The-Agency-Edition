@@ -16,6 +16,8 @@ The same page has raw mouse look, vertical inversion, mouse sensitivity and cont
 | Scroll a supported list | Mouse wheel |
 | Open or close the RexLiveless Guide | F10 |
 
+In **Campaign**, click the arrows beside the difficulty or scroll over the row to choose Tough, Ruthless or Psychotic. To change agents, click a neighboring portrait or a portrait arrow, or scroll over the portraits. Hovering keeps your selection. You can also highlight either row with **Up** or **Down** and use **Left** or **Right** to change it.
+
 ## On foot
 
 | Action | Default input |
@@ -38,6 +40,8 @@ The same page has raw mouse look, vertical inversion, mouse sensitivity and cont
 In **Keys to the City**, press **T** to show or hide the special menu. Use the arrow keys to browse and **E** to activate the selected option.
 
 ## Driving
+
+When you drive solo, move the mouse to look around. The camera holds that angle when you stop moving the mouse. **Options → Controls → Vehicle camera auto-center** defaults to **Off**. Set it to **On** and choose **Apply** to restore automatic centering.
 
 | Action | Default input |
 | --- | --- |

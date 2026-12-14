@@ -379,6 +379,7 @@ void LoadInputPreferences(const void* table) {
     value.mouse_look = t["controls"]["mouse_look"].value_or(true);
     value.invert_y = t["controls"]["invert_y"].value_or(false);
     value.mouse_sensitivity = t["controls"]["mouse_sensitivity"].value_or(.002f);
+    value.vehicle_auto_center = t["controls"]["vehicle_auto_center"].value_or(false);
     std::string error;
     if (!SetInputPreferences(value, &error)) LOGE("controls: using defaults: %s", error.c_str());
 }
@@ -392,6 +393,7 @@ void SaveInputPreferences(void* table) {
     controls.insert("mouse_look", value.mouse_look);
     controls.insert("invert_y", value.invert_y);
     controls.insert("mouse_sensitivity", value.mouse_sensitivity);
+    controls.insert("vehicle_auto_center", value.vehicle_auto_center);
     t.insert_or_assign("controls", std::move(controls));
 }
 #ifndef _WIN32

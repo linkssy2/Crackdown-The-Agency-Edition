@@ -27,6 +27,7 @@ struct InputPreferences {
     bool vibration = true;
     bool mouse_look = true, invert_y = false;
     float mouse_sensitivity = .002f;
+    bool vehicle_auto_center = false;
     bool operator==(const InputPreferences&) const = default;
 };
 constexpr InputPreferences DefaultInputPreferences() {

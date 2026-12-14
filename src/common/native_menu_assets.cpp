@@ -14,7 +14,7 @@ namespace crackdown {
 namespace {
 std::atomic<bool> assets_ready{false};
 std::mutex initialization;
-constexpr NativeMenuPackage kFreeForAllMenu{"Scene_CommonDLC.xzp", 15809729, "21b18a5e8b191664df9c9cc685edb799ba4fdd0a"};
+constexpr NativeMenuPackage kFreeForAllMenu{"Scene_CommonDLC.xzp", 15809753, "e81789b580eaed3fa377abf7452d5b5a5c1542bc"};
 
 bool Verified(const std::filesystem::path& path, const NativeMenuPackage& package) {
     if (std::filesystem::is_symlink(path)) return false;

@@ -32,7 +32,7 @@ The Guide uses the work of **[SolarCookies and the RexLiveless contributors](htt
 | --- | --- |
 | Platform and interface | Sam Lantinga and [SDL](https://github.com/libsdl-org/SDL), Omar Cornut and [Dear ImGui](https://github.com/ocornut/imgui), Mark Gillard and [toml++](https://github.com/marzer/tomlplusplus), Microsoft .NET and WPF, GTK, PyGObject and librsvg |
 | Graphics | Khronos and the [Vulkan headers](https://github.com/KhronosGroup/Vulkan-Headers), Microsoft DirectX and [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler), the [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) header contributors, libpng, Mesa and LLVMpipe |
-| Audio and video | [FFmpeg](https://ffmpeg.org/) contributors, [BtbN](https://github.com/BtbN/FFmpeg-Builds) for Windows shared builds, Ethan Lee and the [FAudio contributors](https://github.com/FNA-XNA/FAudio) |
+| Audio and video | [FFmpeg](https://ffmpeg.org/) contributors, [BtbN](https://github.com/BtbN/FFmpeg-Builds) for Windows shared builds, Ethan Lee and the [FAudio contributors](https://github.com/FNA-XNA/FAudio), Sam Lantinga and the [SDL2 contributors](https://github.com/libsdl-org/SDL), Sean Barrett and the [stb contributors](https://github.com/nothings/stb) |
 | Compilation and setup | [LLVM, Clang and LLD](https://llvm.org/), Microsoft Visual C++ and Windows SDK, Python Software Foundation and CPython contributors, CMake, Ninja, OpenSSL and curl |
 
 See the notices in `support/licenses/` on Windows and `licenses/` on Linux, along with the license files beside individual tools and source components. Each upstream project retains its own terms. References acknowledge technical contributions and do not imply endorsement.

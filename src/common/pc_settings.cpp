@@ -36,7 +36,8 @@ constexpr uintptr_t kDisplayTimer = 0xCD01;
 constexpr std::array<size_t, std::size(kBindings)> kControlRows = {
     14,15,16,17, 1,2,3,4, 22,23,6,7, 18,19,20,21, 0,5,8,9, 10,11,12,13
 };
-static_assert(std::size(kControlRows) + 4 == std::tuple_size_v<decltype(PcOptionsSnapshot::input_rows)>);
+constexpr int kFirstBindingRow = 5;
+static_assert(std::size(kControlRows) + kFirstBindingRow == std::tuple_size_v<decltype(PcOptionsSnapshot::input_rows)>);
 std::atomic<bool> captured{false};
 bool opened = false, preview = false, draft_fps = false, previous_fps = false;
 bool renderer_edited = false, published_preview = false;
@@ -247,8 +248,8 @@ std::string RowText(int row) {
     return {};
 }
 std::string InputRowText(size_t row) {
-    if (row >= 4) {
-        const size_t index = kControlRows[row - 4];
+    if (row >= kFirstBindingRow) {
+        const size_t index = kControlRows[row - kFirstBindingRow];
         return std::string(kBindings[index].name) + ": " +
             (binding == int(index) ? "Press a key..." : InputKeyName(controls.keys[index]));
     }
@@ -256,18 +257,20 @@ std::string InputRowText(size_t row) {
     case 0: return "Raw mouse look: " + OnOff(controls.mouse_look);
     case 1: return "Invert mouse Y: " + OnOff(controls.invert_y);
     case 2: { char value[48]; std::snprintf(value,sizeof(value),"Mouse sensitivity: %.2fx",controls.mouse_sensitivity * 500.f); return value; }
-    default: return "Controller vibration: " + OnOff(controls.vibration);
+    case 3: return "Controller vibration: " + OnOff(controls.vibration);
+    default: return "Vehicle camera auto-center: " + OnOff(controls.vehicle_auto_center);
     }
 }
 void ChangeInputRow(int row) {
     if (!opened || page != 2 || preview || binding >= 0 || captured ||
         row < 0 || row >= int(std::tuple_size_v<decltype(PcOptionsSnapshot::input_rows)>)) return;
-    if (row >= 4) { binding = int(kControlRows[size_t(row - 4)]); captured = true; }
+    if (row >= kFirstBindingRow) { binding = int(kControlRows[size_t(row - kFirstBindingRow)]); captured = true; }
     else switch (row) {
         case 0: controls.mouse_look = !controls.mouse_look; break;
         case 1: controls.invert_y = !controls.invert_y; break;
         case 2: Cycle(controls.mouse_sensitivity,{.0001f,.00025f,.0005f,.001f,.0015f,.002f,.003f,.004f,.006f,.008f,.012f,.016f,.02f}); break;
         case 3: controls.vibration = !controls.vibration; break;
+        case 4: controls.vehicle_auto_center = !controls.vehicle_auto_center; break;
     }
     status = binding >= 0 ? "Press a key or mouse button. Escape cancels; Delete clears." : "Select Apply to save changes.";
 }

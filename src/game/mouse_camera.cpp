@@ -4,6 +4,7 @@
 #include "kernel/memory.h"
 #include "../common/mouse_input.h"
 #include "../common/input_bindings.h"
+#include "../common/pc_prompts.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -17,7 +18,7 @@ struct VehicleKey {
     uint32_t player = 0, character = 0, vehicle = 0, camera = 0;
     bool operator==(const VehicleKey&) const = default;
 };
-struct MouseAxis { double velocity = 0, idle = 0; };
+struct MouseAxis { double velocity = 0, idle = 0; bool hold = false; };
 struct VehicleFilter { VehicleKey key; MouseAxis x, y; double last = 0; };
 thread_local VehicleFilter vehicle_filter;
 
@@ -25,9 +26,15 @@ crackdown::MouseLook SmoothVehicleMouse(VehicleKey key, crackdown::MouseLook del
     constexpr double response = .008, settle = .032;
     auto& f = vehicle_filter;
     if (!enabled) { f = {}; return {}; }
-    if (!(f.key == key) || now - f.last > .1 || now < f.last) f = {key};
+    if (!(f.key == key)) f = {key};
+    const bool gap = now - f.last > .1 || now < f.last;
     f.last = now;
-    if (!std::isfinite(dt) || dt <= 0 || dt > .1) { f.x = {}; f.y = {}; return delta; }
+    const bool invalid_step = !std::isfinite(dt) || dt <= 0 || dt > .1;
+    if (gap || invalid_step) {
+        // A slow frame invalidates smoothing history, not the chosen angle.
+        f.x.velocity = f.y.velocity = f.x.idle = f.y.idle = 0;
+        if (invalid_step) return delta;
+    }
     const double weight = -std::expm1(-dt / response);
     auto axis = [&](MouseAxis& a, float motion) {
         if (!std::isfinite(motion)) { a = {}; return motion; }
@@ -138,7 +145,7 @@ PPC_FUNC(sub_824F8A78) {
     uint32_t vehicle = 0, camera = 0;
     float yaw = 0, pitch = 0;
     crackdown::MouseLook delta;
-    bool valid = false;
+    bool valid = false, auto_center = true;
     if (character && (base[character + ImageValue(0x1551, 0xD91)] & 0x18) == 0x18 &&
         player <= UINT32_MAX - ImageValue(0x1640, 0x1E84) && Readable(player + ImageValue(0x1490, 0x16F8), ImageValue(0x1B0, 0x78C)) &&
         Readable(character + ImageValue(0x15CC, 0xE04), 4)) {
@@ -153,8 +160,11 @@ PPC_FUNC(sub_824F8A78) {
             if (!crackdown::SynchronizedLook(base)) {
                 delta = crackdown::ConsumeMouseLook();
                 const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                const auto preferences = crackdown::GetInputPreferences();
+                auto_center = preferences.vehicle_auto_center;
                 delta = SmoothVehicleMouse({player, character, vehicle, camera}, delta, ctx.f[1], now,
-                    crackdown::GetInputPreferences().mouse_look && crackdown::MouseButtonsAllowed());
+                    preferences.mouse_look && crackdown::MouseButtonsAllowed() &&
+                    crackdown::pc_prompts.load(std::memory_order_relaxed));
                 valid = true;
             }
         }
@@ -170,27 +180,32 @@ PPC_FUNC(sub_824F8A78) {
         (base[character + ImageValue(0x1551, 0xD91)] & 0x18) != 0x18 ||
         Word(base, character + ImageValue(0x15CC, 0xE04)) != vehicle || Word(base, player + ImageValue(0x163C, 0x1E80)) != camera ||
         !Readable(ImageValue(0x82DE258C, 0x82E799DC), 4)) { vehicle_filter = {}; return; }
-    if (!delta.x && !delta.y) return;
+    if (auto_center) vehicle_filter.x.hold = vehicle_filter.y.hold = false;
+    const bool manual_yaw = delta.x || vehicle_filter.x.hold;
+    const bool manual_pitch = delta.y || vehicle_filter.y.hold;
+    if (!manual_yaw && !manual_pitch) return;
     const uint32_t tuning = Word(base, ImageValue(0x82DE258C, 0x82E799DC));
     if (!tuning || tuning > UINT32_MAX - 0x6C || !Readable(tuning + 0x5C, 16)) { vehicle_filter = {}; return; }
 
-    // Raw motion and its short settling tail own only the affected axis. Once settled,
-    // the original controller and automatic centering results pass through unchanged.
+    // Preserve only the axes the driver has moved. Use the pre-update relative
+    // angles so steering still turns the camera with the vehicle.
     const float yaw_limit = Float(base, tuning + 0x5C) * 2.0f;
-    if (delta.x && std::isfinite(delta.x) && std::isfinite(yaw) &&
+    if (manual_yaw && std::isfinite(delta.x) && std::isfinite(yaw) &&
         std::isfinite(yaw_limit) && yaw_limit > 0) {
         const float value = float(std::clamp(double(yaw) - delta.x, -double(yaw_limit), double(yaw_limit)));
         StoreFloat(base, player + ImageValue(0x14A0, 0x1708), value);
         StoreFloat(base, camera + ImageValue(0x17A0, 0x17C0), value);
-    } else if (delta.x) vehicle_filter.x = {};
+        vehicle_filter.x.hold = !auto_center;
+    } else if (manual_yaw) vehicle_filter.x = {};
     // 824F8EFC negates the positive axis before 8F20/24's interpolation: its upper
     // endpoint is mirrored around +64, rather than the raw +68 tuning field.
     const float lower = Float(base, tuning + 0x60), neutral = Float(base, tuning + 0x64);
     const float upper = std::fma(-1.0f, Float(base, tuning + 0x68) - neutral, neutral);
-    if (delta.y && std::isfinite(delta.y) && std::isfinite(pitch) &&
+    if (manual_pitch && std::isfinite(delta.y) && std::isfinite(pitch) &&
         std::isfinite(lower) && std::isfinite(neutral) && std::isfinite(upper) && lower <= neutral && neutral <= upper) {
         const float value = float(std::clamp(double(pitch) - delta.y, double(lower), double(upper)));
         if (!crackdown::tu6) StoreFloat(base, player + 0x14A4, value);
         StoreFloat(base, player + ImageValue(0x1490, 0x16F8), value);
-    } else if (delta.y) vehicle_filter.y = {};
+        vehicle_filter.y.hold = !auto_center;
+    } else if (manual_pitch) vehicle_filter.y = {};
 }

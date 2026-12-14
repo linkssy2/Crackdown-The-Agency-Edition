@@ -15,6 +15,17 @@ from package_overlays import overlay_files, recipe_bytes
 OVERLAYS = ROOT / "out/build/release"
 LINUX = ROOT / "out/build/linux-native"
 
+# Ubuntu 22.04 FAudio and stb, plus SDL 2.30.3 with runtime-loaded device
+# backends. The distro SDL2 build would require X11, Wayland and Pulse at load.
+AUDIO_FILES = {
+    "lib/libFAudio.so.0": "fcc908fbbc4635bb588d37dd5cdb478a0284c46983a8deecbcdaa599f89715c8",
+    "lib/libstb.so.0": "0dd93920a5f563fa31cf45cfdbb91b7efe86b5622d3ee01a445972510c9ab5e1",
+    "lib/libSDL2-2.0.so.0": "07435e103e7927ed4e520d30492855933a93febc4b0965a37967f09dffb9b17a",
+    "licenses/native/libfaudio0.copyright": "a468d2cd97b76dcf62a99139387805a1684fff8e473ae8a7e956713e67c01139",
+    "licenses/native/libstb0.copyright": "828b91ab7cacb1a7d77e615d44e53bb76150a969ad5ddbf4c74e2ef5690d0eb7",
+    "licenses/SDL2/LICENSE.txt": "9b9e1764f06701bcf7ce21e942c682d5921ba0900c6fca760321b1c8837a9662",
+}
+
 
 def compiler_inputs():
     compiler = OVERLAYS / "compiler"
@@ -96,6 +107,9 @@ def inputs():
         yield "licenses/XEXRecomp/" + name, ROOT / "sdk" / name
     for name in ("Crackdown", *LIBRARIES):
         yield name, LINUX / name
+    for pkg in ("libfaudio0", "libstb0"):
+        yield f"licenses/native/{pkg}.copyright", Path("/usr/share/doc") / pkg / "copyright"
+    yield "licenses/SDL2/LICENSE.txt", Path("/usr/local/share/licenses/SDL2/LICENSE.txt")
     for name in ("LICENSE-LLVM.txt", "LICENSE-MS.txt"):
         yield "licenses/DXC/" + name, ROOT / ".deps/native-linux/dxc-1.8.2505.1" / name
     for name, file in shared_notices():
@@ -124,6 +138,8 @@ def package(output):
                 if header != b"\x7fELF":
                     raise ValueError(f"Expected ELF file {file}")
     output.parent.mkdir(parents=True, exist_ok=True)
+    if not AUDIO_FILES.keys() <= {name for name, _ in files}:
+        raise ValueError("Missing Linux audio runtime or license")
     lines = []
     with output.open("xb") as target:
         try:
@@ -131,12 +147,15 @@ def package(output):
                 for name, file in files:
                     with package_stream(name, file) as source:
                         data = source.read()
+                    digest = hashlib.sha256(data).hexdigest()
+                    if name in AUDIO_FILES and digest != AUDIO_FILES[name]:
+                        raise ValueError(f"Review changed Linux audio dependency {name}")
                     entry = tarfile.TarInfo(prefix + name)
                     entry.size = len(data)
                     entry.mode = 0o755 if name in ("Crackdown", "Crackdown.sh", "linux/recomplauncher.sh", "compiler/xex_recomp", "compiler/clang++", "compiler/ld.lld") else 0o644
                     entry.mtime = 1609459200
                     archive.addfile(entry, io.BytesIO(data))
-                    lines.append(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+                    lines.append(f"{digest}  {name}\n")
                 manifest = "".join(lines).encode()
                 entry = tarfile.TarInfo(prefix + "SHA256SUMS")
                 entry.size = len(manifest)

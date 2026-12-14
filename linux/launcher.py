@@ -12,7 +12,8 @@ TITLE = "Crackdown: The Agency Edition"
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 GUESTS = ("Crackdown.so", "Crackdown.update.so")
-LIBRARIES = ("lib/libdxcompiler.so", "lib/libavcodec.so.62", "lib/libavutil.so.60")
+LIBRARIES = ("lib/libdxcompiler.so", "lib/libavcodec.so.62", "lib/libavutil.so.60",
+             "lib/libFAudio.so.0", "lib/libstb.so.0", "lib/libSDL2-2.0.so.0")
 sys.path.insert(0, str(ROOT / ("payload" if (ROOT / "payload").is_dir() else "launcher")))
 from game_files import CONTENT, PACKS, asset_directory, launch_environment, verify_assets  # noqa: E402
 

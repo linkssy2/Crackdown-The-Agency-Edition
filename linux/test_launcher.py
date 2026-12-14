@@ -83,9 +83,14 @@ class LaunchTests(unittest.TestCase):
             launcher.prepare(redirected, self.opts)
 
     def test_missing_library(self):
-        (self.root / "lib/libdxcompiler.so").unlink()
-        with self.assertRaisesRegex(ValueError, "libdxcompiler.so"):
-            launcher.prepare(self.root, self.opts)
+        for name in launcher.LIBRARIES:
+            with self.subTest(name=name):
+                file = self.root / name
+                content = file.read_bytes()
+                file.unlink()
+                with self.assertRaisesRegex(ValueError, file.name):
+                    launcher.prepare(self.root, self.opts)
+                file.write_bytes(content)
 
     def test_diagnostic_session(self):
         self.opts.instance = 2
