@@ -67,6 +67,10 @@ void InitializeNativeMenuAssets() {
             if (entry.is_directory()) continue;
             const auto relative = entry.path().lexically_relative(folder).generic_string();
             if (relative == "manifest.json") continue; // Build receipt, never used by XUI.
+            // Desktop file managers can leave metadata alongside verified XUI files.
+            const auto name = entry.path().filename();
+            if (entry.is_regular_file() && (name == ".directory" || name == ".DS_Store" ||
+                    name == "desktop.ini" || name == "Thumbs.db")) continue;
             if (relative == kFreeForAllMenu.path && entry.is_regular_file()) continue; // Validated only for that pack.
             if (!entry.is_regular_file() || std::none_of(std::begin(kNativeMenuPackages), std::end(kNativeMenuPackages),
                     [&](const auto& package) { return relative == package.path; })) {

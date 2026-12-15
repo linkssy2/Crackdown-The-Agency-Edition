@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -28,6 +29,104 @@ namespace PacificCity
             using (var output = File.Create(file)) png.Save(output);
         }
 
+        static int ControllerFixture()
+        {
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            string root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "controller-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(root, "game"));
+            Directory.CreateDirectory(Path.Combine(root, "assets"));
+            var ui = new Launcher(root);
+            try
+            {
+                var window = ui.Window;
+                window.ShowActivated = false;
+                window.ShowInTaskbar = false;
+                window.Opacity = 0;
+                window.Show();
+                window.UpdateLayout();
+                Check(!ui.Find<Button>("Play").IsEnabled && !ui.Find<Button>("Log").IsVisible, "unexpected fixture state");
+                var files = ui.Find<Button>("Files");
+                var updates = ui.Find<Button>("CheckUpdates");
+                var prepare = ui.Find<Button>("Prepare");
+                prepare.IsEnabled = false;
+                updates.IsEnabled = false;
+                FocusManager.SetFocusedElement(window, files);
+                Action<string> focus = name =>
+                    Check(FocusManager.GetFocusedElement(window) == ui.Find<Control>(name), "expected focus on " + name);
+                Action<int> press = value =>
+                {
+                    ui.ControllerInput(0, 0, 0);
+                    ui.ControllerInput(value, 0, 0);
+                    window.UpdateLayout();
+                };
+                const int A = 0x1000, B = 0x2000;
+                ui.ControllerInput(A, 0, 0);
+                focus("Files");
+                press(2);
+                focus("Options");
+                ui.ControllerInput(2, 0, 0);
+                focus("Options");
+                press(A);
+                Check(ui.DuplicateInput(Key.Space, false) && ui.DuplicateInput(Key.Space, false, true),
+                    "duplicate keyboard activation");
+                focus("Back");
+                ui.Find<CheckBox>("Quiet").IsEnabled = false;
+                press(2);
+                focus("MinimizeOnPlay");
+                press(2);
+                focus("Diagnostic");
+                press(A);
+                ui.ControllerInput(A, 0, 0);
+                Check(ui.Find<CheckBox>("Diagnostic").IsChecked == true &&
+                    ui.Find<TextBlock>("Status").Text == "Check game files", "diagnostics toggle or held input");
+                press(2);
+                focus("Folder");
+                updates.IsEnabled = true;
+                press(1);
+                focus("CheckUpdates");
+                press(B);
+                focus("Options");
+                ui.ControllerInput(0, 0, 0);
+                ui.ControllerInput(0, 0, 32767);
+                focus("Files");
+                ui.ControllerInput(0, 0, 12000);
+                ui.ControllerInput(0, 0, 32767);
+                focus("Files");
+                press(A);
+                focus("Back");
+                prepare.IsEnabled = false;
+                press(2);
+                focus("Refresh");
+                prepare.IsEnabled = true;
+                press(4);
+                focus("Prepare");
+                press(8);
+                focus("Refresh");
+                press(B);
+                focus("Files");
+                press(1);
+                focus("Close");
+                press(1);
+                focus("Minimize");
+                press(1);
+                focus("Folder");
+                Check(!ui.DuplicateInput(Key.Return, false) && ui.DuplicateInput(Key.Return, true) &&
+                    ui.DuplicateInput(Key.Return, false, true) && !ui.DuplicateInput(Key.Return, false),
+                    "keyboard-first activation");
+                Check(!Directory.EnumerateFileSystemEntries(Path.Combine(root, "game")).Any(), "unexpected game data");
+                Console.WriteLine("PASS isolated launcher controller navigation, neutral and hold, toggles, Back, inactive actions and duplicate input.");
+                return 0;
+            }
+            finally
+            {
+                ui.Window.Close();
+                app.Shutdown();
+                Directory.Delete(Path.Combine(root, "game"));
+                Directory.Delete(Path.Combine(root, "assets"));
+                Directory.Delete(root);
+            }
+        }
+
         [STAThread]
         static int Main(string[] args)
         {
@@ -46,6 +145,7 @@ namespace PacificCity
             }
             try
             {
+                if (args.Length == 1 && args[0] == "--fixture-controller") return ControllerFixture();
                 RuntimeTests.Run();
                 string root = Directory.GetCurrentDirectory();
                 string previews = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tests");

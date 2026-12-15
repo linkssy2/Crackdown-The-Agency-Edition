@@ -79,6 +79,8 @@ namespace PacificCity
                 Check(shortcut.FileName == Path.Combine(portable, "Crackdown Launcher.exe") &&
                     shortcut.WorkingDirectory == portable && !shortcut.UseShellExecute, "shortcut setup fallback");
                 Stub(assets, ".crackdown-ready.json");
+                Check(Runtime.Verify(portable).Contains("Prepare files"), "legacy marker skipped the required rebuild");
+                Stub(assets, ".crackdown-ready-v3.json");
                 Check(Runtime.Verify(portable).Contains("Crackdown.update.dll"), "missing compiled update");
                 Stub(game, "Crackdown.update.dll");
                 Check(Runtime.Verify(portable).Contains("Prepare files"), "disc missing after setup");

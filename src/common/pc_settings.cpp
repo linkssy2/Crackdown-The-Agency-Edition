@@ -41,6 +41,8 @@ static_assert(std::size(kControlRows) + kFirstBindingRow == std::tuple_size_v<de
 std::atomic<bool> captured{false};
 bool opened = false, preview = false, draft_fps = false, previous_fps = false;
 bool renderer_edited = false, published_preview = false;
+bool wait_for_apply_release = false;
+bool window_focused = true, paging_armed = false, show_page_buttons = false;
 int page = 0, subpage = 0, binding = -1;
 uint64_t preview_deadline = 0;
 app::Settings draft, previous;
@@ -160,6 +162,9 @@ void Apply() {
     WriteSettings(draft, controls, draft_fps, draft_quality);
     if (display || renderer_edited) {
         preview = true; preview_deadline = PreviewTicks() + 15000;
+        // Apply becomes Keep on the same focused button. A held across
+        // the mode switch must not confirm a screen the player cannot see.
+        wait_for_apply_release = (input::PollPhysical(0).buttons & input::kA) != 0;
 #ifdef _WIN32
         if (!SetTimer(window, kDisplayTimer, 200, nullptr)) {
             Revert(); status = "Could not start display recovery. Previous settings restored."; return;
@@ -196,6 +201,7 @@ void Open(int selected) {
     draft = app::Get(); controls = GetInputPreferences(); draft_fps = gShowFps;
     draft_quality = saved_quality;
     opened = true; binding = -1; captured = false;
+    paging_armed = false;
     page = std::clamp(selected, 0, 2); subpage = 0; status.clear();
 #ifdef _WIN32
     window = static_cast<HWND>(app::Window());
@@ -272,7 +278,7 @@ void ChangeInputRow(int row) {
         case 3: controls.vibration = !controls.vibration; break;
         case 4: controls.vehicle_auto_center = !controls.vehicle_auto_center; break;
     }
-    status = binding >= 0 ? "Press a key or mouse button. Escape cancels; Delete clears." : "Select Apply to save changes.";
+    status = binding >= 0 ? "Press a key or mouse button. Esc or gamepad B cancels. Delete clears." : "Select Apply to save changes.";
 }
 void ChangeRow(int row) {
     if (page == 0) {
@@ -320,7 +326,7 @@ void ChangeRow(int row) {
                                   audio::kOutputSurround71, audio::kOutputMono});
         return;
     }
-    status = binding >= 0 ? "Press a key or mouse button. Escape cancels; Delete clears." : "Select Apply to save changes.";
+    status = "Select Apply to save changes.";
     if (page == 0 && subpage * 4 + row == 6)
         status = "Apply changes the frame limit while you play.";
 }
@@ -344,7 +350,7 @@ void Act(PcOptionCommand command) {
     if (preview != published_preview &&
         (command == PcOptionCommand::Apply || command == PcOptionCommand::Reset)) return;
     if (preview) {
-        if (command == PcOptionCommand::Apply) Persist();
+        if (command == PcOptionCommand::Apply && !wait_for_apply_release) Persist();
         if (command == PcOptionCommand::Reset) Revert();
         return;
     }
@@ -369,6 +375,8 @@ void Publish() {
     next.category = opened ? page : -1;
     next.controls[0] = {page == 0 ? "Page " + std::to_string(subpage+1) + " of " + std::to_string(Pages()) :
         page == 2 ? "Mouse and keyboard" : "",false};
+    if (page == 0 && show_page_buttons)
+        next.controls[0].text = "LB Previous    " + next.controls[0].text + "    RB Next";
     for (int row = 0; row < 4; ++row) {
         auto text = RowText(row);
         bool supported = page != 0 || subpage < 2 || row != 2 || SelectedRenderer() == app::Renderer::D3D12;
@@ -401,7 +409,7 @@ void Publish() {
             else next.status = "Select Apply to save changes.";
         }
         else if (page == 2) next.status =
-            "Scroll to see all controls. Select an action to rebind. Apply saves; Back discards unsaved changes.";
+            "D-pad moves. A selects. Apply saves changes. B or Back discards unsaved changes.";
     }
     std::lock_guard lock(mailbox);
     if (force_publication || snapshot.session != next.session || snapshot.category != next.category ||
@@ -427,6 +435,10 @@ void SetBinding(uint32_t key) {
     next.keys[binding] = key;
     if (ValidateInput(next,&status)) { controls = next; binding = -1; status = "Binding changed. Apply to save."; }
 }
+void CancelBinding() {
+    binding = -1;
+    status = "Binding unchanged.";
+}
 } // namespace
 uint64_t OpenPcSettings(int category) { return category >= 0 && category < 3 ? Enqueue({Request::Open,category}) : 0; }
 void ClosePcSettings(int category) { Enqueue({Request::Close,category}); }
@@ -451,9 +463,27 @@ void UpdatePcSettings() {
         else if (request.kind == Request::ControlRow) ChangeInputRow(request.value);
         else Act(PcOptionCommand(request.value));
     }
-    if (binding < 0 && captured) {
+    if (preview && wait_for_apply_release && !(input::PollPhysical(0).buttons & input::kA))
+        wait_for_apply_release = false;
+    // A shoulder held on entry, through a display preview or in the Guide
+    // must be released before it can turn a Graphics page.
+    show_page_buttons = false;
+    if (opened && page == 0 && window_focused && !preview && !PcSettingsInputCaptured()) {
         const auto pad = input::PollPhysical(0);
-        bool held = pad.buttons || pad.left_trigger || pad.right_trigger || std::abs(int(pad.lx))>16000 ||
+        const auto shoulders = pad.buttons & (input::kLeftShoulder | input::kRightShoulder);
+        show_page_buttons = pad.connected;
+        if (pad.connected && paging_armed && pending.empty()) {
+            if (shoulders == input::kLeftShoulder) Act(PcOptionCommand::Previous);
+            if (shoulders == input::kRightShoulder) Act(PcOptionCommand::Next);
+        }
+        paging_armed = pad.connected && !shoulders;
+    } else paging_armed = false;
+    if (captured) {
+        // The guest gets a neutral pad throughout a key capture. Read the
+        // physical pad so B can cancel without backing out of Controls too.
+        const auto pad = input::PollPhysical(0);
+        if (binding >= 0 && !guide_open && (pad.buttons & (input::kB | input::kBack))) CancelBinding();
+        bool held = binding >= 0 || pad.buttons || pad.left_trigger > 30 || pad.right_trigger > 30 || std::abs(int(pad.lx))>16000 ||
                     std::abs(int(pad.ly))>16000 || std::abs(int(pad.rx))>16000 || std::abs(int(pad.ry))>16000;
 #ifdef _WIN32
         for (int key=1; key<256 && !held; ++key) held = (GetAsyncKeyState(key)&0x8000)!=0;
@@ -482,8 +512,10 @@ bool PcSettingsMessage(void*, uint32_t message, uintptr_t key, intptr_t flags, i
         if (result) *result=0; return true;
     }
     if (message == WM_KILLFOCUS || (message == WM_ACTIVATEAPP && !key)) {
+        window_focused = false; paging_armed = false;
         binding = -1; Revert();
     }
+    if (message == WM_SETFOCUS || (message == WM_ACTIVATEAPP && key)) window_focused = true;
     if (message == WM_DESTROY) { Close(); captured = false; }
     if (guide_open && ((message >= WM_KEYFIRST && message <= WM_KEYLAST) ||
                        (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST))) {
@@ -492,7 +524,7 @@ bool PcSettingsMessage(void*, uint32_t message, uintptr_t key, intptr_t flags, i
     }
     if (binding >= 0) {
         if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && !(uintptr_t(flags)&(uintptr_t(1)<<30))) {
-            if (key == VK_ESCAPE) { binding = -1; status = "Binding unchanged."; }
+            if (key == VK_ESCAPE) CancelBinding();
             else SetBinding(key == VK_DELETE ? 0 : uint32_t(key));
             if (result) *result=0; return true;
         }

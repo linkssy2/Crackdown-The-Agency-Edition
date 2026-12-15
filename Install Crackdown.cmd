@@ -2,9 +2,9 @@
 setlocal EnableExtensions DisableDelayedExpansion
 set "status=1"
 set "target=Crackdown Windows"
-set "package=Crackdown-The-Agency-Edition-0.1.1-Windows.zip"
-set "url=https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.1/%package%"
-set "sha=e6c011257cdf8cd2649a02a790e1796a225f422840668e4bddb0607e60706388"
+set "package=Crackdown-The-Agency-Edition-0.1.2-Windows.zip"
+set "url=https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.2/%package%"
+set "sha=5e14e8726bec51be5ad82351a5819e4a4b3bb302f218f4405f31728727db1ab7"
 set "bin=%SystemRoot%\System32"
 pushd "%~dp0" || exit /b 1
 if exist "%target%" (
@@ -18,7 +18,7 @@ mkdir "%work%" || goto finish
 if exist "%package%" (
     copy /b "%package%" "%work%\package.zip" >nul || goto failed
 ) else (
-    echo Downloading Crackdown: The Agency Edition 0.1.1 for Windows...
+    echo Downloading Crackdown: The Agency Edition 0.1.2 for Windows...
     "%bin%\curl.exe" -q --fail --location --proto "=https" --proto-redir "=https" --output "%work%\package.zip" "%url%" || goto failed
 )
 "%bin%\certutil.exe" -hashfile "%work%\package.zip" SHA256 >"%work%\checksum.txt" || goto failed

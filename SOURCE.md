@@ -1,6 +1,6 @@
-# Crackdown: The Agency Edition 0.1.1 · Source
+# Crackdown: The Agency Edition 0.1.2 · Source
 
-This branch includes the reviewed 0.1.1 source for the [PC project](https://github.com/linkssy2/Crackdown-The-Agency-Edition). For a playable installation, use a [platform package](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases) and your own game files. See [installation](docs/RECOMPLAUNCHER.md), [controls](CONTROLS.md) and [credits](docs/CREDITS.md).
+This branch includes the reviewed 0.1.2 source for the [PC project](https://github.com/linkssy2/Crackdown-The-Agency-Edition). For a playable installation, use a [platform package](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases) and your own game files. See [installation](docs/RECOMPLAUNCHER.md), [controls](CONTROLS.md) and [credits](docs/CREDITS.md).
 
 ## What is here
 
@@ -14,6 +14,12 @@ This branch includes the reviewed 0.1.1 source for the [PC project](https://gith
 | `resources/hd-ui/`, `third_party/` | Project interface materials and the RexLiveless integration |
 
 The source tree excludes original game files, the title icon, translated guest code, generated modules, development build directories, saves, private tests and captures. The Windows and Linux packages build the title module from the player’s verified inputs. The source snapshot requires a prepared development environment. A complete rebuild of the published packages from this snapshot alone has not been verified.
+
+## Updating to 0.1.2
+
+Rebuild the TU6 module using the updated `sdk/runtime/cpu/ppc_vmx.h`. It corrects the conversion of wave data to half precision. The host keeps the wave grid at 128×128 across render scales. Changing the host alone leaves the old conversion in an existing module.
+
+The packaged launchers require one setup pass for this version. Setup includes the VMX header hash in the build identity and writes `assets/.crackdown-ready-v3.json` after a successful build. Existing disc files can be reused. Leave any earlier readiness file in place and let setup create the new one.
 
 ## Developer setup
 
@@ -34,5 +40,7 @@ python -B tools/test_disc_import.py
 python -B tools/test_recomplauncher.py
 python -B tools/test_check_updates.py
 ```
+
+On Linux, `python3 -B linux/test_launcher.py` checks the launcher with temporary files. With GTK 3 and a desktop session, `python3 -B linux/test_frontend.py` checks focus, controls and layout in an offscreen window.
 
 Each component retains its own terms. See [credits and notices](docs/CREDITS.md).

@@ -155,9 +155,9 @@ namespace PacificCity
                         return "Another assets folder in " + folder + " hides the project's game files.";
                 if (portable)
                 {
-                    var ready = new FileInfo(Path.Combine(root, @"assets\.crackdown-ready.json"));
+                    var ready = new FileInfo(Path.Combine(root, @"assets\.crackdown-ready-v3.json"));
                     if (!ready.Exists || ready.Length == 0 || (ready.Attributes & FileAttributes.ReparsePoint) != 0)
-                        return "Put the game, Title Update 6 and both packs in assets, then select Prepare files.";
+                        return "Select Prepare files to build this version from the game, Title Update 6 and both packs in assets.";
                     var module = new FileInfo(Path.Combine(game, "Crackdown.update.dll"));
                     if (!module.Exists || module.Length == 0)
                         return "Select Prepare files to rebuild Crackdown.update.dll.";

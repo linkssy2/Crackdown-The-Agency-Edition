@@ -42,9 +42,9 @@ def prepare(root, options):
         env["XEX_HITCH_TRACE"] = "1"
     command = [str(host), "--instance", str(instance)]
     if directory == root:
-        ready = root / "assets/.crackdown-ready.json"
+        ready = root / "assets/.crackdown-ready-v3.json"
         if not ready.is_file() or ready.is_symlink() or not ready.stat().st_size:
-            raise ValueError("Place the disc, Title Update 6 and both packs in assets, then choose Prepare from assets.")
+            raise ValueError("Choose Prepare from assets to build this version from the disc, Title Update 6 and both packs.")
         module = root / "Crackdown.update.so"
         if not module.is_file() or not module.stat().st_size:
             raise ValueError("Choose Prepare from assets to rebuild Crackdown.update.so.")
@@ -60,6 +60,20 @@ def prepare(root, options):
     return directory, command, env
 
 
+def ensure_menus(root, directory, *, repair):
+    if directory != root:  # Development builds manage their own overlays.
+        return
+    try:
+        from overlays import overlays_ready, prepare_overlays
+    except ImportError as error:
+        raise ValueError("Restore the payload folder from the Linux archive, then try again.") from error
+    if repair:
+        # Only called under the launch lock. Never overwrite disc or save data.
+        prepare_overlays(asset_directory(root / "assets"), directory)
+    elif not overlays_ready(directory):
+        raise ValueError("PC menus or traffic files need repair. Choose Game files → Prepare from assets.")
+
+
 def launch(root, options):
     import fcntl
     directory, command, env = prepare(root, options)
@@ -68,6 +82,7 @@ def launch(root, options):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("This Linux runtime is already running.") from None
+        ensure_menus(root, directory, repair=True)
         return subprocess.call(command, cwd=directory, env=env, pass_fds=(lock.fileno(),))
 
 
@@ -91,6 +106,7 @@ def main():
     args.instance = args.instance or (slot if type(slot) is int and 1 <= slot <= 8 else 7)
     if args.check or args.dry_run:
         directory, command, _ = prepare(ROOT, args)
+        ensure_menus(ROOT, directory, repair=False)
         print("Verified native Linux runtime files, base files, TU6 and both DLC packs.")
         if args.dry_run:
             print(f"cd {shlex.quote(str(directory))} && {shlex.join(command)}")

@@ -26,6 +26,20 @@ def _target(root, relative):
 
 
 def overlays_ready(game_dir):
+    # Match the runtime's whole-tree check. An unrecognized file would make
+    # the game silently fall back to the original Xbox settings screens.
+    menu = _target(game_dir, MENU)
+    if menu.is_dir():
+        for entry in menu.rglob("*"):
+            rel = entry.relative_to(game_dir)
+            if entry.is_symlink() or getattr(entry, "is_junction", lambda: False)():
+                raise ValueError(f"Refusing a redirected menu path at {entry}")
+            if entry.is_dir():
+                continue
+            if entry.is_file() and (rel in FILES or rel == MENU / "manifest.json" or
+                                    entry.name in (".directory", ".DS_Store", "desktop.ini", "Thumbs.db")):
+                continue
+            raise ValueError(f"Move the unexpected file {entry} outside native-menus, then try again.")
     digest = hashlib.sha256()
     for rel in FILES:
         path = _target(game_dir, rel)

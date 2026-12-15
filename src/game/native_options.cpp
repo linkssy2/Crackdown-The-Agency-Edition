@@ -27,7 +27,8 @@ struct NavLink { uint32_t handle, offset; unsigned target; int source; };
 std::vector<NavLink> nav_links;
 bool nav_scanned = false;
 int restore_list_selection = -1, restore_list_top = -1;
-bool restore_list_focus = false;
+enum class ControlsFocus { None, List, Apply, Defaults };
+ControlsFocus restore_controls = ControlsFocus::None;
 int Category(uint32_t id) {
     if (id == crackdown::ImageValue(0x42, 0x47)) return 0;
     if (id == crackdown::ImageValue(0x44, 0x49)) return 1;
@@ -256,8 +257,11 @@ bool SyncControlsList(Calls& call, const Scene& scene, const crackdown::PcOption
     const int selected = int32_t(call.Invoke(0x826FA8C8, {list, call.scratch}));
     const uint32_t item = R32(call.scratch);
     const bool focused = call.Invoke(0x826E0418, {list}) || (item && call.Invoke(0x826E0418, {item}));
-    if (captured && !last_captured && !restore_list_focus) {
-        restore_list_focus = focused;
+    if (captured && !last_captured && restore_controls == ControlsFocus::None) {
+        // The Guide can take focus from the two buttons as well as the list.
+        if (focused) restore_controls = ControlsFocus::List;
+        else if (call.Invoke(0x826E0418, {apply})) restore_controls = ControlsFocus::Apply;
+        else if (call.Invoke(0x826E0418, {reset})) restore_controls = ControlsFocus::Defaults;
         restore_list_selection = selected;
         restore_list_top = int32_t(R32(instance + 0x80));
     }
@@ -273,7 +277,7 @@ bool SyncControlsList(Calls& call, const Scene& scene, const crackdown::PcOption
         if (int32_t(call.Invoke(0x8269BA98, {handle, call.Text(state.controls[index].text)})) < 0 ||
             int32_t(call.Invoke(0x826FA9E0, {handle, state.controls[index].enabled && !captured})) < 0) return false;
     }
-    if (!captured && last_captured && restore_list_focus) {
+    if (!captured && restore_controls == ControlsFocus::List) {
         if (restore_list_top >= 0 && restore_list_top < int(state.input_rows.size()) &&
             int32_t(R32(instance + 0x80)) != restore_list_top &&
             int32_t(call.Invoke(0x826FA440, {list, uint32_t(restore_list_top)})) < 0) return false;
@@ -281,7 +285,11 @@ bool SyncControlsList(Calls& call, const Scene& scene, const crackdown::PcOption
             selected != restore_list_selection &&
             int32_t(call.Invoke(0x8269B5D8, {list, uint32_t(restore_list_selection)})) < 0) return false;
         if (!focused && int32_t(call.Invoke(0x826DF800, {list, 0})) < 0) return false;
-        restore_list_focus = false;
+        restore_controls = ControlsFocus::None;
+    } else if (!captured && restore_controls != ControlsFocus::None) {
+        const uint32_t button = restore_controls == ControlsFocus::Apply ? apply : reset;
+        if (!call.Invoke(0x826E0418, {button}) && int32_t(call.Invoke(0x826DF800, {button, 0})) < 0) return false;
+        restore_controls = ControlsFocus::None;
     }
     return true;
 }
@@ -316,7 +324,7 @@ void SyncNativePcOptions(PPCContext& ctx, uint8_t*) {
         last_revision = UINT64_MAX; restore_focus = -1;
         requested_session = 0;
         nav_links.clear(); nav_scanned = false;
-        restore_list_focus = false;
+        restore_controls = ControlsFocus::None;
         return;
     }
     if (syncing || !Calls::Valid(ctx)) return;
@@ -327,14 +335,14 @@ void SyncNativePcOptions(PPCContext& ctx, uint8_t*) {
         watched_object = scene.object; watched_handle = scene.handle; watched_category = category;
         last_revision = UINT64_MAX;
         nav_links.clear(); nav_scanned = false;
-        restore_list_focus = false;
+        restore_controls = ControlsFocus::None;
         last_captured = false;
     }
     const auto state = crackdown::ReadPcOptions();
     if (!requested_session || state.session != requested_session || state.category != category) return;
     const bool captured = crackdown::PcSettingsInputCaptured();
     if (!state.active) return;
-    if (!new_scene && state.revision == last_revision && captured == last_captured) {
+    if (!new_scene && ready_object == scene.object && state.revision == last_revision && captured == last_captured) {
         Calls call(ctx);
         ready_object = (category == 2 || SyncNavigation(call, scene, state)) ? scene.object : 0;
         return;

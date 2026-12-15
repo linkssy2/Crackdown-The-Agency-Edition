@@ -1,10 +1,11 @@
 """Offline Linux checks. No game, backend, account or graphics device."""
 import hashlib
 import os
+import sys
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import launcher
 
@@ -23,7 +24,7 @@ class LaunchTests(unittest.TestCase):
         for file in (*launcher.GUESTS, *launcher.LIBRARIES):
             (self.root / file).write_bytes(b"fixture")
         (self.root / "assets").mkdir()
-        self.ready = self.root / "assets/.crackdown-ready.json"
+        self.ready = self.root / "assets/.crackdown-ready-v3.json"
         self.ready.write_text("{}")
         (self.root / "assets/SETUP.txt").write_text("fixture")
         self.opts = launcher.argparse.Namespace(instance=7, diagnostic=False)
@@ -61,7 +62,7 @@ class LaunchTests(unittest.TestCase):
     def test_portable_requires_setup_and_only_the_update_module(self):
         (self.root / "Crackdown.so").unlink()
         launcher.prepare(self.root, self.opts)
-        self.ready.unlink()
+        self.ready.rename(self.root / "assets/.crackdown-ready.json")
         with self.assertRaisesRegex(ValueError, "Prepare from assets"):
             launcher.prepare(self.root, self.opts)
 
@@ -105,9 +106,28 @@ class LaunchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "already running"):
                 launcher.launch(self.root, self.opts)
             return 0
-        with patch.object(launcher.subprocess, "call", side_effect=busy) as child:
+        with patch.object(launcher, "ensure_menus") as menus, patch.object(launcher.subprocess, "call", side_effect=busy) as child:
             self.assertEqual(launcher.launch(self.root, self.opts), 0)
             self.assertEqual(child.call_count, 1)
+            menus.assert_called_once_with(self.root, self.root, repair=True)
+
+    def test_menu_checks_are_read_only_and_repair_precedes_play(self):
+        with patch.dict(sys.modules, {"overlays": None}), self.assertRaisesRegex(ValueError, "payload folder"):
+            launcher.ensure_menus(self.root, self.root, repair=True)
+        overlays = Mock()
+        overlays.overlays_ready.return_value = False
+        with patch.dict(sys.modules, {"overlays": overlays}), patch.object(launcher.subprocess, "call") as child:
+            with self.assertRaisesRegex(ValueError, "Prepare from assets"):
+                launcher.ensure_menus(self.root, self.root, repair=False)
+            overlays.prepare_overlays.assert_not_called()
+            overlays.prepare_overlays.side_effect = ValueError("bad menu")
+            with self.assertRaisesRegex(ValueError, "bad menu"):
+                launcher.launch(self.root, self.opts)
+            overlays.prepare_overlays.assert_called_once_with(self.assets, self.root)
+            child.assert_not_called()
+            overlays.prepare_overlays.side_effect = None
+            launcher.launch(self.root, self.opts)
+            child.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -4,30 +4,30 @@ Return to Pacific City in an unofficial native PC recompilation of **Crackdown**
 
 Built with **[Xbox360XEXRecomp](https://github.com/TGP482/Xbox360XEXRecomp)** by **[TGP482](https://github.com/TGP482)** and contributors. [Full credits](docs/CREDITS.md)
 
-**[Downloads](#downloads)** · **[Installation](docs/INSTALL.md)** · **[Controls](CONTROLS.md)** · **[Source and build notes](SOURCE.md)** · **[Linux](docs/LINUX.md)** · **[0.1.1 release notes](docs/RELEASE_NOTES_0.1.1.md)** · **[Report a bug](https://github.com/linkssy2/Crackdown-The-Agency-Edition/issues)**
+**[Downloads](#downloads)** · **[Installation](docs/INSTALL.md)** · **[Controls](CONTROLS.md)** · **[Source and build notes](SOURCE.md)** · **[Linux](docs/LINUX.md)** · **[0.1.2 release notes](docs/RELEASE_NOTES_0.1.2.md)** · **[Report a bug](https://github.com/linkssy2/Crackdown-The-Agency-Edition/issues)**
 
 ![The animated Windows launcher showing Agency Tower and the Play, Game files and Settings buttons](docs/images/launcher.png)
 
 > [!IMPORTANT]
-> **0.1.1 is an early build.** You need your own supported Xbox 360 disc, Title Update 6, Free-For-All and Four-Play. Back up your saves before updating. Native Linux support is experimental.
+> **0.1.2 is an early build.** You need your own supported Xbox 360 disc, Title Update 6, Free-For-All and Four-Play. Native Linux support is experimental.
 
-**New in 0.1.1** — Use the mouse to change Campaign difficulty and select an agent. The camera holds your viewing angle when driving solo. To restore automatic centering, set **Options → Controls → Vehicle camera auto-center** to **On**. The Linux package now includes FAudio.
+**New in 0.1.2** — Water reflections return and waves stay consistent across render scales. Choose supply points with the mouse and complete the lock-on tip with free aim. Both launchers support controller navigation. The Linux launcher fits smaller screens and repairs outdated menu files before play.
 
-**Upgrading from 0.1.0?** [Back up your saves and settings](docs/INSTALL.md#saves-and-updates) and install in a fresh folder. Run **Game files → Prepare files** on Windows or **Game files → Prepare from assets** on Linux once to rebuild the 29-row Controls menu.
+**Updating from an earlier version?** [Back up your saves and settings](docs/INSTALL.md#saves-and-updates) and extract the full package into a fresh folder. **Run setup once for 0.1.2** to rebuild the game module with the water fix. Choose **Game files → Prepare files** on Windows, **Game files → Prepare from assets** on Linux, or run setup in RecompLauncher.
 
 ## Downloads
 
-For the quickest setup, download a platform package below. [Verify your download](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.1/SHA256SUMS.txt) or read the [release notes](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.1).
+For the quickest setup, download a platform package below. [Verify your download](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.2/SHA256SUMS.txt) or read the [release notes](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.2).
 
 | Package | Choose it for |
 | --- | --- |
-| [Crackdown-The-Agency-Edition-0.1.1-Windows.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.1/Crackdown-The-Agency-Edition-0.1.1-Windows.zip) | Windows x64 with Direct3D 12 by default |
-| [Crackdown-The-Agency-Edition-0.1.1-Linux-experimental.tar.gz](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.1/Crackdown-The-Agency-Edition-0.1.1-Linux-experimental.tar.gz) | Native x86-64 Linux with Vulkan |
-| [Crackdown-The-Agency-Edition-0.1.1-Source.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.1/Crackdown-The-Agency-Edition-0.1.1-Source.zip) | Reviewed project source and selected developer tools |
+| [Crackdown-The-Agency-Edition-0.1.2-Windows.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.2/Crackdown-The-Agency-Edition-0.1.2-Windows.zip) | Windows x64 with Direct3D 12 by default |
+| [Crackdown-The-Agency-Edition-0.1.2-Linux-experimental.tar.gz](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.2/Crackdown-The-Agency-Edition-0.1.2-Linux-experimental.tar.gz) | Native x86-64 Linux with Vulkan |
+| [Crackdown-The-Agency-Edition-0.1.2-Source.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.2/Crackdown-The-Agency-Edition-0.1.2-Source.zip) | Reviewed project source and selected developer tools |
 
 ### Already cloned the repository or used Code → Download ZIP?
 
-Open the extracted project folder and double-click **Install Crackdown.cmd** on Windows or run `bash install.sh` on Linux. The installer downloads and verifies the 0.1.1 package, then creates **Crackdown Windows** or **Crackdown Linux** in that folder. Open the new folder and start at step 2 below. [Offline setup and troubleshooting](docs/INSTALL.md#install-from-the-main-branch)
+Open the extracted project folder and double-click **Install Crackdown.cmd** on Windows or run `bash install.sh` on Linux. The installer downloads and verifies the 0.1.2 package, then creates **Crackdown Windows** or **Crackdown Linux** in that folder. Open the new folder and start at step 2 below. [Offline setup and troubleshooting](docs/INSTALL.md#install-from-the-main-branch)
 
 ## First run
 
@@ -46,7 +46,7 @@ Open the extracted project folder and double-click **Install Crackdown.cmd** on 
 
 ## What’s been tested
 
-Fresh 0.1.0 ISO installs on Windows and native Linux reached the Agency garage in solo Campaign. All 47 files from the two DLC packs matched across platforms. The 0.1.1 Campaign selectors were tested on Windows and native Linux under WSL 2 with software Vulkan. A full playthrough, physical Linux GPU performance, Steam Deck and all DLC activities remain unverified.
+Windows Direct3D 12 gameplay checks covered shoreline reflections, supply point travel and the free-aim tip. Native Linux checks under WSL 2 covered setup, menu repair and controller navigation with software Vulkan and a virtual controller. A full playthrough, all DLC activities, physical Linux hardware, Steam Deck and Proton remain unverified.
 
 Press **F10** for the RexLiveless Guide. Solo play works offline. Local co-op tests used two clients and a test service. Public matchmaking remains unverified, and the game can show a sign-in warning even after Guide login. Player voice chat is unavailable.
 

@@ -27,6 +27,7 @@
 #include "hd_assets.h"
 #include "hd_ui.h"
 #include "shadow_resolution.h"
+#include "water_resolution.h"
 #ifdef _WIN32
 #include "gpu/backend.h"
 #include "garage_depth.h"
@@ -42,6 +43,7 @@
 #include "gpu/state.h"
 #include "gpu/compiler.h"
 #include "gpu/texture_sharpness.h"
+#include "gpu/xenos_format.h"
 #ifdef _WIN32
 #include "rigid_tile_cull.h"
 #endif
@@ -52,6 +54,14 @@
 #include "core/diag.h"
 
 namespace {
+// The movie decoder recycles the planar Y/Cr/Cb buffers when switching clips.
+bool MoviePlane(const xenos::TextureFetch& t) {
+    return t.format == xenos::TexFormat::k_8 && !t.tiled && t.endian == xenos::Endian::None &&
+           t.dimension == xenos::Dimension::D2 && t.stacked_layers == 1 && !t.mip_base && !t.mip_max &&
+           ((t.width == 1280 && t.height == 720 && t.pitch == 1280) ||
+            (t.width == 640 && t.height == 360 && t.pitch == 768));
+}
+
 // The shader prewarmer already reads this bank after game: mounts. With prewarming
 // disabled, the first world draw requesting a material bias initializes the same registry.
 const auto& WorldMaterialShaders(const std::vector<uint8_t>* loaded = nullptr) {
@@ -253,6 +263,7 @@ const app::GameInfo app::kGame = {
     .native_strip16 = true,
     .shadow_resolution = crackdown::ShadowResolution,
     .shadow_map_side = crackdown::ShadowMapSide,
+    .native_color_target = crackdown::NativeColorTarget,
 #ifdef _WIN32
     .zero_depth_alias = crackdown::LocalLightDepthClear,
     .hd_ui = [] { return crackdown::active_hd_ui.load(std::memory_order_relaxed); },
@@ -265,5 +276,6 @@ const app::GameInfo app::kGame = {
         crackdown::ShutdownGuide();
         crackdown::ShutdownCoopCache();
     },
+    .defer_texture_hash = MoviePlane,
 };
 

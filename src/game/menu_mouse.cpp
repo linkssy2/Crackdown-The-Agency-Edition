@@ -246,7 +246,7 @@ struct NativeUi {
     }
 };
 
-uint32_t TopScene() {
+uint32_t TopScene(uint32_t* object = nullptr) {
     const uint32_t manager = R32(crackdown::SceneManagerSlot());
     if (!Readable(manager, 0x30)) return 0;
     const uint32_t begin = R32(manager + 0x28), end = R32(manager + 0x2C);
@@ -254,8 +254,90 @@ uint32_t TopScene() {
         end - begin > 12 * 128 || !Readable(end - 4, 4)) return 0;
     const uint32_t scene = R32(end - 4);
     if (!Readable(scene, 0x88)) return 0;
+    if (object) *object = scene;
     const uint32_t wrapper = R32(scene + 0x84);
     return Readable(wrapper, 8) ? R32(wrapper + 4) : 0;
+}
+
+constexpr std::array<std::u16string_view, 1> district_scene = {u"NewDistrictMap"};
+uint32_t DistrictPage(NativeUi& ui, uint32_t object) {
+    if (!Readable(object, 0x90)) return 0;
+    const uint32_t map = R32(object + 0x8C);
+    if (!Readable(map, 976) || R32(map) != crackdown::ImageValue(0x820E5F20, 0x820F05A4) ||
+        R32(map + 8) != R32(object + 0x84)) return 0;
+    const uint32_t tab = R32(map + 168);
+    if (tab != 1 && tab != 2) return 0;
+    const uint32_t wrapper = R32(map + (tab == 1 ? 120 : 116));
+    if (!Readable(wrapper, 8)) return 0;
+    const uint32_t page = R32(wrapper + 4), element = page ? ui.Element(page) : 0;
+    return Readable(element, 0xF0) && (R32(element + 0xEC) & 5) == 1 ? page : 0;
+}
+
+// The district map owns compact lists of unlocked locations and available bosses.
+// Its focus callbacks (TU6 826AF758 / 826AF928) ignore the hovered handle and
+// step the previous selection in the last controller direction.
+void DistrictPointer(NativeUi& ui, uint32_t manager, uint32_t scene, uint32_t object,
+                     uint32_t hit, float x, float y, const crackdown::MenuMouseEvent& event,
+                     uint32_t& pressed, int& pressed_index) {
+    using Action = crackdown::MenuMouseAction;
+    const uint32_t down = pressed;
+    if (event.action != Action::Move) pressed = 0;
+    const uint32_t page = DistrictPage(ui, object);
+    if (!page) return;
+    const uint32_t map = R32(object + 0x8C), tab = R32(map + 168);
+    const bool supply = tab == 1;
+    // Both arrows are painted on one 269x35 image inside the active page.
+    float lx, ly, width, height;
+    if (ui.LocalPoint(page, x, y, lx, ly, width, height) && ly >= 0 && ly < 35) {
+        const float edge = std::min(lx, 269 - lx);
+        if (edge >= 0 && edge < 18 && edge + 1 >= std::abs(ly - 17)) {
+            const int direction = lx < 18 ? -1 : 1;
+            if (event.action == Action::Down) { pressed = page; pressed_index = direction; }
+            if (event.action == Action::Up && down == page && pressed_index == direction)
+                ui.Key(manager, direction < 0 ? 0x5812 : 0x5813);
+            return;
+        }
+    }
+    if (!hit || ui.Link(hit, 0x826E18B8) != page) return;
+    const uint32_t start = map + (supply ? 192 : 688), end = R32(start - 16);
+    const uint32_t stride = supply ? 80 : 16, selected = map + (supply ? 164 : 160);
+    if (end <= start || end > map + (supply ? 672 : 800) || (end - start) % stride) return;
+    const uint32_t count = (end - start) / stride;
+    auto row = [&](uint32_t index) {
+        const uint32_t button = R32(start + stride * index);
+        return Readable(button, 8) ? R32(button + 4) : 0u;
+    };
+    uint32_t index = 0;
+    while (index < count && row(index) != hit) ++index;
+    const uint32_t previous = R32(selected);
+    if (index == count || previous >= count) return;
+    if (event.action == Action::Wheel) {
+        index = (previous + (event.wheel > 0 ? count - 1 : 1)) % count;
+        hit = row(index);
+        if (!hit || ui.Link(hit, 0x826E18B8) != page) return;
+    }
+    const uint32_t control = ui.Control(hit), element = ui.Element(hit);
+    if (!Readable(control, 0x14) || !(R32(control + 0x10) & 1) ||
+        !Readable(element, 0xF0) || (R32(element + 0xEC) & 5) != 1) return;
+    if (previous != index || !ui.Invoke(0x826E0418, {hit})) {
+        // Both callbacks prioritize Down. With no direction the boss tab resets
+        // to zero. Seed the preceding enabled slot for one synchronous focus.
+        const uint8_t was_down = kernel::R8(map + 964);
+        W32(selected, index ? index - 1 : count - 1);
+        kernel::W8(map + 964, 1);
+        ui.Invoke(0x826DF800, {hit, 0});
+        uint32_t current = 0;
+        if (TopScene(&current) != scene || current != object || R32(object + 0x8C) != map ||
+            !Readable(map, 976)) { pressed = 0; return; }
+        kernel::W8(map + 964, was_down);
+        if (R32(selected) != index) { W32(selected, previous); pressed = 0; return; }
+        if (crackdown::PcSettingsInputCaptured() || R32(map + 168) != tab ||
+            R32(start - 16) != end || row(index) != hit || !ui.Invoke(0x826E0418, {hit})) {
+            pressed = 0; return;
+        }
+    }
+    if (event.action == Action::Down) { pressed = hit; pressed_index = int(index); }
+    if (event.action == Action::Up && down == hit && pressed_index == int(index)) ui.Press(hit);
 }
 
 // Campaign uses a horizontal TabScene with separate arrow labels, and a
@@ -384,17 +466,19 @@ void UpdateNativeMenuMouse(PPCContext& ctx, uint8_t* base) {
         return;
     }
     NativeUi ui(ctx);
-    const uint32_t root = R32(manager + 8), scene = TopScene();
+    uint32_t object = 0;
+    const uint32_t root = R32(manager + 8), scene = TopScene(&object);
     float width = 0, height = 0;
     Hit state;
     if (root && ui.Bounds(root, width, height)) Visit(ui, scene ? scene : root, 0, 0, state, false);
-    // Generic pages require native focus. The original three-tab menu remains
-    // recoverable through its visible headers when native focus leaves them.
+    // An empty district tab has no focusable rows. Its arrows still work.
+    // Keep requiring native focus on generic pages.
     const bool tab_headers = ui.TabHeadersVisible(state.tab_header_parents);
     CampaignSelectors campaign;
     if (state.controls) campaign.Find(ui, scene ? scene : root);
     const bool visible = state.controls != 0 && (state.focused || tab_headers ||
-                                                 state.FocusWithin(ui, campaign.difficulty));
+        state.FocusWithin(ui, campaign.difficulty) ||
+        (scene && ui.IdIndex(scene, district_scene) == 0 && DistrictPage(ui, object)));
     crackdown::PublishNativeMenuMouse(visible);
     static uint32_t previous_scene = 0;
     static bool previous_visible = false;
@@ -408,20 +492,21 @@ void UpdateNativeMenuMouse(PPCContext& ctx, uint8_t* base) {
         previous_focus = state.focused; previous_tab_headers = tab_headers;
     }
     auto events = crackdown::TakeNativeMenuMouse();
-    static uint32_t pressed = 0, pressed_scene = 0, pressed_list = 0;
+    static uint32_t pressed = 0, pressed_scene = 0, pressed_list = 0, district_hover = 0;
     static int pressed_index = -1;
     // Non-interruptible animation may outlast the final WM_MOUSEMOVE. Retry
     // only the same visible header at the same point until selection is legal.
     static uint32_t pending_header = 0, pending_parent = 0;
     static crackdown::MenuMouseEvent pending_hover;
-    if (!visible || crackdown::PcSettingsInputCaptured()) { pressed = pending_header = 0; return; }
-    if (events.cancel || pressed_scene != scene) { pressed_scene = scene; pressed = pending_header = 0; }
+    if (!visible || crackdown::PcSettingsInputCaptured()) { pressed = pending_header = district_hover = 0; return; }
+    if (events.cancel || pressed_scene != scene) { pressed_scene = scene; pressed = pending_header = district_hover = 0; }
     if (events.count) pending_header = 0;
     const uint32_t retry = pending_header;
     if (retry) {
         events.events[events.count++] = pending_hover;
         pending_header = 0;
     }
+    const bool district_map = events.count && scene && ui.IdIndex(scene, district_scene) == 0;
     for (unsigned i = 0; i < events.count; ++i) {
         if (TopScene() != scene || crackdown::PcSettingsInputCaptured()) { pressed = 0; break; }
         const auto& event = events.events[i];
@@ -431,6 +516,16 @@ void UpdateNativeMenuMouse(PPCContext& ctx, uint8_t* base) {
         Hit hit;
         Visit(ui, scene ? scene : root, event.x * width, event.y * height, hit);
         if (retry && (hit.handle != retry || hit.tab_parent != pending_parent)) break;
+        if (district_map) {
+            // Redundant mouse motion over the old row must not undo a wheel
+            // or keyboard step. A click always targets the actual row.
+            if (event.action == crackdown::MenuMouseAction::Move && district_hover == hit.handle) continue;
+            district_hover = hit.handle;
+            DistrictPointer(ui, manager, scene, object, hit.handle, event.x * width, event.y * height,
+                            event, pressed, pressed_index);
+            if (event.action == crackdown::MenuMouseAction::Up) break;
+            continue;
+        }
         auto list = ui.List(hit.handle, event.x * width, event.y * height, campaign.skins);
         int step = 0;
         if (const auto target = campaign.Target(ui, list, event.x * width, event.y * height, step)) {

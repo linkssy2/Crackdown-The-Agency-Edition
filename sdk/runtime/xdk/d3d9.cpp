@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -1394,6 +1395,20 @@ void ResolveTo(uint32_t dev, const ResolveCall& c) {
 }
 
 }  // namespace
+
+void FinishImmediateReads(uint32_t device) {
+    std::promise<void> read;
+    auto done = read.get_future();
+    {
+        std::lock_guard lock(g_lock);
+        if (!g_backend || g_tiling.on) return;
+        if (VerticesEnded(device) && !g_pending.at(device).buffer) FlushVertices(device);
+        // Run follows the draw batch, including texture uploads. Only CPU
+        // consumption is required here, not a GPU fence or another present.
+        g_backend->Run([&read](gpu::Backend&, uint64_t) { read.set_value(); });
+    }
+    done.wait();
+}
 
 bool MeasureImmediate(uint32_t device, uint32_t query, ProbeFilter accept) {
     std::lock_guard lock(g_lock);

@@ -167,9 +167,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
             return 0;
+        // Present can still be in flight on the render thread. Keep its HWND
+        // alive until process exit. Waiting here can deadlock DXGI's messages.
         case WM_CLOSE:
-            DestroyWindow(hwnd);
-            return 0;
         case WM_DESTROY:
             PostQuitMessage(0);
             return 0;
@@ -333,6 +333,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+    }
+    if (IsWindow(app::g_hwnd)) {
+        ShowWindow(app::g_hwnd, SW_HIDE);
+        // Run the title's normal input and display cleanup once, without
+        // destroying the window underneath the swap chain.
+        intptr_t result = 0;
+        if (app::kGame.message) app::kGame.message(app::g_hwnd, WM_DESTROY, 0, 0, &result);
     }
     if (app::g_mode_changed) ChangeDisplaySettingsW(nullptr, 0);
     logx::Flush();

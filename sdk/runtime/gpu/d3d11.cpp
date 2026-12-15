@@ -437,7 +437,7 @@ private:
     void Unmap();
 
     // targets
-    Target* EnsureTarget(const Edram& sf, bool depth, uint32_t width, uint32_t height);
+    Target* EnsureTarget(const Edram& sf, bool depth, uint32_t width, uint32_t height, bool native_scale = false);
     // scale, less where w x h title pixels would pass the largest texture edge
     float EdgeScale(float scale, uint32_t w, uint32_t h) const {
         return std::min(scale, float(max_size_) / float(std::max(w, h)));
@@ -874,9 +874,9 @@ void D3D11Backend::Unmap() {
 
 // Targets
 
-Target* D3D11Backend::EnsureTarget(const Edram& sf, bool depth, uint32_t width, uint32_t height) {
+Target* D3D11Backend::EnsureTarget(const Edram& sf, bool depth, uint32_t width, uint32_t height, bool native_scale) {
     if (width == 0) return nullptr;
-    uint64_t map_key = TargetMapKey(sf.base, sf.format, sf.samples, depth, width, 0);
+    uint64_t map_key = TargetMapKey(sf.base, sf.format, sf.samples, depth, width, native_scale);
     Target& t = targets_[map_key];
     if (t.tex && t.height >= height) return &t;
     Target old = std::move(t);
@@ -886,7 +886,7 @@ Target* D3D11Backend::EnsureTarget(const Edram& sf, bool depth, uint32_t width, 
     t.samples = HostSamples(sf.samples);
     t.width = width;
     t.height = std::max(height, old.height);
-    t.scale = EdgeScale(scale_, t.width, t.height);
+    t.scale = EdgeScale(native_scale ? 1.0f : scale_, t.width, t.height);
     t.fmt = depth ? kDepthFormat : ColorFormat(sf.format);
     t.w = uint32_t(std::ceil(t.width * t.scale));
     t.h = uint32_t(std::ceil(t.height * t.scale));
@@ -969,7 +969,8 @@ void D3D11Backend::DropTargets() {
 Target* D3D11Backend::ColorTarget(const State& s, uint32_t i, uint32_t height) {
     uint32_t info = ColorInfo(s, i);
     Edram sf{Bits(info, 0, 12), EdramColorFormat(Bits(info, 16, 4)), SurfaceSamples(s), SurfacePitch(s)};
-    return EnsureTarget(sf, false, TargetWidth(s), height);
+    const bool native_scale = i == 0 && app::kGame.native_color_target && app::kGame.native_color_target(s);
+    return EnsureTarget(sf, false, TargetWidth(s), height, native_scale);
 }
 
 Target* D3D11Backend::DepthTarget(const State& s, uint32_t height) {
@@ -1447,6 +1448,7 @@ void D3D11Backend::HashAhead() {
     hash_ahead_.clear();
     for (auto& [fetch, tex] : frame_textures_) {
         if (!tex || tex->hashed_for == presents_ || Unwritten(*tex)) continue;
+        if (app::kGame.defer_texture_hash && app::kGame.defer_texture_hash(tex->guest)) continue;
         tex->hashed_for = presents_;
         tex->next_state.store(kHashWaiting, std::memory_order_relaxed);
         hash_ahead_.push_back(tex);

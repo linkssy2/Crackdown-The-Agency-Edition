@@ -210,6 +210,7 @@ struct GameInfo {
     bool native_strip16 = false;  // preserve 16-bit indices for D3D12 restart-enabled strips
     uint32_t (*shadow_resolution)() = nullptr;  // physical side requested at a frame boundary (0 = automatic)
     uint32_t (*shadow_map_side)(const gpu::State&) = nullptr;  // guest side of a verified shadow producer/resolve
+    bool (*native_color_target)(const gpu::State&) = nullptr;  // RT0 is a fixed-size data grid, including its resolve
     // A title may reinterpret a verified all-zero color clear as depth/stencil at a different EDRAM layout.
     bool (*zero_depth_alias)(const gpu::State&, const gpu::Rect&, gpu::Surface&, uint32_t& height) = nullptr;
     // Optional D3D12 UI pass. The title owns the verified shader pairs and texture signatures.
@@ -219,6 +220,8 @@ struct GameInfo {
     bool (*ui_candidate)(const xenos::TextureFetch&) = nullptr;
     bool (*ui_texture)(const gpu::texturedumper::Image&, gpu::texturedumper::Image&) = nullptr;
     void (*shutdown)() = nullptr;
+    // Guest may replace these texture bytes between present and the next bind.
+    bool (*defer_texture_hash)(const xenos::TextureFetch&) = nullptr;
 };
 extern const GameInfo kGame;
 

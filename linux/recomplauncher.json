@@ -86,7 +86,7 @@
     ],
     "label": "Prepare Crackdown, Title Update 6 and both DLC packs",
     "keeps_copy": true,
-    "done": ["{install}/assets/.crackdown-ready.json"]
+    "done": ["{install}/assets/.crackdown-ready-v3.json"]
   },
   "config": [
     {

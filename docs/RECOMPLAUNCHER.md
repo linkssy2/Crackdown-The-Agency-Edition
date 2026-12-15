@@ -19,11 +19,17 @@ For standalone setup, put the ISO or a single extracted game folder and those th
 
 Setup verifies each disc file and the three packages. New imports go to `assets/.installed/`. Keep this hidden folder. Failed imports leave the original inputs intact. If setup reports a damaged installation, move the incomplete folder aside, restore the original inputs and run setup again. The first setup compiles 129 files. When it finishes, use **Play** or **Play Crackdown.exe** on Windows. A repeated setup reuses a verified, unchanged module.
 
+When updating from 0.1.1, run **Prepare files** on Windows or **Prepare from assets** on Linux once to rebuild the local game code with the water fix. RecompLauncher also requires this setup step. Keep your existing assets, saves and settings in place.
+
 ## Diagnostics
 
 Normal setup and gameplay leave diagnostics off. Errors appear on screen. In the standalone launcher, open **Settings** and enable logging for the next setup or game only. Setup then writes `launcher/logs/prepare.log`. Gameplay writes to `game/logs/` on Windows or `logs/` on Linux. Keep the files private. The Play shortcut and managed launches use normal quiet mode.
 
 ## Reuse and updates
+
+Use the D-pad or left stick in the standalone launcher. Press **A** to select and **B** to return. In **Options → Graphics**, switch pages with **LB** and **RB**. Press down past **Restore Default Settings** to reach the PC settings on the right.
+
+For a Steam shortcut on Linux, use `Crackdown.sh` with the launch option `--play` after setup. This checks the generated menus and repairs outdated files before starting. If the game shows only the original **Display Settings**, close it and choose **Game files → Prepare from assets**.
 
 An existing tree with `assets/default.xex`, the disc directories, `assets/title-update/` and `assets/dlc-packages/` works in place. The standalone launchers also recognize an existing sibling `assets` tree beside the extracted package. Keep capitalization intact on Linux. Avoid placing another `assets` folder inside `game/`.
 

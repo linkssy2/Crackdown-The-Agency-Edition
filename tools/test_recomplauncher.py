@@ -15,6 +15,7 @@ from test_disc_import import image
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "launcher"))
 import setup_backend as backend
+import build_game
 import disc_import
 import game_files
 
@@ -32,7 +33,7 @@ class PortableTests(unittest.TestCase):
         self.done = self.assets / backend.READY
         self.args = argparse.Namespace(game=None, tu=None, dlc1=None, dlc2=None)
         self.messages = []
-        runtime = patch.object(backend, "prepare_runtime", return_value={"module": "fixture"})
+        runtime = patch.object(backend, "prepare_runtime", return_value=({"module": "fixture"}, False))
         self.runtime = runtime.start()
         self.addCleanup(runtime.stop)
         manifest = self.root / "disc.json"
@@ -67,9 +68,32 @@ class PortableTests(unittest.TestCase):
         for file in self.assets.glob("raw *"):
             file.unlink()
         self.prepare()
-        self.assertTrue(self.done.is_file())
+        self.assertEqual(json.loads(self.done.read_text())["format"], 3)
+        self.assertEqual(self.messages[-1], "progress 1.000 Game files ready")
+        self.runtime.return_value = ({"module": "fixture"}, True)
+        self.prepare()
         self.assertEqual(self.messages[-1], "progress 1.000 Already built")
         self.assertFalse(list(self.assets.glob(".setup-*")))
+
+    def test_legacy_marker_permits_sibling_reuse_but_requires_new_build(self):
+        self.prepare()
+        package = self.root / "package"
+        assets = package / "assets"
+        assets.mkdir(parents=True)
+        (assets / "SETUP.txt").touch()
+        legacy = assets / ".crackdown-ready.json"
+        legacy.write_bytes(b'{"format":2}')
+        marker = assets / backend.READY
+        self.runtime.side_effect = ValueError("Could not build")
+        with self.assertRaisesRegex(ValueError, "Could not build"):
+            backend.install(package, self.args, self.messages.append)
+        self.assertFalse(marker.exists())
+        self.runtime.side_effect = None
+        backend.install(package, self.args, self.messages.append)
+        self.assertEqual(self.runtime.call_args.args[1:3], (self.target, marker))
+        self.assertEqual(json.loads(marker.read_text())["format"], 3)
+        self.assertEqual(legacy.read_bytes(), b'{"format":2}')
+        self.assertFalse((assets / ".installed").exists())
 
     def test_explicit_folder_and_packages(self):
         folder = self.root / "user disc"
@@ -149,6 +173,13 @@ class PortableTests(unittest.TestCase):
             (game / name).write_bytes(b"fixture")
         with patch.object(backend, "WINDOWS", True), patch.dict(os.environ, {"XEX_HITCH_TRACE": "1"}), \
                 patch.object(backend.subprocess, "call", return_value=47) as spawn:
+            legacy = self.assets / ".crackdown-ready.json"
+            self.done.rename(legacy)
+            for dry_run in (False, True):
+                with self.assertRaisesRegex(ValueError, "Prepare files"):
+                    backend.launch(self.root, dry_run, ())
+            spawn.assert_not_called()
+            legacy.rename(self.done)
             self.assertEqual(backend.launch(self.root, False, ()), 47)
             spawn.assert_called_once()
             self.assertEqual(spawn.call_args.args[0], [str(game / "Crackdown.exe"), "--instance", "7"])
@@ -160,6 +191,27 @@ class PortableTests(unittest.TestCase):
 
 
 class Contracts(unittest.TestCase):
+    def test_guest_cache_requires_current_vmx(self):
+        with tempfile.TemporaryDirectory() as temp:
+            game = Path(temp).resolve()
+            vmx = game / "compiler/include/cpu/ppc_vmx.h"
+            vmx.parent.mkdir(parents=True)
+            vmx.write_bytes(b"original")
+            host, module = game / build_game.HOST, game / build_game.MODULE
+            host.write_bytes(b"host")
+            module.write_bytes(b"compiled")
+            os.utime(host, (1, 1))
+            cached = {"host": build_game.digest(host), "module": build_game.digest(module),
+                      "recipe": build_game.digest(Path(build_game.__file__)), "vmx": build_game.digest(vmx)}
+            with patch.object(build_game.subprocess, "run", side_effect=OSError("compiler unavailable")) as run:
+                self.assertIs(build_game.build_guest(game, game, str, cached), cached)
+                run.assert_not_called()
+                vmx.write_bytes(b"corrected")
+                with self.assertRaisesRegex(OSError, "compiler unavailable"):
+                    build_game.build_guest(game, game, str, cached)
+                run.assert_called_once()
+                self.assertEqual(module.read_bytes(), b"compiled")
+
     def test_manifests(self):
         for directory in (ROOT, ROOT / "linux"):
             data = json.loads((directory / "recomplauncher.json").read_text())

@@ -3,15 +3,18 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using InputKey = System.Windows.Input.Key;
 using WpfPath = System.Windows.Shapes.Path;
 
 namespace PacificCity
@@ -24,6 +27,12 @@ namespace PacificCity
         readonly Button play;
         readonly CheckBox quiet, diagnostic, minimize;
         readonly DispatcherTimer watch = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        readonly DispatcherTimer controller = new DispatcherTimer();
+        readonly ButtonBase[] actions;
+        int padIndex = -1;
+        bool armed, lastPad;
+        InputKey lastKey, mappedKey;
+        long lastInput;
         string log;
         string current = "Home", problem;
         bool running, playing, loading, started;
@@ -59,6 +68,9 @@ namespace PacificCity
             quiet = Find<CheckBox>("Quiet");
             diagnostic = Find<CheckBox>("Diagnostic");
             minimize = Find<CheckBox>("MinimizeOnPlay");
+            actions = new ButtonBase[] { play, Key("Files"), Key("Options"), Key("Back"),
+                quiet, minimize, diagnostic, Key("CheckUpdates"), Key("Prepare"), Key("Refresh"),
+                Key("Folder"), Key("Log"), Key("Minimize"), Key("Close") };
             LoadPreferences();
             quiet.Click += delegate { UpdateMotion(); SavePreferences(); };
             minimize.Click += delegate { SavePreferences(); };
@@ -92,12 +104,18 @@ namespace PacificCity
             };
             Window.PreviewKeyDown += delegate(object sender, KeyEventArgs e)
             {
-                if ((e.Key == System.Windows.Input.Key.Escape || e.Key == System.Windows.Input.Key.Back) && current != "Home")
+                if (Keyboard.Modifiers == ModifierKeys.None && DuplicateInput(e.Key, false, e.IsRepeat))
+                {
+                    e.Handled = true;
+                    return;
+                }
+                if ((e.Key == InputKey.Escape || e.Key == InputKey.Back) && current != "Home")
                 {
                     Navigate("Home");
                     e.Handled = true;
                 }
             };
+            controller.Tick += delegate { ReadController(); };
             watch.Tick += delegate { Poll(); };
             Window.Loaded += delegate
             {
@@ -120,9 +138,112 @@ namespace PacificCity
             {
                 started = false;
                 watch.Stop();
+                controller.Stop();
                 SystemParameters.StaticPropertyChanged -= EnvironmentChanged;
             };
             CheckFiles();
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct PadState
+        {
+            public uint Packet;
+            public ushort Buttons;
+            public byte LeftTrigger, RightTrigger;
+            public short X, Y, RightX, RightY;
+        }
+
+        [DllImport("xinput1_4.dll", ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern uint XInputGetState(uint index, out PadState state);
+
+        void UpdateController()
+        {
+            bool active = started && Window.IsActive && Window.WindowState != WindowState.Minimized && !running && !loading;
+            if (controller.IsEnabled == active) return;
+            armed = false;
+            padIndex = -1;
+            controller.Interval = TimeSpan.FromMilliseconds(25);
+            controller.IsEnabled = active;
+        }
+
+        void ReadController()
+        {
+            if (!controller.IsEnabled || !Window.IsActive) return;
+            try
+            {
+                PadState state;
+                for (int i = 0; i < 4; ++i)
+                {
+                    if (padIndex != -1 && i != padIndex) continue;
+                    if (XInputGetState((uint)i, out state) != 0) continue;
+                    if (padIndex == -1) controller.Interval = TimeSpan.FromMilliseconds(25);
+                    padIndex = i;
+                    ControllerInput(state.Buttons, state.X, state.Y);
+                    return;
+                }
+                armed = false;
+                padIndex = -1;
+                controller.Interval = TimeSpan.FromMilliseconds(750);
+            }
+            catch (DllNotFoundException) { controller.Stop(); }
+            catch (EntryPointNotFoundException) { controller.Stop(); }
+        }
+
+        // Some Steam Input layouts also send a keyboard event for the same press.
+        internal bool DuplicateInput(InputKey key, bool pad, bool repeat = false)
+        {
+            if (key == InputKey.Space) key = InputKey.Return;
+            if (key == InputKey.Back) key = InputKey.Escape;
+            if (!pad && !repeat) mappedKey = InputKey.None;
+            if (repeat && key == mappedKey) return true;
+            long now = Stopwatch.GetTimestamp();
+            if (lastKey == key && lastPad != pad && now - lastInput < Stopwatch.Frequency / 8)
+            {
+                mappedKey = key;
+                return true;
+            }
+            lastKey = key;
+            lastPad = pad;
+            lastInput = now;
+            return false;
+        }
+
+        internal void ControllerInput(int buttons, int x, int y)
+        {
+            int tilt = Math.Max(Math.Abs(x), Math.Abs(y));
+            if ((buttons & 0x300F) == 0 && tilt < 10000) armed = true;
+            if (!armed) return;
+            InputKey key;
+            if ((buttons & 0x2000) != 0) key = InputKey.Escape;
+            else if ((buttons & 0x1000) != 0) key = InputKey.Return;
+            else if ((buttons & 1) != 0) key = InputKey.Up;
+            else if ((buttons & 2) != 0) key = InputKey.Down;
+            else if ((buttons & 4) != 0) key = InputKey.Left;
+            else if ((buttons & 8) != 0) key = InputKey.Right;
+            else if (tilt < 18000) return;
+            else if (Math.Abs(y) == tilt) key = y > 0 ? InputKey.Up : InputKey.Down;
+            else key = x < 0 ? InputKey.Left : InputKey.Right;
+            armed = false;
+            if (DuplicateInput(key, true)) return;
+            if (key == InputKey.Escape)
+            {
+                if (current != "Home") Navigate("Home");
+                return;
+            }
+            var visible = actions.Where(item => item.IsVisible && item.IsEnabled).ToList();
+            if (visible.Count == 0) return;
+            var focus = FocusManager.GetFocusedElement(Window) as ButtonBase;
+            int index = visible.IndexOf(focus);
+            if (key == InputKey.Return && index >= 0)
+            {
+                var toggle = focus as CheckBox;
+                if (toggle != null) toggle.IsChecked = toggle.IsChecked != true;
+                focus.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, focus));
+                return;
+            }
+            int step = key == InputKey.Up || key == InputKey.Left ? -1 : 1;
+            FocusManager.SetFocusedElement(Window, visible[index < 0 ? 0 : (index + step + visible.Count) % visible.Count]);
         }
 
         void EnvironmentChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -158,6 +279,7 @@ namespace PacificCity
 
         void UpdateMotion()
         {
+            UpdateController();
             bool systemOff = !SystemParameters.ClientAreaAnimation || SystemParameters.HighContrast;
             quiet.IsEnabled = !systemOff;
             Find<TextBlock>("QuietHelp").Text = systemOff ? "Windows has disabled animation." :
@@ -244,6 +366,7 @@ namespace PacificCity
 
         void ShowStatus()
         {
+            UpdateController();
             string status = running ? "Game running" : loading ? "Preparing files" : problem != null ? "Check game files" :
                             diagnostic.IsChecked == true ? "Diagnostic run ready" : "Ready to play";
             play.IsEnabled = problem == null && !running && !loading;

@@ -6,6 +6,8 @@ The same page has raw mouse look, vertical inversion, mouse sensitivity and cont
 
 ## Menus
 
+Use the **D-pad** to move, **A** to select and **B** to go back. In **Options → Graphics**, **LB** and **RB** switch between the four pages. Move down past **Restore Default Settings** to reach the PC settings. Choose **Apply** to save. Release **A** before confirming a display change with **Keep**. In **Controls**, press **B** to cancel a pending key assignment and stay on that row.
+
 | Action | Default input |
 | --- | --- |
 | Start or pause | Enter |
@@ -17,6 +19,10 @@ The same page has raw mouse look, vertical inversion, mouse sensitivity and cont
 | Open or close the RexLiveless Guide | F10 |
 
 In **Campaign**, click the arrows beside the difficulty or scroll over the row to choose Tough, Ruthless or Psychotic. To change agents, click a neighboring portrait or a portrait arrow, or scroll over the portraits. Hovering keeps your selection. You can also highlight either row with **Up** or **Down** and use **Left** or **Right** to change it.
+
+### Supply point map
+
+Choose a district, then move the pointer over a supply point to preview it. Click an unlocked location to travel. Use the mouse wheel or **Up** and **Down** to move through the list. The selection stays on the new row until you move the pointer. Click the side arrows to switch between supply points and **Boss Locations**, even when the boss list is empty.
 
 ## On foot
 
@@ -37,6 +43,8 @@ In **Campaign**, click the arrows beside the difficulty or scroll over the row t
 | Throw a grenade | G |
 | Open the city map | T |
 
+**Lock-on tip** — While the tip is on screen, hold the right mouse button and aim the reticle directly at a hostile character. Free aim counts for this tip. You can complete it without firing.
+
 In **Keys to the City**, press **T** to show or hide the special menu. Use the arrow keys to browse and **E** to activate the selected option.
 
 ## Driving
@@ -56,6 +64,8 @@ When you drive solo, move the mouse to look around. The camera holds that angle 
 
 ## Standalone launcher
 
-Use **Game files → Prepare files** on Windows or **Game files → Prepare from assets** on Linux before your first game. Choose **Play** when setup finishes.
+Use the **D-pad** or **left stick** to move between available actions. Press **A** to select or toggle a setting and **B** to return. On Linux, use **Left** and **Right** on **Profile** to change the selected profile, then choose **Apply and return**.
+
+Run **Game files → Prepare files** on Windows or **Game files → Prepare from assets** on Linux once for 0.1.2, including upgrades. Choose **Play** when setup finishes.
 
 Use **Settings** to minimize the launcher during play or enable diagnostic logs for the next setup or game session. Logging is off by default. On Linux, choose **Apply and return** to confirm your settings.

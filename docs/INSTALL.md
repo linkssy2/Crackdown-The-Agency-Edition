@@ -4,10 +4,10 @@
 
 If you downloaded the [Windows or Linux release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/latest), extract the entire archive into a new writable folder and skip to [Gather your files](#gather-your-files). If you cloned the project or used **Code → Download ZIP**, follow the main branch instructions below. Keep the included compiler and support folders together with the launcher. Allow **10 GB of free space** beyond your original game files, plus room for saves and caches.
 
-On Linux, choose a native filesystem such as ext4 that allows executables. In WSL, use your Linux home directory. Windows-mounted drives can lack the atomic rename operation that setup needs to finish. Version 0.1.1 bundles FAudio. Check the [remaining Linux requirements](LINUX.md#requirements) before launch.
+On Linux, choose a native filesystem such as ext4 that allows executables. In WSL, use your Linux home directory. Windows-mounted drives can lack the atomic rename operation that setup needs to finish. Keep the bundled `lib/` folder with the game. Check the [Linux requirements](LINUX.md#requirements) before launch.
 
 > [!IMPORTANT]
-> **Updating from 0.1.0?** Close the game, [back up your saves and settings](#saves-and-updates) and install 0.1.1 in a fresh folder. With your game files in place, run **Game files → Prepare files** on Windows or **Game files → Prepare from assets** on Linux once. This rebuilds the 29-row Controls menu with **Vehicle camera auto-center**. Replacing just the executables can leave the old menu in place.
+> **Run setup once for 0.1.2**, even if you played an earlier version. Close the game, [back up your saves and settings](#saves-and-updates) and extract the complete package into a fresh folder. With your files in place, choose **Game files → Prepare files** on Windows, **Game files → Prepare from assets** on Linux, or run setup in RecompLauncher. This rebuilds the game module with the water fix. Copying only the new executables skips that step.
 
 ## Install from the main branch
 
@@ -15,7 +15,7 @@ On Linux, choose a native filesystem such as ext4 that allows executables. In WS
 2. On **Windows**, double-click `Install Crackdown.cmd`. On **Linux**, run `bash install.sh` with Bash, curl, tar, sha256sum and Python 3.10+ available.
 3. Open the newly created **Crackdown Windows** or **Crackdown Linux** folder. Use the `assets/` folder and `recomplauncher.json` inside it. The top-level source manifest is a build input.
 
-The installer fetches only the platform package from the 0.1.1 release and verifies its SHA-256 before extraction. For offline setup, place that exact ZIP or tar.gz beside the installer with its original filename. Existing installation folders are left alone. If your system blocks scripts, use the [platform release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.1) directly.
+The installer fetches only the platform package from the 0.1.2 release and verifies its SHA-256 before extraction. For offline setup, place that exact ZIP or tar.gz beside the installer with its original filename. Existing installation folders are left alone. If your system blocks scripts, use the [platform release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.2) directly.
 
 ## Gather your files
 
@@ -57,7 +57,7 @@ assets/
 
 Choose **Play** when setup finishes. On Windows, you can also use **Play Crackdown.exe** for future launches. For Linux setup without the graphical launcher, run `./linux/recomplauncher.sh prepare` from the package folder.
 
-Both launchers verify your files and use XEXRecomp and the bundled compiler to build the game locally. The first build can take a while. Keep the hidden `assets/.installed/` folder and `assets/.crackdown-ready.json` after setup. The game loads the update and both packs automatically.
+Both launchers verify your files and use XEXRecomp and the bundled compiler to build the game locally. The first build can take a while. Keep the hidden `assets/.installed/` folder if setup creates it and leave `assets/.crackdown-ready-v3.json` in place. An older readiness file can stay alongside it. The game loads the update and both packs automatically.
 
 ## Saves and updates
 
@@ -70,7 +70,9 @@ RecompLauncher uses instance 7 in this installation. The standalone launcher als
 
 If you selected another instance in the Linux launcher, back up its folder instead. Instance 1 uses `hdd/` and instances 2 through 8 use `hdd2/` through `hdd8/`.
 
-For an existing installation, keep the previous folder while you prepare the new version in a fresh folder. With the game closed, copy your backed-up save folder and settings file to the corresponding locations in the new installation. Check that your progress appears before removing the old folder.
+Keep your previous installation while you prepare the new version. To reuse an existing complete `assets/` tree, extract the new package beside it so the package folder and `assets/` share a parent. Leave the new package’s own `assets/SETUP.txt` in place. Setup can verify the existing files there without making a second disc copy.
+
+With the game closed, copy your backed-up save folder and settings file to the corresponding locations in the new installation. If you use another Linux instance, select that profile under **Settings → Profile** and choose **Apply and return**. Check that your progress appears before removing the old folder. Keep any shared `assets/` tree in place.
 
 In the standalone launcher, **Settings → Check for updates** checks [GitHub Releases](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases) for a newer published stable version. Follow the release link to download and install it manually. RecompLauncher manages updates for catalog installs.
 
@@ -79,7 +81,7 @@ In the standalone launcher, **Settings → Check for updates** checks [GitHub Re
 - **Missing or mismatched files** — Check the disc IDs and package names above. If you extracted the disc, include every disc file and preserve capitalization on Linux.
 - **Incomplete installation** — Close the game. If setup reports an incomplete `assets/.installed/` folder, move that folder aside, check your original inputs and run setup again.
 - **Play unavailable** — Check the error in **Game files** and repeat preparation. Setup reuses a verified, unchanged game module.
-- **Vehicle camera auto-center missing** — Run preparation once in the 0.1.1 launcher. Open **Options → Controls** and look for the new setting in the fifth row.
+- **Linux shows the original Display Settings** — Close the game and run **Game files → Prepare from assets**. Start through `./Crackdown.sh` or RecompLauncher so Play can repair outdated PC menus and traffic files. If setup reports an unexpected file in `native-menus/`, move that file outside the folder and retry.
 
 Errors appear on screen. Logging is off by default. For a private diagnostic log, open **Settings** in the standalone launcher and enable **Diagnostics for one run** on Windows or **Save logs for next setup or game only** on Linux. On Linux, choose **Apply and return**. Retry setup or start the game from that same launcher. Logging resets after one run.
 

@@ -27,10 +27,11 @@ def build_guest(assets, game, say, previous, log=None):
     kit = game / "compiler"
     host = game / HOST
     module = game / MODULE
-    for path in (kit, host, module):
+    vmx = kit / "include/cpu/ppc_vmx.h"
+    for path in (kit, host, module, vmx):
         if path.resolve() != path.absolute():
             raise ValueError(f"Refusing a redirected path at {path}")
-    identity = {"host": digest(host), "recipe": digest(Path(__file__))}
+    identity = {"host": digest(host), "recipe": digest(Path(__file__)), "vmx": digest(vmx)}
     if (isinstance(previous, dict) and all(previous.get(k) == v for k, v in identity.items())
             and module.is_file() and (not WINDOWS or module.stat().st_mtime_ns > host.stat().st_mtime_ns)
             and previous.get("module") == digest(module)):

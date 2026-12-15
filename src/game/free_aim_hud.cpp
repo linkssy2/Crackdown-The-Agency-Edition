@@ -363,6 +363,62 @@ bool ManagedHit(const uint8_t* base, uint32_t target, uint32_t entity) {
     return entity && entity <= UINT32_MAX - 0x20 && Readable(target, ImageValue(0x4C0, 0x4D0)) &&
            Word(base, target + ImageValue(0x4BC, 0x4CC)) == entity + 0x20;
 }
+
+// Same actor-to-player relationship test as EnemyTargeted (822B7570 /
+// 822E4450). The earlier direct-ray event 85 is for pickupable objects.
+bool Enemy(const uint8_t* base, uint32_t entity) {
+    const uint32_t slot = ImageValue(0x82DE3F3C, 0x82E7B3DC);
+    const uint32_t owner = ImageValue(0x141C, 0xC70);
+    if (!Readable(slot, 4) || !Readable(entity, owner + 4)) return false;
+    const uint32_t player = Word(base, slot);
+    uint32_t actor = Word(base, entity + owner);
+    if (!crackdown::tu6) {
+        if (actor <= 0x20) return false;
+        actor -= 0x20;
+    }
+    if ((player & 3) || !Readable(player, 280) || (actor & 3) || !Readable(actor, 280)) return false;
+    const uint32_t local = Word(base, player + 276), team = Word(base, actor + 276);
+    const uint32_t index = ImageValue(100, 104);
+    if ((local & 3) || !Readable(local, index + 4) || !team || (team & 3)) return false;
+    const uint64_t relation = uint64_t(team) + ImageValue(272, 288) + uint64_t(Word(base, local + index)) * 4;
+    return relation <= UINT32_MAX && Readable(uint32_t(relation), 4) && Word(base, uint32_t(relation)) == UINT32_MAX;
+}
+
+void FinishLockTip(const PPCContext& ctx, uint8_t* base, uint32_t target) {
+    // Require this frame's direct hit, even if the player aimed after hovering.
+    const uint32_t sp = uint32_t(ctx.r[1]);
+    if (!ctx.table || (sp & 15) || !Readable(sp, 0x190)) return;
+    const uint32_t reference = Word(base, sp + 0x18C);
+    if (reference <= 0x20 || !ManagedHit(base, target, reference - 0x20) ||
+        Word(base, target + ImageValue(0x2DC, 0x2EC))) return;
+
+    // VO profile 58 shows string 1415 on EnemyTargeted (83) and stops on TargetLock
+    // (73). Use its native stop transition without broadcasting a hard lock.
+    const uint32_t slot = ImageValue(0x82DE40A8, 0x82E7B560);
+    if (!Readable(slot, 4)) return;
+    const uint32_t manager = Word(base, slot);
+    if ((manager & 3) || !Readable(manager, 112)) return;
+    const uint32_t listeners = Word(base, manager + 108);
+    if ((listeners & 3) || !Readable(listeners, 8)) return;
+    const uint32_t vo = Word(base, listeners + 4);
+    const uint32_t offset = ImageValue(19528, 20392) + 58 * 4;
+    if ((vo & 3) || !Readable(vo, offset + 4) || Word(base, vo) != ImageValue(0x820D32C4, 0x820DB4A4) ||
+        !base[vo + 8]) return;
+    const uint32_t tip = Word(base, vo + offset);
+    if ((tip & 3) || !Readable(tip, 32) || Word(base, tip) != ImageValue(0x820D33BC, 0x820DB59C) ||
+        Word(base, tip + 4) >= 4 || Word(base, tip + 20) != 6) return;
+    const uint32_t profile = Word(base, tip + 28);
+    if ((profile & 3) || !Readable(profile, 44) || Word(base, profile + 24) != 73 ||
+        Word(base, profile + 28) != 83 || Word(base, profile + 40) != 58) return;
+    Descriptors hit;
+    if (!Describe(base, reference - 0x20, hit) || !hit.actor || !Alive(base, hit.entity) ||
+        !Enemy(base, hit.entity)) return;
+    Queries call(ctx, base);
+    if (!call.Outside(tip, 32) || !call.Outside(profile, 44) || !call.Outside(vo, offset + 4)) return;
+    PPCContext result;
+    call.Call(ImageValue(0x8258AF00, 0x825F6958), tip, 4, result);
+}
+
 void CapturePart(const PPCContext& ctx, const uint8_t* base) {
     HitTrace hit;
     if (!ReadHitTrace(ctx, base, hit)) return;
@@ -499,6 +555,7 @@ void BeginFreeAimRay(PPCContext& ctx, uint8_t*) {
 void MarkFreeAimRay(PPCContext& ctx, uint8_t* base) {
     free_aim_hud::Sample now{uint32_t(ctx.r[29])};
     if (!free_aim::Target(base, now.target) || !free_aim_hud::Frame(base, now)) return;
+    free_aim_hud::FinishLockTip(ctx, base, now.target);
     { std::lock_guard lock(free_aim_hud::sample_mutex); free_aim_hud::sample = now; }
     free_aim_hud::PublishPart(ctx, base, now);
 }

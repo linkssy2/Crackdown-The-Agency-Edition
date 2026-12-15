@@ -18,7 +18,8 @@ from disc_import import MANIFEST_SHA256, import_disc, xdvdfs
 from game_files import PACKS, asset_directory, launch_environment, verify_assets, verify_file
 
 MANIFEST = HERE / "disc-manifest.json" if HERE.name == "payload" else ROOT / "out/launcher/disc-manifest.json"
-READY = ".crackdown-ready.json"
+READY = ".crackdown-ready-v3.json"
+LEGACY_READY = ".crackdown-ready.json"
 WINDOWS = os.name == "nt"
 
 
@@ -103,14 +104,15 @@ def prepare_runtime(root, assets, marker, say, log):
     if marker.is_file():
         try:
             saved = json.loads(marker.read_text(encoding="utf-8"))
-            if isinstance(saved, dict) and saved.get("disc") == MANIFEST_SHA256:
+            if isinstance(saved, dict) and saved.get("format") == 3 and saved.get("disc") == MANIFEST_SHA256:
                 previous = saved.get("build")
         except ValueError:
             pass  # A corrupt marker is repaired only after all inputs have passed verification.
     game = local(root / "game") if WINDOWS else root
     say("progress 0.955 Preparing menus and traffic")
     prepare_overlays(assets, game)
-    return build_guest(assets, game, say, previous, log)
+    build = build_guest(assets, game, say, previous, log)
+    return build, build is previous
 
 
 def install(root, args, say, log=None):
@@ -127,7 +129,7 @@ def install(root, args, say, log=None):
     adjacent = local(asset_directory(assets))
     if not target.exists() and adjacent != assets and (
             (args.game and args.game.resolve() == adjacent) or
-            (not args.game and all(p.name in ("SETUP.txt", READY) for p in assets.iterdir()))):
+            (not args.game and all(p.name in ("SETUP.txt", READY, LEGACY_READY) for p in assets.iterdir()))):
         verify_assets(adjacent, PACKS)
         target = adjacent
     existing = target.is_dir()
@@ -170,19 +172,22 @@ def install(root, args, say, log=None):
         verify_assets(target if existing else stage, PACKS)
         if not existing:
             xdvdfs.publish_noreplace(stage, target)
-        build = prepare_runtime(root, target, marker, say, log)
+        build, reused = prepare_runtime(root, target, marker, say, log)
         # Publish readiness only after all local transformations and linking succeed.
         with tempfile.NamedTemporaryFile(dir=assets, mode="w", delete=False) as temp:
-            json.dump({"disc": MANIFEST_SHA256, "format": 2, "directory": target.name, "build": build}, temp)
+            json.dump({"disc": MANIFEST_SHA256, "format": 3, "directory": target.name, "build": build}, temp)
         try:
             os.replace(temp.name, marker)
         finally:
             Path(temp.name).unlink(missing_ok=True)
-    say("progress 1.000 Already built" if existing else "progress 1.000 Game files ready")
+    say("progress 1.000 Already built" if reused else "progress 1.000 Game files ready")
 
 
 def launch(root, dry_run, fds):
     if WINDOWS:
+        marker = local(root / "assets" / READY)
+        if not marker.is_file() or not marker.stat().st_size:
+            raise ValueError("Select Prepare files to build the game for this version.")
         directory = local(root / "game")
         for name in ("Crackdown.exe", "Crackdown.update.dll", "dxcompiler.dll", "dxil.dll",
                      "avcodec-62.dll", "avutil-60.dll", "swresample-6.dll"):
@@ -203,6 +208,7 @@ def launch(root, dry_run, fds):
         sys.path.insert(0, str(ROOT / "linux"))
         import launcher
         directory, command, env = launcher.prepare(root, argparse.Namespace(instance=7, diagnostic=False))
+        launcher.ensure_menus(root, directory, repair=not dry_run)
     if dry_run:
         print(json.dumps(command))
         return 0

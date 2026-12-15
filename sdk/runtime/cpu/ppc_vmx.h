@@ -585,7 +585,9 @@ inline PPCVec ppc_vpkd3d(PPCVec vd, PPCVec vb, uint32_t type, uint32_t words, ui
             break;
     }
     PPCu32x4 d = (PPCu32x4)vd;
-    uint32_t first = words == 2 ? 2 : 3;
+    // FLOAT16_4 streams use mask 3 at rotation zero to finish the low
+    // pair. Both words must replace the original single-precision bits.
+    const uint32_t first = words == 2 || (type == 5 && words == 3 && rotate == 0) ? 2 : 3;
     for (uint32_t g = first; g < 4; g++) d[3 - ((g - rotate) & 3)] = packed[g];
     return (PPCVec)d;
 }

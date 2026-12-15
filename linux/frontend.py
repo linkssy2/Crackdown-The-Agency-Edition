@@ -1,4 +1,5 @@
 """GTK 3 launcher. Keep GUI imports out of headless checks."""
+import ctypes
 import json
 import os
 import subprocess
@@ -13,13 +14,90 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 
+def gamepad(library, window, stack, navigate):
+    """Use the packaged SDL2 controller subsystem without owning video or audio."""
+    if not library.is_file():
+        return
+    controllers = 0x2000  # SDL_INIT_GAMECONTROLLER
+    try:
+        sdl = ctypes.CDLL(str(library))
+        sdl.SDL_GameControllerOpen.restype = ctypes.c_void_p
+        sdl.SDL_GameControllerGetAxis.restype = ctypes.c_int16
+        if sdl.SDL_InitSubSystem(controllers) != 0:
+            return
+    except (AttributeError, OSError):
+        return
+    sdl.SDL_GameControllerEventState(0)
+    sdl.SDL_JoystickEventState(0)
+    pad, timer, previous = None, 0, None
+    # SDL_CONTROLLER_BUTTON_A, B, DPAD_UP, DOWN, LEFT, RIGHT
+    buttons = ((0, Gdk.KEY_Return), (1, Gdk.KEY_Escape), (11, Gdk.KEY_Up),
+               (12, Gdk.KEY_Down), (13, Gdk.KEY_Left), (14, Gdk.KEY_Right))
+
+    def poll():
+        nonlocal pad, timer, previous
+        sdl.SDL_GameControllerUpdate()
+        if pad and not sdl.SDL_GameControllerGetAttached(pad):
+            sdl.SDL_GameControllerClose(pad)
+            pad = None
+        if not pad:
+            previous = None
+            for index in range(sdl.SDL_NumJoysticks()):
+                if sdl.SDL_IsGameController(index):
+                    pad = ctypes.c_void_p(sdl.SDL_GameControllerOpen(index))
+                    if pad:
+                        break
+        timer = GLib.timeout_add(25 if pad else 750, poll)
+        if pad:
+            key = next((key for button, key in buttons if sdl.SDL_GameControllerGetButton(pad, button)), 0)
+            if not key:
+                x, y = (sdl.SDL_GameControllerGetAxis(pad, axis) for axis in (0, 1))
+                if max(abs(x), abs(y)) > (10000 if previous else 18000):
+                    if abs(y) >= abs(x):
+                        key = Gdk.KEY_Down if y > 0 else Gdk.KEY_Up
+                    else:
+                        key = Gdk.KEY_Right if x > 0 else Gdk.KEY_Left
+            # Require a neutral reading on arrival and release before another activation.
+            pressed = key and previous == 0
+            previous = key
+            if pressed:
+                navigate(key, True)
+        return False
+
+    def stop(*_):
+        nonlocal timer, pad
+        if timer:
+            GLib.source_remove(timer)
+            timer = 0
+        if pad:
+            sdl.SDL_GameControllerClose(pad)
+            pad = None
+
+    def sync(*_):
+        stop()
+        if window.is_active() and stack.is_sensitive():
+            poll()
+
+    window.connect("notify::is-active", sync)
+    stack.connect("notify::sensitive", sync)
+    window.connect("destroy", stop)
+    window.connect("destroy", lambda *_: sdl.SDL_QuitSubSystem(controllers))
+    sync()
+
+
 def show(root, options, prefs, saved, prepare, launch, window=None):
     if not Gtk.init_check()[0]:
         raise ValueError("A desktop is required for the launcher. Use --check for headless verification.")
     if window is None:
         window = Gtk.Window()
     window.set_title("Crackdown: The Agency Edition")
-    window.set_default_size(900, 540)
+    display = window.get_display()
+    monitor = display.get_primary_monitor() or display.get_monitor(0)
+    area = monitor.get_workarea()
+    # GDK work areas already use logical pixels. Leave room for window decorations.
+    width, height = min(900, area.width - 24), min(540, area.height - 48)
+    window.set_default_size(width, height)
+    compact = height < 500
     window.connect("destroy", lambda *_: Gtk.main_quit() if Gtk.main_level() else None)
     icon = root / "linux/agency.png"
     if icon.is_file():
@@ -47,13 +125,18 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
         #agency #start label { font: bold 19px Sans; }
         #agency button:hover, #agency #start:hover { background: #0067d5; }
         #agency button:disabled { opacity: 0.52; }
-        #agency button:focus, #agency entry:focus { outline: 2px solid white; outline-offset: 2px; }
+        #agency button:focus, #agency entry:focus, #agency checkbutton:focus, #agency spinbutton:focus {
+          outline: 2px solid white; outline-offset: -2px; }
+        #agency spinbutton:focus entry, #agency spinbutton entry:focus { box-shadow: inset 0 0 0 2px white; }
         #agency #footer { background: rgba(2,12,37,.90); border-top: 1px solid #328ee0; }
         #agency #footer label { color: #a2deff; font: bold 13px Sans; }
+        #agency.compact button, #agency.compact #start { padding: 4px 12px; }
+        #agency.compact spinbutton { padding: 0; }
+        #agency.compact entry { padding: 0 7px; }
     """ % sky).encode())
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
-    def box(vertical=True, spacing=10):
+    def box(vertical=True, spacing=5 if compact else 10):
         return Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL,
                        spacing=spacing)
 
@@ -70,29 +153,37 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
 
     view = box(spacing=0)
     view.set_name("agency")
+    if compact:
+        view.get_style_context().add_class("compact")
     window.add(view)
+    scroll = Gtk.ScrolledWindow()
+    view.pack_start(scroll, True, True, 0)
     main = box(spacing=0)
-    main.set_margin_start(46)
-    main.set_margin_top(30)
-    main.set_margin_bottom(22)
+    main.set_margin_start(20 if compact else 46)
+    main.set_margin_top(6 if compact else 30)
+    main.set_margin_bottom(6 if compact else 22)
     main.set_halign(Gtk.Align.START)
     main.set_valign(Gtk.Align.CENTER)
-    view.pack_start(main, True, True, 0)
-    main.add(label("CRACKDOWN", "title"))
-    main.add(label("THE AGENCY EDITION", "edition"))
+    scroll.add(main)
+    home, settings, files = box(), box(), box()
+    # On short screens the Settings and Installation headings replace the masthead.
+    heading = home if compact else main
+    heading.add(label("CRACKDOWN", "title"))
+    heading.add(label("THE AGENCY EDITION", "edition"))
     stack = Gtk.Stack()
-    stack.set_margin_top(24)
-    stack.set_size_request(334, -1)
+    stack.set_margin_top(0 if compact else 24)
+    # A long error should scroll its own page, without stretching the others.
+    stack.set_vhomogeneous(False)
+    stack.set_size_request(334, -1 if compact else 290)
     main.add(stack)
     footer = box(False)
     footer.set_name("footer")
     view.add(footer)
     version = label("")
-    version.set_margin_top(12)
-    version.set_margin_bottom(12)
+    version.set_margin_top(4 if compact else 12)
+    version.set_margin_bottom(4 if compact else 12)
     footer.pack_start(version, True, True, 12)
     footer.pack_end(label("LINUX    /    TU6"), False, False, 20)
-    home, settings, files = box(), box(), box()
     for page, key in ((home, "home"), (settings, "settings"), (files, "files")):
         stack.add_named(page, key)
     status = label("", "ready")
@@ -104,7 +195,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     profile = Gtk.SpinButton.new_with_range(1, 8, 1)
     profile.set_value(options.instance)
     row = box(False)
-    title = Gtk.Label.new_with_mnemonic("_Profile")
+    title = Gtk.Label.new_with_mnemonic("_Profile   ← →")
     title.set_mnemonic_widget(profile)
     row.add(title)
     row.pack_end(profile, False, False, 0)
@@ -141,8 +232,13 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
             play.set_sensitive(True)
 
     def back(*_):
+        page = stack.get_visible_child()
         stack.set_visible_child(home)
-        if play.get_sensitive():
+        if page == settings:
+            settings_button.grab_focus()
+        elif page == files or not play.get_sensitive():
+            files_button.grab_focus()
+        else:
             play.grab_focus()
 
     def apply(*_):
@@ -171,6 +267,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
         stack.set_sensitive(True)
         window.deiconify()
         refresh()
+        back()
         if error:
             notify(error, False)
 
@@ -194,8 +291,10 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     play = button("_Play", start)
     play.set_name("start")
     home.add(play)
-    home.add(button("_Game files", lambda *_: stack.set_visible_child(files)))
-    home.add(button("_Settings", lambda *_: stack.set_visible_child(settings)))
+    files_button = button("_Game files", lambda *_: stack.set_visible_child(files))
+    settings_button = button("_Settings", lambda *_: stack.set_visible_child(settings))
+    home.add(files_button)
+    home.add(settings_button)
     home.add(button("_Quit", lambda *_: window.destroy()))
     checker = root / "payload/check_updates.py"
     if checker.is_file():
@@ -241,6 +340,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
             refresh()
             if error:
                 report.set_text(error)
+            files.child_focus(Gtk.DirectionType.TAB_FORWARD)
 
         def setup(trace):
             try:
@@ -272,9 +372,59 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     files.add(button("_Back", back))
     stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
     stack.set_transition_duration(170)
-    window.connect("key-press-event", lambda _, event: back() if event.keyval == Gdk.KEY_Escape else False)
+    last = None
+
+    confirm = (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space)
+    held = set()
+
+    def navigate(key, pad=False):
+        nonlocal last
+        if key in confirm:
+            key = Gdk.KEY_Return
+        arrows = (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Left, Gdk.KEY_Right)
+        if key not in (*arrows, Gdk.KEY_Return, Gdk.KEY_Escape):
+            return False
+        # Steam Input may emit a keyboard binding for the same physical press.
+        now = GLib.get_monotonic_time()
+        if not stack.is_sensitive() or (last and last[:2] == (key, not pad) and now - last[2] < 120000):
+            return True
+        last = key, pad, now
+        window.set_focus_visible(True)
+        page = stack.get_visible_child()
+        focus = window.get_focus()
+        if key == Gdk.KEY_Escape:
+            if page != home:
+                back()
+        elif focus == profile and key in (Gdk.KEY_Left, Gdk.KEY_Right):
+            profile.set_value(profile.get_value() + (1 if key == Gdk.KEY_Right else -1))
+        elif key == Gdk.KEY_Return and isinstance(focus, Gtk.Button) and focus.is_sensitive():
+            focus.clicked()
+        else:
+            # Skip disabled actions and selectable status text. The viewport follows focus.
+            controls = [item for item in page.get_children() if isinstance(item, Gtk.Button) and item.is_sensitive()]
+            if page == settings:
+                controls.insert(0, profile)
+            step = -1 if key in (Gdk.KEY_Up, Gdk.KEY_Left) else 1
+            index = controls.index(focus) + step if focus in controls else 0
+            controls[index % len(controls)].grab_focus()
+        return True
+
+    def key_press(_, event):
+        if event.state & Gtk.accelerator_get_default_mod_mask():
+            return False
+        if event.keyval in confirm:
+            if event.keyval in held:
+                return True
+            held.add(event.keyval)
+        return navigate(event.keyval)
+
+    window.connect("key-press-event", key_press)
+    window.connect("key-release-event", lambda _, event: held.discard(event.keyval))
+    window.connect("focus-out-event", lambda *_: held.clear())
+    gamepad(root / "lib/libSDL2-2.0.so.0", window, stack, navigate)
     refresh()
     window.show_all()
     back()
+    window.set_focus_visible(True)
     Gtk.main()
     return 0

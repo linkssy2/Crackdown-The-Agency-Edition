@@ -1426,6 +1426,9 @@ private:
         return scale != scale_ ? scale : 0;
     }
     void DropTargets();
+    bool NativeColor(const State& s) const {
+        return scale_ != 1.0f && !ext_ && app::kGame.native_color_target && app::kGame.native_color_target(s);
+    }
     Target* ColorTarget(const State& s, uint32_t i, uint32_t height);
     Target* DepthTarget(const State& s, uint32_t height);
     uint32_t SpanTiles(const Target& t) const;
@@ -1728,7 +1731,7 @@ private:
     };
     PreparedSlot prepared_[2][kPsTextures];
     // the target registers the last prepared draw readied its targets for, all of them false at a batch's start
-    std::array<uint32_t, 11> prepared_targets_{};
+    std::array<uint32_t, 12> prepared_targets_{};
     bool targets_prepared_ = false;
     bool world_single_submission_ = false;  // fixed until all workers have joined
     // every texture slot a batch prepared, so a draw sharing an earlier draw's texture skips finding it again
@@ -1768,7 +1771,7 @@ private:
         bool valid = false;
         TargetViews targets;
         struct {
-            std::array<uint32_t, 12> key{};
+            std::array<uint32_t, 13> key{};
             Bound bound;
             uint32_t rt_formats[4]{};
             uint32_t ds_format = 0, samples = 1;
@@ -2912,10 +2915,10 @@ uint32_t D3D12Backend::TargetHeight(const State& s) const {
     return std::max<uint32_t>({Bits(br, 16, 15), s.tiled_height, 1});
 }
 
-uint64_t TargetMapKey(const Surface& sf, bool depth, uint32_t width, uint64_t key, bool shadow = false) {
+uint64_t TargetMapKey(const Surface& sf, bool depth, uint32_t width, uint64_t key, bool scale_override = false) {
     uint64_t k = uint64_t(sf.base) | uint64_t(sf.format) << 12 | uint64_t(depth) << 16 | uint64_t(sf.samples) << 17 |
                  uint64_t(width) << 24;
-    return k ^ key * 0x9E3779B97F4A7C15ull ^ (uint64_t(shadow) << 63);
+    return k ^ key * 0x9E3779B97F4A7C15ull ^ (uint64_t(scale_override) << 63);
 }
 
 // a colour target's view format when the extension left the console's
@@ -3050,7 +3053,7 @@ uint32_t EdramColorFormat(uint32_t f) {
 Target* D3D12Backend::ColorTarget(const State& s, uint32_t i, uint32_t height) {
     uint32_t info = ColorInfo(s, i);
     Surface sf{Bits(info, 0, 12), EdramColorFormat(Bits(info, 16, 4)), SurfaceSamples(s), SurfacePitch(s)};
-    return EnsureTarget(sf, false, TargetWidth(s), height);
+    return EnsureTarget(sf, false, TargetWidth(s), height, i == 0 && NativeColor(s) ? 1.0f : 0.0f);
 }
 
 Target* D3D12Backend::DepthTarget(const State& s, uint32_t height) {
@@ -3750,6 +3753,7 @@ void D3D12Backend::HashAhead() {
     hash_ahead_.clear();
     for (auto& [fetch, tex] : frame_textures_) {
         if (!tex || tex->hashed_for == presents_ || Unwritten(*tex)) continue;
+        if (app::kGame.defer_texture_hash && app::kGame.defer_texture_hash(tex->guest)) continue;
         tex->hashed_for = presents_;
         tex->next_state.store(kHashWaiting, std::memory_order_relaxed);
         hash_ahead_.push_back(tex);
@@ -4274,7 +4278,7 @@ void D3D12Backend::FillKeyStates(const State& s, float scale, PipelineKey& k) co
 bool D3D12Backend::BindDrawTargets(const State& s, const ShaderInfo& ps, PipelineKey& k, Bound& b) {
     if (OnRenderThread()) return BindTargets(s, ps, k, b);
     auto& kept = L().binds.worker_targets;
-    std::array<uint32_t, 12> key;
+    std::array<uint32_t, 13> key;
     std::copy_n(s.regs + (kRbSurfaceInfo - kRegFirst), 6, key.begin());
     key[6] = s.Reg(kRbColorMask);
     key[7] = s.Reg(kRbDepthControl) & 7;
@@ -4282,6 +4286,7 @@ bool D3D12Backend::BindDrawTargets(const State& s, const ShaderInfo& ps, Pipelin
     key[9] = TargetWidth(s);
     key[10] = TargetHeight(s);
     key[11] = key[7] ? std::bit_cast<uint32_t>(ShadowScale(s)) : 0;
+    key[12] = NativeColor(s);
     if (L().binds.valid && kept.bound.w && kept.key == key) {
         b = kept.bound;
         std::copy_n(kept.rt_formats, 4, k.rt_formats);
@@ -5359,13 +5364,14 @@ void D3D12Backend::Prepare(const State& s) {
     static const ShaderInfo kNoPixelShader;
     // surface, colour and depth infos, then what else picks and sizes the targets
     constexpr uint32_t kTargetInfos = 6;
-    std::array<uint32_t, 11> regs;
+    std::array<uint32_t, 12> regs;
     for (uint32_t i = 0; i < kTargetInfos; i++) regs[i] = s.Reg(kRbSurfaceInfo + i);
     regs[6] = s.Reg(kPaScWindowScissorBr);
     regs[7] = s.Reg(kRbColorMask);
     regs[8] = s.Reg(kRbDepthControl);
     regs[9] = s.ps ? s.ps->info.exports : 0;
     regs[10] = std::bit_cast<uint32_t>(ShadowScale(s));
+    regs[11] = NativeColor(s);
     // the draw before readied the same targets
     if (!targets_prepared_ || regs != prepared_targets_) {
         PipelineKey k;
@@ -5461,18 +5467,19 @@ void D3D12Backend::ClearPrepared() {
 bool D3D12Backend::TargetsReadyForAppend(const State& s) const {
     if (!targets_prepared_ || !s.vs || !s.consts || !s.fetch) return false;
     const uint32_t width = TargetWidth(s), height = TargetHeight(s);
-    auto ready = [&](uint32_t info, bool depth) {
+    auto ready = [&](uint32_t info, bool depth, bool scale_override) {
         const Surface sf{Bits(info, 0, 12), depth ? Bits(info, 16, 1) : EdramColorFormat(Bits(info, 16, 4)),
                          SurfaceSamples(s), SurfacePitch(s)};
-        const auto it = targets_.find(TargetMapKey(sf, depth, width, 0, depth && ShadowScale(s) != 0));
+        const auto it = targets_.find(TargetMapKey(sf, depth, width, 0, scale_override));
         return it != targets_.end() && it->second.res && it->second.height >= height &&
                it->second.state == (depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET) &&
                !span_clears_.contains(&it->second);
     };
     for (uint32_t i = 0; s.ps && i < 4; ++i)
-        if ((s.ps->info.exports & (1u << i)) && Bits(s.Reg(kRbColorMask), i * 4, 4) && !ready(ColorInfo(s, i), false))
+        if ((s.ps->info.exports & (1u << i)) && Bits(s.Reg(kRbColorMask), i * 4, 4) &&
+            !ready(ColorInfo(s, i), false, i == 0 && NativeColor(s)))
             return false;
-    return !Bits(s.Reg(kRbDepthControl), 0, 3) || ready(s.Reg(kRbDepthInfo), true);
+    return !Bits(s.Reg(kRbDepthControl), 0, 3) || ready(s.Reg(kRbDepthInfo), true, ShadowScale(s) != 0);
 }
 
 // A later group can share this dispatch only when its preparation would issue no GPU work.
@@ -5481,7 +5488,8 @@ bool D3D12Backend::TargetsReadyForAppend(const State& s) const {
 bool D3D12Backend::PreparedForAppend(const State& last, const State& next) {
     if (!targets_prepared_ || !last.vs || !last.consts || !last.fetch ||
         !next.vs || !next.consts || !next.fetch || next.Reg(kRbSurfaceInfo) != last.Reg(kRbSurfaceInfo) ||
-        TargetWidth(next) != TargetWidth(last) || TargetHeight(next) != TargetHeight(last)) return false;
+        TargetWidth(next) != TargetWidth(last) || TargetHeight(next) != TargetHeight(last) ||
+        NativeColor(next) != NativeColor(last)) return false;
     const uint32_t last_colors = last.ps ? last.ps->info.exports : 0;
     const uint32_t next_colors = next.ps ? next.ps->info.exports : 0;
     for (uint32_t i = 0; i < 4; ++i) {
@@ -6558,7 +6566,7 @@ void D3D12Backend::Resolve(const State& s, const ResolveArgs& args) {
     if (src && fi.block == 1 && fi.convert != xenos::Convert::Unsupported) {
         uint32_t w = std::max(r.dst_pitch, 1u);
         uint32_t h = std::max(r.dst_height, 1u);
-        const float dst_scale = src->depth && !ext_ ? src->scale : scale_;
+        const float dst_scale = !ext_ ? src->scale : scale_;
         Resolved& dst = EnsureResolved(WorldResolveKey(r.dst_base, src->key), fi.host, w, h, r.dst_faces, dst_scale);
         dst.copied = -1;
         if (dst.res) CopyResolve(*src, dst, r);
@@ -7653,7 +7661,7 @@ void D3D12Backend::Present(const uint32_t front[6]) {
             // and their stacked view follow the producing target on their next writes.
             std::erase_if(targets_, [&](const auto& entry) {
                 const auto& [key, target] = entry;
-                if (!(key >> 63)) return false;
+                if (!target.depth || !(key >> 63)) return false;
                 free_dsv_.push_back(target.view);
                 span_clears_.erase(&target);
                 return true;

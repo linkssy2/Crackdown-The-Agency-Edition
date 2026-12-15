@@ -9,6 +9,18 @@ This x86-64 Linux build uses Vulkan. Setup needs your own disc, Title Update 6, 
 3. Run `./Crackdown.sh` and choose **Game files → Prepare from assets**. Wait for local XEXRecomp translation and compilation to finish. For headless setup run `./linux/recomplauncher.sh prepare`. Keep `assets/.installed` and the readiness marker after setup.
 4. Choose **Play**. To verify files from a terminal run `./Crackdown.sh --check`. To start directly run `./Crackdown.sh --play --instance 7`.
 
+## Steam Deck and controllers
+
+For a Steam shortcut, select `Crackdown.sh` and add `--play` to skip the launcher after setup. This starts the native Linux build and checks the generated menus before launch. At 1280×800 the game centers its 16:9 image with a 40-pixel border above and below it.
+
+Use the D-pad or left stick in the launcher, **A** to select and **B** to go back. In **Settings**, use left and right to change profiles, then choose **Apply and return**.
+
+In the game, open **Options → Graphics**. Use **LB** and **RB** to change pages. Press down past **Restore Default Settings** to reach the PC settings on the right. Use **A** to change a value and choose **Apply** to save. In **Controls**, **B** cancels a pending keyboard assignment without changing it.
+
+If you see only the original **Display Settings**, close the game and run **Game files → Prepare from assets**. Launch through `Crackdown.sh` or RecompLauncher so stale menu files can be repaired. If setup reports an unexpected file, move that file outside `native-menus` and retry.
+
+## Requirements
+
 Keep the included `lib/` folder beside the game. It contains FAudio, SDL2, stb, the Linux shader compiler and the audio decoders. SDL3 is linked into the executable.
 
 Use an x86-64-v2 CPU, glibc 2.35 or compatible, a C++ runtime compatible with GCC 12, Python 3.10+, libcrypto.so.3, libpng16 and a Vulkan 1.3 driver with push descriptors, BC textures, dynamic rendering and synchronization2. The graphical launcher also uses PyGObject, GTK 3 and the SVG loader. On Ubuntu 22.04 the relevant packages include `python3`, `python3-gi`, `gir1.2-gtk-3.0`, `librsvg2-common`, `libssl3`, `libpng16-16`, `libstdc++6` and `libvulkan1`. Install a Vulkan driver appropriate for the GPU. For online Guide features, also install `libcurl4` and `ca-certificates` or their equivalents.
