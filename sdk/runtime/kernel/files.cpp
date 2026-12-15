@@ -35,6 +35,7 @@ struct Overlay {
 };
 std::vector<Overlay> g_overlays;
 std::map<std::string, fs::path> g_sync_reads;
+std::map<std::string, fs::path, std::less<>> g_disc_files, g_sync_files;
 
 // CreateDisposition, and the IO_STATUS_BLOCK Information an open reports
 enum : uint32_t { kSupersede = 0, kOpen = 1, kCreate = 2, kOpenIf = 3, kOverwrite = 4, kOverwriteIf = 5 };
@@ -298,6 +299,8 @@ const std::string& DataDir() { return g_data_dir; }
 void MountDefaults(const std::string& game_dir, const std::string& data_dir) {
     std::lock_guard<std::mutex> lock(g_links_lock);
     g_sync_reads.clear();
+    g_disc_files.clear();
+    g_sync_files.clear();
     g_data_dir = data_dir;
     fs::path d = data_dir;
     g_devices[kCdRom] = game_dir;
@@ -334,6 +337,16 @@ void MountDiscOverlay(const std::string& folder, const std::string& host) {
 void MountSynchronousReadOverlay(const std::string& original, const std::string& sidecar) {
     std::lock_guard lock(g_links_lock);
     g_sync_reads[Upper(original)] = sidecar;
+}
+
+void SetReadOverlays(std::initializer_list<ReadOverlay> disc, std::initializer_list<ReadOverlay> synchronous) {
+    // Complete all allocating work before making either half visible.
+    decltype(g_disc_files) files, reads;
+    for (const auto& item : disc) files[Upper(Normalize("\\" + item.original))] = item.sidecar;
+    for (const auto& item : synchronous) reads[Upper(item.original)] = item.sidecar;
+    std::lock_guard lock(g_links_lock);
+    g_disc_files.swap(files);
+    g_sync_files.swap(reads);
 }
 
 // a device of its own: the console folder and everything under it live in the host folder
@@ -374,6 +387,7 @@ struct Target {
     std::string host;                    // empty on the disc image or unmapped
     bool disc = false;                   // on the mounted disc image
     const Disc::Entry* entry = nullptr;  // there: the file or folder, null when missing
+    bool read_only = false;              // exact file overlay on the disc
 };
 
 // a disc path under an overlay's folder: the file of any overlay that has it, else the first overlay's when the game
@@ -430,6 +444,10 @@ Target Resolve(const std::string& xbox_path, uint32_t root_handle) {
     for (auto& part : parts)
         if (part.find(':') != std::string::npos) return {};
     if (best->first == kCdRom) {
+        if (!g_disc_files.empty()) {
+            const auto it = g_disc_files.find(std::string_view(up).substr(best->first.size()));
+            if (it != g_disc_files.end()) return {it->second.string(), false, nullptr, true};
+        }
         if (std::optional<fs::path> host = OverlayPath(parts, best->second)) return {host->string()};
         if (const Disc* disc = MountedDisc()) return {{}, true, disc->Find(parts)};
     }
@@ -478,7 +496,9 @@ uint32_t OpenOnDisc(const Disc::Entry* e, const OpenRequest& r) {
 }  // namespace
 
 std::string ResolvePath(const std::string& xbox_path, uint32_t root_handle) {
-    return Resolve(xbox_path, root_handle).host;
+    auto target = Resolve(xbox_path, root_handle);
+    // Like an image entry, an exact disc overlay has no writable host path.
+    return target.read_only ? std::string{} : std::move(target.host);
 }
 
 preload::Result preload::ReadGameAsset(const char* name, std::span<uint8_t> scratch, uint64_t budget,
@@ -568,7 +588,7 @@ FileMode ModeFor(uint32_t disposition, bool exists) {
     }
 }
 
-uint32_t OpenHostFile(const std::string& host, bool exists, const OpenRequest& r) {
+uint32_t OpenHostFile(const std::string& host, bool exists, const OpenRequest& r, bool read_only) {
     FileMode m = ModeFor(r.disposition, exists);
     if (!m.mode) {
         if (m.status == kObjectNameNotFound) Report("missing %s", r.name.c_str());
@@ -583,19 +603,24 @@ uint32_t OpenHostFile(const std::string& host, bool exists, const OpenRequest& r
     }
     auto f = std::make_shared<File>(r.options);
     FILE* fp = nullptr;
-    if (f->synchronous && r.disposition == kOpen && !(r.options & kDeleteOnClose)) {
+    if (read_only) {
+        f->overlay = std::make_unique<fs::path>(host);
+    } else if (f->synchronous && r.disposition == kOpen && !(r.options & kDeleteOnClose)) {
         std::lock_guard lock(g_links_lock);
-        if (!g_sync_reads.empty()) {
-            auto it = g_sync_reads.find(Upper(host));
-            if (it != g_sync_reads.end()) f->overlay = std::make_unique<fs::path>(it->second);
+        if (!g_sync_files.empty() || !g_sync_reads.empty()) {
+            const auto key = Upper(host);
+            if (auto it = g_sync_files.find(key); it != g_sync_files.end())
+                f->overlay = std::make_unique<fs::path>(it->second);
+            else if (auto it = g_sync_reads.find(key); it != g_sync_reads.end())
+                f->overlay = std::make_unique<fs::path>(it->second);
         }
     }
     if (f->overlay) {
         fp = std::fopen(f->overlay->string().c_str(), "rb");
         if (!fp) f->overlay.reset();
     }
-    if (!fp) fp = std::fopen(host.c_str(), m.mode);
-    if (!fp && std::string(m.mode) == "r+b") fp = std::fopen(host.c_str(), "rb");  // read only media
+    if (!fp && !read_only) fp = std::fopen(host.c_str(), m.mode);
+    if (!fp && !read_only && std::string(m.mode) == "r+b") fp = std::fopen(host.c_str(), "rb");  // read only media
     if (!fp) {
         LOGR("files: cannot open %s", host.c_str());
         IoStatus(r.iosb, kAccessDenied, 0);
@@ -628,8 +653,13 @@ uint32_t Open(uint32_t attrs, const OpenRequest& r) {
     std::error_code ec;
     bool exists = fs::exists(t.host, ec);
     bool is_dir = exists && fs::is_directory(t.host, ec);
+    if (t.read_only && (!exists || is_dir || (r.options & (kDeleteOnClose | kDirectoryFile)) ||
+                        (r.disposition != kOpen && r.disposition != kOpenIf))) {
+        IoStatus(r.iosb, kAccessDenied, 0);
+        return kAccessDenied;
+    }
     if ((r.options & kDirectoryFile) || is_dir) return OpenDirectory(t.host, exists, r);
-    return OpenHostFile(t.host, exists, r);
+    return OpenHostFile(t.host, exists, r, t.read_only);
 }
 
 }  // namespace
@@ -700,7 +730,7 @@ uint32_t Transfer(const Args& a, bool write, bool segments) {
     using Clock = std::chrono::steady_clock;
     const bool trace = !write && f->traced_read_leaf != std::string::npos && TakeReadTraceSlot();
     const auto start = trace ? Clock::now() : Clock::time_point{};
-    hitch::Timer read{hitch::Read, write ? 0 : hitch::Start()};
+    hitch::Timer read{hitch::Read, !write};
     std::unique_lock lock(f->io);
     const auto acquired = trace ? Clock::now() : Clock::time_point{};
     // A package unmount may close the host file while this request is waiting.

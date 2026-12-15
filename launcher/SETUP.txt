@@ -1,15 +1,19 @@
 Crackdown: The Agency Edition
 
-Place your Xbox 360 ISO or a single extracted disc folder here, along with
-these three raw package files from your own installation.
+Place your Xbox 360 ISO or a single extracted disc folder here, outside
+the archives. Add one copy of each package below. You can mix loose
+files, ZIPs and RARs. Archives must contain the actual package files,
+which can be in subfolders. Use unencrypted, single-volume archives.
+The bundled reader supports non-solid RAR4 and RAR5 archives.
 
   Title Update 6    TU_16L61US_0000004000000.00000000001G1
   Free-For-All      AA10729E62721B4EAF674486684E31CD9B94AC4F4D
   Four-Play         E4DDBC100F97B6954B84E82ED807E79B5A4314C04D
 
-Allow 10 GB of free space. In Game files, prepare the installation once.
-Setup verifies the files, compiles TU6, and builds menus and traffic locally.
-RecompLauncher can also select these inputs directly from another folder.
+Allow 10 GB of free space. Select Install and check all four files.
+Refresh after changing any files. When all four pass, select Prepare.
+Setup compiles TU6 and builds menus and traffic locally. Install becomes Play.
+In RecompLauncher, leave the selectors blank for packages in this folder.
 
 Keep the hidden .installed folder after setup. A complete existing assets
 tree containing default.xex, title-update and dlc-packages works in place.

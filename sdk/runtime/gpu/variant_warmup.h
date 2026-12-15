@@ -7,9 +7,11 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <io.h>
 #include <new>
+#ifdef _WIN32
+#include <io.h>
 #include <share.h>
+#endif
 #include <type_traits>
 #include <unordered_map>
 
@@ -23,6 +25,7 @@ public:
     VariantWarmup(const VariantWarmup&) = delete;
     ~VariantWarmup() { if (file_) std::fclose(file_); }
 
+#ifdef _WIN32
     void Open(const std::filesystem::path& path) {
         if (file_) return;
         std::error_code ec;
@@ -44,7 +47,12 @@ public:
         if (writable_ && read && _chsize_s(_fileno(file_), valid * record.size())) writable_ = false;
         if (writable_ && _fseeki64(file_, 0, SEEK_END)) writable_ = false;
     }
+#endif
     size_t Count() const { return count_; }
+    // Startup hints share exact-match lookup with learned entries but never write the player's file.
+    void Seed(uint64_t code, ShaderStage stage, uint32_t words, const ShaderOptions& opt) {
+        if (words) Add(code, stage, words, opt);
+    }
     bool PendingWrite() const { return dirty_.load(std::memory_order_relaxed); }
     // Called under the renderer lock, like Observe. Do not issue I/O during idle frames.
     bool Flush() {

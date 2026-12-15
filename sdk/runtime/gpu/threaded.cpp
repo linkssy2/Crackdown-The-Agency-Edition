@@ -36,6 +36,7 @@
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend.h"
+#include "gpu/state_equal.h"
 #include "gpu/capture_content_probe.h"
 #include "gpu/capture_span_cache.h"
 #include "gpu/draw_snapshot.h"
@@ -72,12 +73,11 @@ constexpr uint32_t kBankTotal = kBankAt[kFetch] + kFetchBytes;
 constexpr uint32_t kBlock = 32;
 static_assert(kBankTotal <= UINT16_MAX && kBoolBytes % kBlock == 0 && kRegBytes == 128 * kBlock);
 static_assert(kConstBytes == 256 * kBlock && kFetchBytes <= 64 * kBlock);
-static_assert(kBlock == 32 && kLoopBytes % kBlock == 0 && kFetchBytes % kBlock == 0);
+static_assert(kBlock == Shader::kFetchBlockBytes && kLoopBytes % kBlock == 0 && kFetchBytes % kBlock == 0);
 static_assert(std::is_trivially_copyable_v<State>);
 
 constexpr uint64_t kNoConstants[4] = {};  // clears and resolves read none
 constexpr uint64_t kNoFetches[1] = {};
-constexpr uint32_t kFetchConstBytes = 6 * 4;
 
 struct Change {
     uint16_t at;  // byte offset in the banks, or UINT16_MAX in slot zero for a dense VS snapshot
@@ -87,6 +87,28 @@ struct Change {
     Change(uint16_t offset, const uint8_t* source) noexcept : at(offset) {
         std::memcpy(bytes, source, kBlock);
     }
+};
+
+// Consecutive draws normally change only a few blocks. Keep those changes in
+// submission order, with room for an entire state before starting each draw.
+// No reallocations while an earlier child or replay worker can see the data.
+struct Command;
+struct TiledChanges {
+    static constexpr size_t kSlots = 192 * 1024;
+    static constexpr size_t kMaxDraw = kBankTotal / kBlock;
+    size_t used = 0;
+    Change slots[kSlots];
+
+    // Fixed storage for a single replay. Never grow or move an earlier
+    // command while a render worker can hold its address.
+    static constexpr size_t kDraws = 8192;
+    static constexpr size_t kIndexBytes = 12u << 20;
+    std::unique_ptr<Command[]> draws;
+    std::unique_ptr<uint8_t[]> indices;
+    size_t draw_count = 0;
+    std::span<uint8_t> available;
+
+    Change* Next() { return used <= kSlots - kMaxDraw ? slots + used : nullptr; }
 };
 
 // draws, clears and signals go to the render thread this many at a time; every other command at once
@@ -108,7 +130,6 @@ constexpr uint32_t kSpins = 4096;  // pauses before a fence wait yields, about w
 enum class Op { Draw, Clear, Resolve, TileReplay, EarlyTile, Copy, CpuRead, Present, GammaRamp, BeginQuery, EndQuery, Poll,
                 BeginQueryExtended, EndQueryExtended, PollExtended, Signal, Job };
 
-struct Command;
 // The parent retains every command and immutable payload until both tiles retire.
 // Only this fixed pointer list crosses the queue while the producer is appending.
 struct EarlyTile {
@@ -130,17 +151,34 @@ bool IsCpuRead(const CopyArgs& a) {
 }
 
 struct Command {
+    // Heap children follow the usual free list. A child in the parent's
+    // array is released at retirement, or cleared here if recording fails.
+    struct ChildDelete {
+        ChildDelete(std::default_delete<Command> = {}) {}
+        void operator()(Command* c) const noexcept {
+            if (c->in_array) *c = Command{};
+            else delete c;
+        }
+    };
+    using Child = std::unique_ptr<Command, ChildDelete>;
     Op op = Op::Draw;
+    bool in_array = false;
     bool segmented = false;  // immutable parent spans, with indices owned by the command or its parent
     bool capture_accounted = false;  // queue_lock_; included in pending/queued/running arena totals
     uint64_t seq = 0;
     StateRest state;              // all but regs and the banks
     uint32_t banks = 0;           // bit per bank the state has
     uint16_t change_count = 0;  // at most one entry per bank block
+    uint8_t actor_attributes = 0;  // nonzero for descriptors shared within this tiled parent
     std::vector<Change> change_slots;
-    std::span<const Change> Changes() const { return {change_slots.data(), change_count}; }
+    Change* tiled_changes = nullptr;  // child view, valid until parent retirement
+    std::span<const Change> Changes() const { return {tiled_changes ? tiled_changes : change_slots.data(), change_count}; }
     DrawArgs draw;
     std::vector<StreamFetch> streams;
+    std::span<const StreamFetch> Streams() const noexcept {
+        if (actor_attributes) return {draw.streams, actor_attributes};
+        return streams;
+    }
     DrawPayload data;  // wholly overwritten indices/streams or GammaRamp, never borrowed bytes
     const CaptureArena* span_arena = nullptr;  // CPU ownership only; cleared before parent retirement
     std::shared_ptr<const CaptureArena> fence_arena;  // independent draws may retire in different render batches
@@ -178,8 +216,72 @@ struct Command {
     std::function<void(Backend&, uint64_t)> job;
     std::vector<Rect> tiles;
     std::unique_ptr<CaptureArena> capture_arena;  // declared first: children/views die before their owner
-    std::vector<std::unique_ptr<Command>> tile_commands;
+    std::shared_ptr<TiledChanges> change_arena;
+    std::vector<Child> tile_commands;
     std::unique_ptr<EarlyTile> early;
+
+    void ReserveChild() {
+        if (tile_commands.size() != tile_commands.capacity()) return;
+        // Use the normal vector growth policy before Record advances the
+        // bank mirror. A failed insertion must not swallow a material delta.
+        tile_commands.emplace_back();
+        tile_commands.pop_back();
+    }
+    void PrepareDraws() {
+        if (!change_arena) return;
+        auto& pool = *change_arena;
+        pool.draw_count = 0;
+        pool.available = {};
+        try {
+            if (!pool.draws) pool.draws = std::make_unique<Command[]>(TiledChanges::kDraws);
+            if (!pool.indices) pool.indices = std::make_unique_for_overwrite<uint8_t[]>(TiledChanges::kIndexBytes);
+            pool.available = {pool.indices.get(), TiledChanges::kIndexBytes};
+        } catch (const std::bad_alloc&) { /* ordinary commands and payloads are still available */ }
+    }
+    Child NextDraw() {
+        if (!change_arena || !change_arena->draws || change_arena->draw_count == TiledChanges::kDraws) return {};
+        auto& c = change_arena->draws[change_arena->draw_count++];
+        c.in_array = true;
+        c.banks = 0;
+        c.change_count = 0;
+        return Child(&c);
+    }
+};
+
+// Acquisition and retirement share queue_lock_. An outstanding parent keeps
+// its own reference until all children have retired, even during early replay.
+class TiledChangePool {
+public:
+    std::shared_ptr<TiledChanges> Acquire() noexcept {
+        for (auto& arena : arenas_) {
+            if (!arena) {
+                try { arena = std::make_shared_for_overwrite<TiledChanges>(); }
+                catch (const std::bad_alloc&) { return {}; }
+            }
+            if (arena.use_count() != 1) continue;
+            arena->used = 0;
+            return arena;
+        }
+        return {};  // keep recording to command vectors without waiting
+    }
+    size_t SpareBytes() const {
+        size_t bytes = 0;
+        for (const auto& arena : arenas_)
+            if (arena.use_count() == 1) {
+                bytes += sizeof(TiledChanges);
+                if (arena->indices) bytes += TiledChanges::kIndexBytes;
+                if (!arena->draws) continue;
+                bytes += TiledChanges::kDraws * sizeof(Command);
+                for (size_t i = 0; i < TiledChanges::kDraws; ++i) {
+                    const auto& draw = arena->draws[i];
+                    bytes += draw.streams.capacity() * sizeof(StreamFetch) +
+                             draw.change_slots.capacity() * sizeof(Change);
+                }
+            }
+        return bytes;
+    }
+private:
+    std::array<std::shared_ptr<TiledChanges>, 3> arenas_;  // 19.125 MiB of slots total
 };
 
 // Active captured bytes, not the retained high-water size. The original layout
@@ -187,18 +289,21 @@ struct Command {
 size_t CapturedExtent(const Command& c) {
     size_t end = c.draw.indices ? size_t(c.draw.count) * (c.draw.index32 ? 4 : 2) : 0;
     const uintptr_t base = reinterpret_cast<uintptr_t>(c.data.data());
+    if (c.actor_attributes && (!c.draw.streams || !c.draw.shared_indices || !c.streams.empty() ||
+        !c.segmented || (c.actor_attributes != 4 && c.actor_attributes != 5))) return SIZE_MAX;
     if (c.segmented) {
-        if (c.draw.fenced || !c.span_arena || c.streams.empty() || c.draw.streams != c.streams.data()) return SIZE_MAX;
+        const auto streams = c.Streams();
+        if (c.draw.fenced || !c.span_arena || streams.empty() || c.draw.streams != streams.data()) return SIZE_MAX;
         const uintptr_t indices = reinterpret_cast<uintptr_t>(c.draw.indices);
         if (c.draw.indices && (indices < base || indices - base > c.data.size() ||
                               end > c.data.size() - (indices - base))) return SIZE_MAX;
-        for (size_t i = 0; i < c.streams.size(); ++i) {
-            const auto& sf = c.streams[i];
+        for (size_t i = 0; i < streams.size(); ++i) {
+            const auto& sf = streams[i];
             if (sf.size <= sf.first || !sf.data || !c.span_arena->Contains(sf.data, size_t(sf.size) - sf.first)) return SIZE_MAX;
             const size_t bytes = size_t(sf.size) - sf.first;
             bool duplicate = false;
             for (size_t j = 0; j < i; ++j)
-                duplicate |= c.streams[j].data == sf.data && c.streams[j].size - c.streams[j].first == bytes;
+                duplicate |= streams[j].data == sf.data && streams[j].size - streams[j].first == bytes;
             if (!duplicate) {
                 if (bytes > SIZE_MAX - end) return SIZE_MAX;
                 end += bytes;
@@ -408,7 +513,7 @@ private:
         }
         if (s.loops) {
             carried |= 1u << kLoops;
-            if (std::memcmp(s.loops, bytes_ + kBankAt[kLoops], kLoopBytes))
+            if (!state_equal::Fixed<kLoopBytes, Wide>(s.loops, bytes_ + kBankAt[kLoops]))
                 for (uint32_t i = 0; i < kLoopBytes; i += kBlock) Take<Wide>(s.loops + i, kBankAt[kLoops] + i, c, used);
         }
         if (s.fetch) {
@@ -459,14 +564,15 @@ private:
     static constexpr size_t kDenseBytes = kDenseSlots * kBlock;
     static_assert(std::is_trivially_copyable_v<Change> && kDenseSlots * sizeof(Change) >= kBlock + kDenseBytes);
     [[gnu::noinline]] bool DenseVertex(const uint8_t* from, Command& c) {
-        if (c.change_slots.size() < kDenseSlots) return false;
+        if (!c.tiled_changes && c.change_slots.size() < kDenseSlots) return false;
         from += kDenseOffset;
         auto* last = bytes_ + kBankAt[kConsts] + kDenseOffset;
         // Sampling selects the encoding only. Copy the entire span, even when some blocks match.
         if (!std::memcmp(from, last, kBlock) || !std::memcmp(from + 512, last + 512, kBlock) ||
             !std::memcmp(from + 2048, last + 2048, kBlock)) return false;
-        c.change_slots.front().at = UINT16_MAX;
-        auto* snapshot = std::as_writable_bytes(std::span(c.change_slots)).data() + kBlock;
+        auto* slots = c.tiled_changes ? c.tiled_changes : c.change_slots.data();
+        slots->at = UINT16_MAX;
+        auto* snapshot = std::as_writable_bytes(std::span(slots, kDenseSlots)).data() + kBlock;
         std::memcpy(last, from, kDenseBytes);
         std::memcpy(snapshot, last, kDenseBytes);
         return true;
@@ -477,7 +583,7 @@ private:
         for (uint32_t w = 0; w < N; w++) {
             // a whole span read, as a relative read takes them, mostly matches: one compare first
             uint32_t span = w * 64 * kBlock;
-            if (mask[w] == ~0ull && std::memcmp(from + span, bytes_ + bank_at + span, 64 * kBlock) == 0) continue;
+            if (mask[w] == ~0ull && state_equal::Fixed<64 * kBlock, Wide>(from + span, bytes_ + bank_at + span)) continue;
             for (uint64_t m = mask[w]; m; m &= m - 1) {
                 uint32_t at = (w * 64 + uint32_t(std::countr_zero(m))) * kBlock;
                 Take<Wide>(from + at, bank_at + at, c, used);
@@ -509,8 +615,11 @@ private:
         }
         std::memcpy(last, block, kBlock);
         // Commands may be larger than the current draw. Retain constructed slots and overwrite only the active prefix.
-        const size_t n = used;
-        Change* slot = c.change_slots.data() + n;
+        if (c.tiled_changes) {
+            c.tiled_changes[used++] = Change(uint16_t(at), block);
+            return;
+        }
+        Change* slot = c.change_slots.data() + used;
         if (slot == c.change_slots.data() + c.change_slots.size()) [[unlikely]]
             GrowChanges(c, uint16_t(at), last);
         else
@@ -521,14 +630,6 @@ private:
     alignas(64) uint8_t bytes_[kBankTotal] = {};
     const State* last_ = nullptr;  // the State recorded last
 };
-
-// the fetch bank's blocks holding the texture fetch constants a shader samples
-void AddFetchBlocks(const ShaderInfo& info, uint64_t& blocks) {
-    for (const TextureBinding& t : info.textures) {
-        uint32_t first = t.fetch * kFetchConstBytes;
-        for (uint32_t b = first / kBlock; b <= (first + kFetchConstBytes - 1) / kBlock; b++) blocks |= 1ull << b;
-    }
-}
 
 // the 32 byte blocks of mask, a bit each, from one bank into another
 template <size_t N>
@@ -623,10 +724,11 @@ public:
         : renderer_(renderer), select_vertex_capture_(select_vertex_capture) {
         std::fill(std::begin(answered_), std::end(answered_), kNotEnded);
         std::fill(std::begin(polled_), std::end(polled_), kNotEnded);
-        const bool reuse = reuse_tiled_vertices && renderer == app::Renderer::D3D12;
+        // Owned span comparisons and parent lifetimes are renderer-independent.
+        const bool reuse = reuse_tiled_vertices;
         tile_shadow_ = enabled("XEX_TILING_BORROW_SHADOW");
         tile_borrow_ = !tile_shadow_ && enabled("XEX_TILING_BORROW");
-        early_tile_ = reuse && !tile_shadow_ && !tile_borrow_ && enabled("XEX_EARLY_TILE");
+        early_tile_ = renderer == app::Renderer::D3D12 && reuse && !tile_shadow_ && !tile_borrow_ && enabled("XEX_EARLY_TILE");
         capture_arena_enabled_ = enabled("XEX_CAPTURE_ARENA", reuse);
         tile_measure_ = tile_shadow_ || tile_borrow_ || enabled("XEX_CAPTURE_ARENA") || diag::Perf();
         tile_window_ = std::chrono::steady_clock::now();
@@ -728,18 +830,22 @@ public:
 
     void Draw(const State& s, const DrawArgs& a) override {
         if (!s.vs) return;
-        std::unique_ptr<Command> c = New(Op::Draw);
+        auto c = tiling_capture_ ? tiling_capture_->NextDraw() : Command::Child{};
+        if (!c) c = New(Op::Draw);
         const ShaderInfo& vs = inner_->Info(s.vs);
         uint64_t consts[4] = {vs.constants[0], vs.constants[1]};
-        uint64_t fetches[1] = {};
-        AddFetchBlocks(vs, fetches[0]);
+        uint64_t fetches[1] = {s.vs->TextureFetchBlocks()};
         if (s.ps) {
             const ShaderInfo& ps = inner_->Info(s.ps);
             consts[2] = ps.constants[0];
             consts[3] = ps.constants[1];
-            AddFetchBlocks(ps, fetches[0]);
+            fetches[0] |= s.ps->TextureFetchBlocks();
         }
+        auto* changes = tiling_capture_ ? tiling_capture_->change_arena.get() : nullptr;
+        if (changes) c->tiled_changes = changes->Next();
+        if (tiling_capture_) tiling_capture_->ReserveChild();
         recorded_banks_.Record(s, *c, consts, fetches);
+        if (c->tiled_changes) changes->used += c->change_count;
         DrawArgs owned = a;
         if (tiling_capture_ && !tile_borrow_) owned.fenced = false;
         CaptureArena* arena = nullptr;
@@ -760,8 +866,11 @@ public:
             if (!capture_spans_->ActiveFor(arena)) capture_spans_->Begin(*arena, reuse_containment_);
             spans = capture_spans_.get();
         }
-        CopyDraw(owned, vs.fetches.size(), vs.fetch_anywhere, *c, &vs, capture_diagnostics_.get(), arena, spans,
-                 &c->segmented, true, payload_blocks_.get());
+        CaptureSpanCache::ActorSlot* seed = nullptr;
+        if (!share_actor_streams_ || !spans || !c->in_array || !ReuseActor(owned, vs, *c, *spans, seed)) {
+            CopyDraw(owned, vs.fetches.size(), vs.fetch_anywhere, *c, &vs, capture_diagnostics_.get(), arena, spans,
+                     &c->segmented, true, payload_blocks_.get(), changes ? &changes->available : nullptr);
+        }
         c->span_arena = c->segmented ? arena : nullptr;
         if (tile_measure_ && capture_arena_enabled_ && tiling_capture_ && !owned.fenced) {
             if (c->data.IsSlice() || c->segmented) {
@@ -795,6 +904,7 @@ public:
         Command* captured = c.get();
         const bool pending_parent = bool(tiling_capture_);
         Push(std::move(c));
+        if (seed) PublishActor(*spans, *seed, owned, *captured);
         if (capture_content_ && pending_parent) {
             if (capture_content_->Sampled())
                 capture_content_->Observe(a, captured->draw, captured->streams.size(), captured->data.data(),
@@ -805,6 +915,7 @@ public:
     void Clear(const State& s, uint32_t flags, const float color[4], float z, uint32_t stencil,
                const Rect* rect) override {
         std::unique_ptr<Command> c = New(Op::Clear);
+        if (tiling_capture_) tiling_capture_->ReserveChild();
         recorded_banks_.Record(s, *c, kNoConstants, kNoFetches);
         c->flags = flags;
         std::memcpy(c->color, color, sizeof(c->color));
@@ -816,6 +927,7 @@ public:
     }
     void Resolve(const State& s, const ResolveArgs& r) override {
         std::unique_ptr<Command> c = New(Op::Resolve);
+        if (tiling_capture_) tiling_capture_->ReserveChild();
         recorded_banks_.Record(s, *c, kNoConstants, kNoFetches);
         c->resolve = r;
         Push(std::move(c));
@@ -831,13 +943,18 @@ public:
         }
         Flush();
         tiling_capture_ = New(Op::TileReplay);
+        tiling_capture_->PrepareDraws();
         tiling_capture_->tiles.assign(tiles.begin(), tiles.end());
+        share_actor_streams_ = capture_spans_ && capture_spans_->StaticMeshesActive() &&
+            renderer_ == app::Renderer::D3D12 && !OfferEarlyTile() && !capture_content_ &&
+            !tile_borrow_ && !tile_shadow_ && !capture_diagnostics_;
         if (capture_content_) capture_content_->Begin();
         if (capture_spans_) capture_spans_->End();  // the next successful arena acquisition begins a fresh lookup generation
         return true;
     }
     void EndTilingReplay() override {
         if (!tiling_capture_) ReplayError("EndTiling without BeginTiling");
+        share_actor_streams_ = false;
         if (capture_content_) capture_content_->End();  // invalidate before a renderer may retire/rewind the parent
         if (capture_spans_) capture_spans_->End();
         if (tiling_capture_->early) tiling_capture_->early->sealed = EarlyTile::Clock::now();
@@ -887,7 +1004,7 @@ public:
             }
         }
 #ifdef _WIN32
-        if (capture_spans_) geometry_compare_.Present(*capture_spans_, renderer_ == app::Renderer::D3D12);
+        if (capture_spans_) geometry_compare_.Present(*capture_spans_, renderer_ == app::Renderer::D3D12 || portable_watch_);
 #endif
         if (compare_span_bytes_) {
             const auto now = std::chrono::steady_clock::now();
@@ -1342,6 +1459,7 @@ private:
             spare = Capacity(spare_);
             freed = Capacity(free_);
             for (const auto& list : free_tile_lists_) freed.auxiliary += list.capacity() * sizeof(std::unique_ptr<Command>);
+            freed.auxiliary += change_pool_.SpareBytes();
             trimmed_payloads = std::exchange(capture_trimmed_payloads_, 0);
             trimmed_bytes = std::exchange(capture_trimmed_bytes_, 0);
         }
@@ -1414,12 +1532,16 @@ private:
         }
         const auto policy = select_vertex_capture_ ? select_vertex_capture_(r) : app::VertexCapture{};
 #ifdef _WIN32
+        // The CPU write watch also works with private arena storage. The timed
+        // D3D12 experiments must still stop if the renderer changes mid-run.
+        portable_watch_ = policy.track_span_writes && r != app::Renderer::D3D12 &&
+                          !enabled("XEX_GEOMETRY_COMPARE") && !enabled("XEX_GEOMETRY_OPTIONS");
         if (capture_spans_) geometry_compare_.Configure(*capture_spans_, policy.track_span_writes &&
-            r == app::Renderer::D3D12 && !capture_diagnostics_ && !tile_shadow_ && !tile_borrow_ &&
+            (r == app::Renderer::D3D12 || portable_watch_) && !capture_diagnostics_ && !tile_shadow_ && !tile_borrow_ &&
             !compare_span_bytes_ && !compare_containment_ && !compare_vertex_uploads_ && !compare_geometry_ &&
             !enabled("XEX_GEOMETRY_COMPARE"),
             full_screen_world_ && inner_->WorldPath() && !enabled("XEX_GEOMETRY_OPTIONS"));
-        if (capture_spans_ && !tile_measure_ && !early_tile_ && enabled("XEX_GEOMETRY_OPTIONS"))
+        if (capture_spans_ && r == app::Renderer::D3D12 && !tile_measure_ && !early_tile_ && enabled("XEX_GEOMETRY_OPTIONS"))
             geometry_compare_.ArmOptions();
 #endif
         if (!compare_span_bytes_)
@@ -1457,9 +1579,10 @@ private:
         }
         renderer_ = r;
         // Only a title with a layout on the active backend opts into the full-screen schedule.
-        const bool world = r == app::Renderer::D3D12 && inner_->WorldPath();
+        const bool world = inner_->WorldPath() != nullptr;
         retain_tile_banks_ = enabled("XEX_RENDER_COMBINED", world);
-        full_height_world_ = enabled("XEX_FULL_HEIGHT_WORLD", world);
+        full_height_world_ = enabled("XEX_FULL_HEIGHT_WORLD", world) &&
+                             (r == app::Renderer::D3D12 || retain_tile_banks_);
         full_screen_world_ = enabled("XEX_FULL_SCREEN_WORLD", world);
         ConfigureVertexCapture(r);
         LOGR("Renderer: %s", app::RendererName(r));
@@ -1603,6 +1726,7 @@ private:
             std::lock_guard lock(queue_lock_);
             for (auto& list : free_tile_lists_)
                 if (list.capacity() > c->tile_commands.capacity()) list.swap(c->tile_commands);
+            if (capture_spans_ && renderer_ == app::Renderer::D3D12) c->change_arena = change_pool_.Acquire();
         }
         if (c->data.IsSlice() || c->segmented) {
             c->data.ClearSlice();
@@ -1623,7 +1747,7 @@ private:
 
     // a lock and a wake per draw cost the title more than the render thread waits for a batch; whatever the title
     // may wait on next (present, resolve, copy, query) goes at once
-    uint64_t Push(std::unique_ptr<Command> c) {
+    uint64_t Push(Command::Child c) {
         bool now = c->op != Op::Draw && c->op != Op::Clear && c->op != Op::Signal;
         uint64_t seq = c->seq = ++recorded_;
         if (c->op == Op::Draw && !c->draw.fenced) c->draw.snapshot = seq;
@@ -1635,7 +1759,8 @@ private:
                 QueueEarlyTile(*tiling_capture_);
             return seq;
         }
-        pending_.push_back(std::move(c));
+        // Only ordinary heap commands can be published outside tiling.
+        pending_.push_back(std::unique_ptr<Command>(c.release()));
         if (auto& parent = pending_.back(); parent->capture_arena) {
             std::lock_guard lock(queue_lock_);
             parent->capture_accounted = true;
@@ -1777,9 +1902,8 @@ private:
         if (sparse_kept_fetch_ && state.fetch) {
             // Match Banks::Record. Vertex streams are already in DrawArgs. The backend still
             // requires a non-null bank for draws with no texture reads.
-            uint64_t fetches[1] = {};
-            AddFetchBlocks(vs, fetches[0]);
-            if (ps) AddFetchBlocks(*ps, fetches[0]);
+            uint64_t fetches[1] = {state.vs->TextureFetchBlocks()};
+            if (ps) fetches[0] |= state.ps->TextureFetchBlocks();
             uint8_t* at = controls + (kBankAt[kFetch] - kBankAt[kBools]);
             CopyBlocks(state.fetch, at, fetches);
             k.state.fetch = at;
@@ -1918,6 +2042,60 @@ private:
         return submitted ? end - 1 : 0;
     }
 
+    // A published slot already passed SkinnedStrip24 and the interleaved
+    // CopyDraw checks. Validate every current view before reading the hint.
+    static bool ReuseActor(const DrawArgs& a, const ShaderInfo& vs, Command& c, CaptureSpanCache& spans,
+                           CaptureSpanCache::ActorSlot*& seed) noexcept {
+        const size_t n = vs.fetches.size();
+        if (!a.indices || a.index32 || a.index_endian > 1 || a.prim != kPrimTriangleStrip ||
+            a.count < 1024 || a.count > 8192 || !a.streams || a.streams[0].fetch.stride != 24 ||
+            vs.unknown || vs.memexport || vs.fetch_anywhere || !SkinnedStrip24(a, n)) return false;
+        const auto& raw = *a.streams;
+        if (!raw.data || raw.first || raw.size < CaptureSpanCache::kContainmentMinimum ||
+            raw.size > UINTPTR_MAX - uintptr_t(raw.data)) return false;
+        const uint32_t bytes = a.count * 2;
+        auto& slot = spans.ActorSlotFor(a.indices, bytes);
+        seed = &slot;
+        const auto* saved = slot.descriptors;
+        if (!saved || slot.source != a.indices || slot.bytes != bytes || slot.endian != a.index_endian ||
+            slot.shader != c.state.vs || slot.attributes != n || slot.base_vertex != a.base_vertex ||
+            raw.size != slot.size) return false;
+        for (size_t i = 1; i < n; ++i) {
+            const auto& other = a.streams[i];
+            if (other.data != raw.data || other.size != raw.size || other.first || other.fetch.stride != 24) return false;
+        }
+        // Both declarations are canonical. SkinnedStrip24 already verified all
+        // offsets, swizzles, formats and endian fields. Never trust pointer identity.
+        if (!spans.ProveActor(slot, {raw.data, 24, saved->first, saved->size}, saved->data)) return false;
+        c.draw = a;
+        c.draw.vertex_parent = c.draw.snapshot = 0;
+        c.draw.indices = slot.owned;
+        c.draw.index_min16 = slot.lo;
+        c.draw.index_max16 = slot.hi;
+        c.draw.shared_indices = true;
+        c.draw.streams = saved;
+        c.data.SetSlice(std::span(slot.owned, bytes));
+        c.actor_attributes = uint8_t(n);
+        c.segmented = true;
+        seed = nullptr;
+        return true;
+    }
+
+    static void PublishActor(CaptureSpanCache& spans, CaptureSpanCache::ActorSlot& slot,
+                             const DrawArgs& a, const Command& c) noexcept {
+        // Only interleaved CopyDraw can set shared_indices on a 24-byte strip.
+        if (!c.segmented || !c.draw.shared_indices || c.draw.indices != slot.owned ||
+            c.draw.index_min16 > c.draw.index_max16 || c.draw.index_max16 == UINT16_MAX ||
+            !c.draw.streams || c.draw.streams != c.streams.data()) return;
+        const auto& first = c.streams.front();
+        if (!spans.LocateActor(slot, {a.streams->data, 24, first.first, first.size}, first.data)) return;
+        slot.descriptors = c.draw.streams;
+        slot.shader = c.state.vs;
+        slot.size = a.streams->size;
+        slot.base_vertex = a.base_vertex;
+        slot.attributes = uint8_t(c.streams.size());
+    }
+
     bool OfferEarlyTile() const {
 #ifdef _WIN32
         if (geometry_compare_.Early()) return true;
@@ -2049,16 +2227,17 @@ private:
             }
             if (u->draw.indices && std::memcmp(u->draw.indices, l->draw.indices,
                 size_t(u->draw.count) * (u->draw.index32 ? 4 : 2))) return false;
-            if (u->streams.size() != l->streams.size()) return false;
-            for (size_t i = 0; i < u->streams.size(); ++i) {
-                const auto& a = u->streams[i];
-                const auto& b = l->streams[i];
+            const auto upper = u->Streams(), lower = l->Streams();
+            if (upper.size() != lower.size()) return false;
+            for (size_t i = 0; i < upper.size(); ++i) {
+                const auto& a = upper[i];
+                const auto& b = lower[i];
                 if (a.first != b.first || a.size != b.size || a.size < a.first || a.endian != b.endian ||
                     std::memcmp(&a.fetch, &b.fetch, sizeof(a.fetch))) return false;
                 if (a.data == b.data) continue;
                 if (!a.data || !b.data) return false;
-                if (i && a.data == u->streams[0].data && b.data == l->streams[0].data &&
-                    a.first == u->streams[0].first && a.size == u->streams[0].size) continue;
+                if (i && a.data == upper[0].data && b.data == lower[0].data &&
+                    a.first == upper[0].first && a.size == upper[0].size) continue;
                 if (std::memcmp(a.data, b.data, a.size - a.first)) return false;
             }
         }
@@ -2285,11 +2464,11 @@ private:
                 if (stop - first > 4) {
                     const auto& ahead = *span.tile_commands[first + 4];
                     _mm_prefetch(reinterpret_cast<const char*>(&ahead.state), _MM_HINT_T0);
-                    _mm_prefetch(reinterpret_cast<const char*>(&ahead.change_slots), _MM_HINT_T0);
+                    _mm_prefetch(reinterpret_cast<const char*>(&ahead.tiled_changes), _MM_HINT_T0);
                 }
                 if (stop - first > 2) {
                     const auto& soon = *span.tile_commands[first + 2];
-                    if (soon.change_count) _mm_prefetch(reinterpret_cast<const char*>(soon.change_slots.data()), _MM_HINT_T0);
+                    if (soon.change_count) _mm_prefetch(reinterpret_cast<const char*>(soon.Changes().data()), _MM_HINT_T0);
                 }
                 Command& c = *span.tile_commands[first];
                 ran_banks_.Apply(c, state_);
@@ -2557,6 +2736,9 @@ private:
             }
             return false;
         }
+        // The local-lighting fallback needs separate scratch views and lower-tile VPOS.
+        // Only D3D12 implements those. Reject the entire span before the first clear.
+        if (plan.local_reason && renderer_ != app::Renderer::D3D12) return false;
         if (kept_.size() < kBatchDraws) kept_.resize(kBatchDraws);
         RenderWorld(span, *layout, plan);
         const auto normals = plan.normal_end - 1, colors = plan.effects - plan.color;
@@ -2583,7 +2765,7 @@ private:
 
 
     void ExecuteTiling(Command& span) {
-        if (full_height_world_ && renderer_ == app::Renderer::D3D12 && !span.early && !tile_shadow_ &&
+        if (full_height_world_ && !span.early && !tile_shadow_ &&
             !tile_borrow_ && !inner_->CanLayerDepthNormal() && TryWorld(span)) return;
         const Banks baseline = ran_banks_;
         const State baseline_state = state_;
@@ -2838,8 +3020,12 @@ private:
 
     // under queue_lock_
     void Retire(std::vector<std::unique_ptr<Command>>& batch, size_t payload_budget = kFreePayloadBudget) {
-        auto recycle = [&](std::unique_ptr<Command>& c) {
+        auto recycle = [&](auto& c) {
             c->shadow.reset();
+            if (c->tiled_changes) {
+                c->tiled_changes = nullptr;
+                c->change_count = 0;
+            }
             // A returned Command must not retain either a usable slice extent
             // or pointers into a parent that is about to be rewound.
             const bool returned = payload_blocks_ && c->data.ReturnBlock(*payload_blocks_);
@@ -2851,7 +3037,18 @@ private:
             }
             c->segmented = false;
             c->span_arena = nullptr;
+            c->actor_attributes = 0;
             c->fence_arena.reset();
+            if (c->in_array) {
+                // No private payload allocations in the idle array. The
+                // parent owns its index bytes until the entire list retires.
+                c->data.Reset();
+                c->draw.indices = nullptr;
+                c->draw.streams = nullptr;
+                c->streams.clear();
+                c.release();
+                return;
+            }
             // Render workers have finished with these bytes. Keep cheap reuse,
             // but do not spread historical large captures across the whole pool.
             if (free_payload_bytes_ >= payload_budget || c->data.capacity() > payload_budget - free_payload_bytes_) {
@@ -2862,7 +3059,7 @@ private:
                     capture_trimmed_bytes_ += capacity;
                 }
             }
-            free_.push_back(std::move(c));
+            free_.push_back(std::unique_ptr<Command>(c.release()));
             free_payload_bytes_ += free_.back()->data.capacity();
         };
         for (std::unique_ptr<Command>& c : batch) {
@@ -2882,6 +3079,7 @@ private:
                 }
             }
             c->tiles.clear();
+            c->change_arena.reset();
             if (c->capture_arena) {
                 if (c->capture_accounted) {
                     --arena_active_count_;
@@ -2936,12 +3134,14 @@ private:
     size_t free_payload_bytes_ = 0;  // queue_lock_; counts only free_ data capacities
     std::unique_ptr<PayloadBlocks> payload_blocks_;
     std::array<decltype(Command::tile_commands), 4> free_tile_lists_;  // queue_lock_, empty storage only
+    TiledChangePool change_pool_;
     CaptureArenaPool capture_arena_pool_;  // queue_lock_; independent of Command LIFO
     size_t arena_active_count_ = 0, arena_active_bytes_ = 0, arena_active_capacity_ = 0;  // queue_lock_
     uint64_t capture_trimmed_payloads_ = 0, capture_trimmed_bytes_ = 0;  // queue_lock_; renderer writes, producer takes
     // recording's own, outside the lock: the caller records from one thread at a time
     std::vector<std::unique_ptr<Command>> spare_;
     std::vector<std::unique_ptr<Command>> pending_;  // recorded, not queued yet
+    bool share_actor_streams_ = false;
     std::unique_ptr<Command> tiling_capture_;  // owned draw/clear/resolve stream, queued only at EndTiling
     bool early_tile_ = false;
     unsigned early_count_ = 0;
@@ -2952,6 +3152,7 @@ private:
     std::unique_ptr<CaptureSpanCache> fence_spans_;  // separate generations from tile capture
 #ifdef _WIN32
     GeometryCompare geometry_compare_;
+    bool portable_watch_ = false;
 #endif
     bool reuse_fence_spans_ = false;
     bool drain_fence_draws_ = false;

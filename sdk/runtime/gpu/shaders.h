@@ -58,6 +58,7 @@ struct ShaderInfo {
     bool fetch_anywhere = false;  // vertex: a fetch reads at an index the shader computed, not its own
     uint32_t unknown = 0;    // instructions not understood, translated as zero
     bool straight_vertex_flow = false;  // linear register-write tracking cannot prove a fetch after a back edge
+    bool direct_fetches_only = false;  // proof from translation, absent on unknown or synthetic layouts
     uint64_t constants[2] = {};  // a bit per two float constants read, all when read relative
     // DXBC: each texture's sampler slot, textures of one fetch constant sharing one past kDxbcSamplers
     std::vector<uint8_t> sampler_slots;

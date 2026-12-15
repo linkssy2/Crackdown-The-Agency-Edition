@@ -1,0 +1,8 @@
+Open Mods in the Windows or native Linux launcher to install or disable Judge Dredd.
+Prepare the game with Title Update 6 and both packs first. Close the game
+before changing mods. The launcher downloads only when you choose to install.
+For Proton, use Mods in the Windows companion launcher.
+
+Select Judge Dredd at the end of the Campaign appearance list. To use a
+standard Agent again, select one in Campaign before disabling the mod.
+Keep the generated files here. They use data from your own installation.

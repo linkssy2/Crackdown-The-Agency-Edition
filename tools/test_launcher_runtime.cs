@@ -44,7 +44,7 @@ namespace PacificCity
                 Check(Runtime.Verify(temp).Contains("Crackdown.exe"), "missing host");
                 foreach (var name in new[] { "Crackdown.exe", "Crackdown.dll", "avcodec-62.dll", "avutil-60.dll",
                     "swresample-6.dll", "dxcompiler.dll", "dxil.dll" }) Stub(game, name);
-                Check(Runtime.Verify(temp).Contains("profile 7"), "missing profile");
+                Check(Runtime.Verify(temp).Contains("hdd7"), "missing profile");
                 Check(!Runtime.SupportsUpdate(game), "base-only installation accepted for TU6");
                 Stub(game, @"compiler\xex_recomp.exe");
                 Stub(game, @"compiler\config\game.toml");
@@ -87,18 +87,42 @@ namespace PacificCity
                 Check(Runtime.CheckPackages(portable).Contains("Title Update 6"), "portable update requirement");
                 Check(!Directory.Exists(Path.Combine(game, "hdd7")), "verification created a profile");
                 Stub(game, "hdd7");
-                Check(Runtime.Verify(portable).Contains("profile 7"), "file masquerading as portable profile");
+                Check(Runtime.Verify(portable).Contains("hdd7"), "file masquerading as portable profile");
                 File.Delete(Path.Combine(game, "hdd7"));
                 var play = Runtime.GameStart(portable, false);
                 Check(play.WorkingDirectory == game && play.FileName == Path.Combine(game, "Crackdown.exe") &&
                     play.Arguments == "--instance 7" && play.EnvironmentVariables["XEX_LANE_VERTEX_REUSE"] == "0",
                     "portable profile 7 launch");
+                Check(!play.EnvironmentVariables.ContainsKey("XEX_SKIP_INTRO") && Runtime.SkipIntroDefault(portable),
+                    "no launcher override before first toggle");
+                File.WriteAllText(Path.Combine(game, "settings.toml"), "# skip_intro = true\nskip_intro=false # keep\n");
+                Check(!Runtime.SkipIntroDefault(portable), "use existing game preference");
+                File.WriteAllText(Path.Combine(game, "settings.toml"), "[other]\nskip_intro=false\n");
+                Check(Runtime.SkipIntroDefault(portable), "ignore nested settings");
+                string prefs = Runtime.PreferencesPath(portable);
+                Directory.CreateDirectory(Path.GetDirectoryName(prefs));
+                File.WriteAllText(prefs, "skip_intro=0\n");
+                Check(Runtime.GameStart(portable, false).EnvironmentVariables["XEX_SKIP_INTRO"] == "0" &&
+                    Runtime.GameStart(portable, true, true).EnvironmentVariables["XEX_SKIP_INTRO"] == "1",
+                    "shortcut honors saved intro preference and explicit UI choice takes priority");
+                File.WriteAllText(prefs, "skip_intro=10\n");
+                Check(Runtime.SkipIntroPreference(portable) == null, "reject invalid intro flag");
                 var setup = Runtime.PrepareStart(portable);
                 Check(setup.FileName == Path.Combine(portable, @"support\payload\python\python.exe") &&
                     setup.Arguments == @"-B support\payload\setup_backend.py prepare" && setup.WorkingDirectory == portable &&
                     setup.RedirectStandardOutput && setup.RedirectStandardError && !setup.UseShellExecute && setup.CreateNoWindow,
                     "portable setup command");
                 Check(Runtime.PrepareStart(portable, true).Arguments == setup.Arguments + " --diagnostic", "opt-in setup logging");
+                var scan = Runtime.ScanStart(portable);
+                Check(scan.FileName == setup.FileName && scan.WorkingDirectory == portable &&
+                    scan.Arguments == @"-B support\payload\setup_backend.py scan" && scan.CreateNoWindow,
+                    "read-only portable input scan");
+                scan.FileName = typeof(RuntimeTests).Assembly.Location;
+                scan.Arguments = "--fixture-scan";
+                string report = "";
+                Runtime.RunHelper(scan, onAsset: line => report += line + ";").GetAwaiter().GetResult();
+                Check(report == "asset update ready;asset dlc1 missing;asset dlc2 invalid;asset game multiple;asset build missing;",
+                    "received all asset states in order");
                 Check(Runtime.ProgressText("progress 0.75 Checking game files") == "75%  Checking game files" &&
                     Runtime.ProgressText("progress 1.5 over limit") == null && Runtime.ProgressText("messages") == null,
                     "setup progress");
@@ -112,6 +136,32 @@ namespace PacificCity
                 try { Runtime.RunHelper(setup, text => { }).GetAwaiter().GetResult(); }
                 catch (InvalidOperationException e) { failure = e.Message; }
                 Check(failure == "Missing files", "setup failure detail");
+                foreach (string action in new[] { "status", "install", "enable", "disable" })
+                {
+                    var command = Runtime.ModStart(portable, action);
+                    Check(command.FileName == Path.Combine(portable, @"support\payload\python\python.exe") &&
+                        command.WorkingDirectory == portable && command.Arguments == @"-B support\payload\mods.py " + action &&
+                        !command.UseShellExecute && command.CreateNoWindow && command.RedirectStandardError &&
+                        command.RedirectStandardOutput, "mod command " + action);
+                }
+                foreach (string action in new[] { null, "", "repair", "install --force" })
+                {
+                    bool rejected = false;
+                    try { Runtime.ModStart(portable, action); }
+                    catch (ArgumentException) { rejected = true; }
+                    Check(rejected, "unknown mod action accepted");
+                }
+                var mod = Runtime.ModStart(portable, "install");
+                mod.FileName = typeof(RuntimeTests).Assembly.Location;
+                mod.Arguments = "--fixture-mod";
+                message = null;
+                Check(Runtime.RunHelper(mod, text => message = text).GetAwaiter().GetResult() == "enabled|Installed and enabled." &&
+                    message == "50%  Downloading Judge Dredd", "mod progress and final status");
+                mod.Arguments += " fail";
+                failure = null;
+                try { Runtime.RunHelper(mod, text => { }).GetAwaiter().GetResult(); }
+                catch (InvalidOperationException e) { failure = e.Message; }
+                Check(failure == "Download failed", "mod installation failure detail");
                 var update = Runtime.UpdateStart(portable);
                 Check(update.FileName == Path.Combine(portable, @"support\payload\python\python.exe") &&
                     update.Arguments == @"-B support\payload\check_updates.py" && update.WorkingDirectory == portable &&
@@ -133,6 +183,9 @@ namespace PacificCity
                 Check(timedOut, "release check timeout");
                 Stub(assets, "SETUP.txt");
                 Check(Runtime.InputDirectory(portable) == Path.Combine(temp, "assets"), "existing sibling installation");
+                Stub(assets, "local.iso");
+                Check(Runtime.InputDirectory(portable) == assets, "loose local files must take precedence");
+                File.Delete(Path.Combine(assets, "local.iso"));
                 Stub(assets, path);
                 Stub(assets, "default.xex");
                 Check(Runtime.InputDirectory(portable) == assets, "direct files must take precedence");

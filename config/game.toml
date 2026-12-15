@@ -72,6 +72,23 @@ call = "DesktopQuitHint"
 regs = ["r1", "r3", "r4", "r28", "r29"]
 on_true = 0x8265DBFC
 
+# After computing the vertical half-angle tangent, before multiplying by the
+# aspect or storing a reciprocal. Keep drawing, culling and screen projection aligned.
+[[hook]]
+at = 0x82285138
+call = "AdjustRenderedView"
+regs = ["r29", "f0", "f13"]
+
+[[hook]]
+at = 0x82295DB8
+call = "AdjustFrustumView"
+regs = ["r31", "f12", "f13"]
+
+[[hook]]
+at = 0x82296818
+call = "AdjustProjectedView"
+regs = ["r31", "f0", "f13"]
+
 # Active player camera: final angles before native yaw/quaternion setter and conditional pitch store.
 [[hook]]
 at = 0x824FC15C
@@ -175,15 +192,24 @@ call = "SkipExpiredFlash"
 regs = ["r3", "r4", "r5", "r6", "r7", "r25"]
 on_true = 0x825ED644
 
+# Optional Agent 13. Inert on disc and unless both original TU6 packs and the mod verified.
+[[hook]]
+at = 0x8238A5CC
+call = "BindLocalAppearance"
+regs = ["r3", "r4"]
+
 # Supplied TU6 for media 596F9615. Addresses are keyed by the original disc image.
 [[update]]
 sha1 = "e50e6ae5019b7b5bbf9a17837d3c814f8defae22"
 [update.addresses]
 0x8221A138 = 0x8223D788
+0x82285138 = 0x822ABF68
 0x8228BD68 = 0x822B30C4
 0x8228BF70 = 0x822B32CC
 0x82290498 = 0x822B83A0
 0x82290B10 = 0x822B8A18
+0x82295DB8 = 0x822BE4F0
+0x82296818 = 0x822BEF50
 0x822B5638 = 0x822DBB34
 0x8230BFB4 = 0x8233EEBC
 0x8232F1BC = 0x82364124
@@ -236,6 +262,7 @@ sha1 = "e50e6ae5019b7b5bbf9a17837d3c814f8defae22"
 0x82343CCC = 0x82379364
 0x82343D6C = 0x82379404
 0x82343E0C = 0x823794A4
+0x8238A5CC = 0x823CA8EC
 0x823BE0EC = 0x823FEEF8
 0x823BE13C = 0x823FEF44
 0x823F4478 = 0x8243E7FC

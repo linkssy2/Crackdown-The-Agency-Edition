@@ -237,6 +237,10 @@ void MountDiscOverlay(const std::string& folder, const std::string& host);  // g
 void MountFolder(const std::string& console, const std::string& host);  // a console folder kept in a host folder
 // Register during boot. Only synchronous guest opens of this exact host file see the read-only sidecar.
 void MountSynchronousReadOverlay(const std::string& original, const std::string& sidecar);
+// Replace a title-owned set atomically during boot. Disc keys are relative to
+// game:. Host keys affect only synchronous opens, preserving package digests.
+struct ReadOverlay { std::string original, sidecar; };
+void SetReadOverlays(std::initializer_list<ReadOverlay> disc, std::initializer_list<ReadOverlay> synchronous);
 void CloseFilesIn(const std::string& host);  // closes the guest's host files under a folder
 inline constexpr char kContentInfo[] = ".content";  // a content package's names in its folder, left out of listings
 bool DeleteSymbolicLink(const std::string& link);

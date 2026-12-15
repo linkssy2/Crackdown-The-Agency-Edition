@@ -7,6 +7,10 @@
     "size": 64591,
     "sha256": "b505b2db97dee625527715a5a3a36a677ffd9a639109248fa4a999b7953f6fce"
   },
+  "XUIFrontEnd/auto_save_game.xzp": {
+    "size": 13386,
+    "sha256": "43a063a50848bd5b44c1c5e046f6337c6f745fb653e5126ef4618584af17b198"
+  },
   "Local/cs-CZ/XUIFrontEnd/Scene.xzp": {
     "size": 5248198,
     "sha256": "681ba4e943811464ffa7e707fc1d24b7a0fdf54492f6207c5af57d44ce1e69b4"

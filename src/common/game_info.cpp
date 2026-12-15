@@ -26,17 +26,18 @@
 #include "hd_buttons.h"
 #include "hd_assets.h"
 #include "hd_ui.h"
+#include "presentation.h"
 #include "shadow_resolution.h"
 #include "water_resolution.h"
-#ifdef _WIN32
-#include "gpu/backend.h"
+#include "world_lighting.h"
+#include "gpu/vertex_shader_adjustment.h"
+#include "city_shader_warmup.h"
 #include "garage_depth.h"
 #include "local_lighting.h"
+#include "gpu/backend.h"
 #include "world_coordinates.h"
 #include "world_quad.h"
-#include "world_lighting.h"
 #include "world_effects.h"
-#endif
 #include "shader_archive.h"
 #include "particle_stream_bounds.h"
 #include "gpu/shader_object.h"
@@ -48,10 +49,15 @@
 #include "rigid_tile_cull.h"
 #endif
 #include <algorithm>
+#include <fstream>
 #include <unordered_map>
 #include "kernel/kernel.h"
 #include "xam/xam.h"
 #include "core/diag.h"
+
+void BindLocalAppearance(PPCContext& ctx, uint8_t* base) {
+    crackdown::judge_dredd::Bind(ctx, base);
+}
 
 namespace {
 // The movie decoder recycles the planar Y/Cr/Cb buffers when switching clips.
@@ -114,11 +120,9 @@ bool SharedDepthNormal(const gpu::State& s, std::span<const gpu::Rect, 2> tiles)
             (s.vs->hash == 0x69FD78A44F9613F2ull && s.vs->code.size() == 93));
 }
 
-#ifdef _WIN32
 constexpr gpu::WorldLayout kWorld{{0, 0, 1280, 484}, {0, 480, 1280, 720},
                                   0x14010500, 0, 0x000103D0, crackdown::WorldCoordinates,
                                   crackdown::WorldQuad, crackdown::WorldLighting, crackdown::WorldEffect};
-#endif
 
 void VisitArchivedShaders(const std::function<void(bool, const uint32_t*, size_t)>& visit) {
     std::vector<uint8_t> bytes;
@@ -129,6 +133,20 @@ void VisitArchivedShaders(const std::function<void(bool, const uint32_t*, size_t
         if (file == world_bank) WorldMaterialShaders(&bytes);
         containers += crackdown::VisitShaderBank(bytes, visit);
         ++banks;
+    }
+    // The Free-For-All effects bank lives in the verified pack, outside game:.
+    if (!crackdown::verified_free_for_all.empty()) {
+        const auto bank = std::filesystem::path(crackdown::verified_free_for_all) / "vfx_shaders_dlc.spk";
+        std::ifstream file(bank, std::ios::binary | std::ios::ate);
+        if (file && file.tellg() == 44472) {
+            bytes.resize(44472);
+            file.seekg(0);
+            if (file.read(reinterpret_cast<char*>(bytes.data()), bytes.size()) &&
+                app::Sha1(bytes) == "77f4f80002c70d3f7a27510288ce7228702ee90f") {
+                containers += crackdown::VisitShaderBank(bytes, visit);
+                ++banks;
+            }
+        }
     }
     const auto& image = kernel::LoadedImage();
     size_t embedded = 0;
@@ -141,6 +159,7 @@ void VisitArchivedShaders(const std::function<void(bool, const uint32_t*, size_t
 }
 
 void Initialize() {
+    gpu::g_vertex_shader_adjustment.store(crackdown::SphericalLightProjection, std::memory_order_release);
     crackdown::WarmHdButtons();
     crackdown::InitializeIntroSkip();
     if (diag::Enabled()) crackdown::InitializeStorageTrace();
@@ -151,6 +170,7 @@ void Loaded() {
     gpu::g_material_texture_slots.store(WorldMaterialTextures, std::memory_order_release);
     crackdown::ConfigureRendering();
     crackdown::InitializeFrameRate(app::Get().fps_cap);
+    crackdown::active_fov_percent.store(app::Get().fov_percent, std::memory_order_relaxed);
     if (diag::Perf() && crackdown::HighFrameRateSupported()) {
         // Native frame limiter -> Sleep wrapper112-byte frame -> KeDelayExecutionThread.
         diag::native_delay_stack_offset.store(0x68, std::memory_order_relaxed);
@@ -184,7 +204,7 @@ const app::GameInfo app::kGame = {
     .missing = L"Put the game in the assets folder: its disc image (.iso), or default.xex with its folders beside it.",
     .images = {{"default.xex", "Crackdown"}},  // each recompiled xex and its exe, for title launches
     .options = {{"native_direct_draws", &crackdown::gNativeDirectDraws, nullptr},
-                {"skip_intro", &crackdown::gSkipIntro, nullptr},
+                {"skip_intro", &crackdown::gSavedSkipIntro, nullptr},
                 {"show_fps", &crackdown::gShowFps, nullptr},
                 {"hd_ui", &crackdown::saved_quality.hd_ui, nullptr},
                 {"distant_lod", nullptr, &crackdown::saved_quality.distant_lod},
@@ -251,31 +271,33 @@ const app::GameInfo app::kGame = {
     // Captured city passes. Xenos depth formats 22 and 23 both resolve to R32_FLOAT.
     .prewarm_resolve_formats = {{6, true}, {23, true}, {31, false}, {32, false}},
     .prewarm_shader_archives = VisitArchivedShaders,
+    .seed_shader_variants = [](gpu::VariantWarmup& recipes) {
+        if (crackdown::tu6) crackdown::SeedCityShaders(recipes);
+    },
     .shared_depth_normal = SharedDepthNormal,
-#ifdef _WIN32
     .world_layout = &kWorld,
+#ifdef _WIN32
     // DXIL keys of the two city materials in both archived daylight captures.
     .packed_vertex_key = [](uint64_t key) { return key == 0x9DA7F3E0FFBFC0C1ull || key == 0xFC6F6CD51D65B01Cull; },
     .outside_rigid_tile = OutsideRigidTile,
-    .force_depth_write = crackdown::GarageSignDepth,
 #endif
+    .force_depth_write = crackdown::GarageSignDepth,
     .vertex_capture = crackdown::SelectParticleCapture,
     .native_strip16 = true,
     .shadow_resolution = crackdown::ShadowResolution,
     .shadow_map_side = crackdown::ShadowMapSide,
     .native_color_target = crackdown::NativeColorTarget,
-#ifdef _WIN32
     .zero_depth_alias = crackdown::LocalLightDepthClear,
     .hd_ui = [] { return crackdown::active_hd_ui.load(std::memory_order_relaxed); },
     .ui_pair = crackdown::UiPair,
     .ui_shader = crackdown::ReconstructUi,
     .ui_candidate = crackdown::HdCandidate,
     .ui_texture = crackdown::HdAsset,
-#endif
     .shutdown = [] {
         crackdown::ShutdownGuide();
         crackdown::ShutdownCoopCache();
     },
     .defer_texture_hash = MoviePlane,
+    .draw_placement = crackdown::DrawPlacement,
 };
 

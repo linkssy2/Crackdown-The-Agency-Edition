@@ -28,41 +28,54 @@ inline bool HighestParticleVertex(const gpu::DrawArgs& draw, uint32_t& highest) 
     return true;
 }
 
-// These complete vfx_shaders.spk vertex programs index all four attributes by floor(vertex ID / 4).
+// These complete vfx_shaders.spk vertex programs index every attribute by floor(vertex ID / 4).
 // Admit only the observed constant and descriptor arrangement. Leave the origin and all fetch metadata intact.
 inline gpu::VertexStreamBounds BoundParticleVertexStreams(const gpu::State& state, const gpu::DrawArgs& draw,
                                           std::span<gpu::StreamFetch> streams, std::span<uint8_t> float_banks) {
     if (draw.prim != gpu::kPrimQuadList || !state.vs || !state.consts ||
-        streams.size() != 4 || float_banks.size() != 512 * 16) return {};
+        float_banks.size() != 512 * 16) return {};
     const gpu::Shader& vs = *state.vs;
     if (vs.stage != gpu::ShaderStage::Vertex || vs.info.unknown || vs.info.memexport ||
-        !vs.info.fetch_anywhere || vs.info.fetches.size() != 4) return {};
+        !vs.info.fetch_anywhere || vs.info.fetches.size() != streams.size()) return {};
     unsigned reg, component, first_instruction;
+    uint32_t stride = 48;
+    static constexpr uint32_t four_formats[] = {0xe5, 6, 6, 0xf9};
+    static constexpr uint32_t two_formats[] = {0xe0, 6};
+    std::span<const uint32_t> formats;
     if (vs.hash == 0xFBBC9D6C66C48432ull && vs.code.size() == 300) {
         reg = 254; component = 3; first_instruction = 13;
     } else if (vs.hash == 0xA7EC6CD42A3A6367ull && vs.code.size() == 348) {
         reg = 252; component = 1; first_instruction = 14;
+    } else if (vs.hash == 0x0DF12F511413E4F3ull && vs.code.size() == 315) {
+        reg = 252; component = 1; first_instruction = 14;
+        formats = four_formats;
+    } else if (vs.hash == 0x3F5B96E126F5EE6Aull && vs.code.size() == 162) {
+        reg = 255; component = 1; first_instruction = 7;
+        formats = two_formats;
+        stride = 12;
     } else {
         return {};
     }
     // The threaded recorder retains exactly these marked pairs of float registers.
     uint32_t highest;
-    if (!(vs.info.constants[reg / 128] & (uint64_t(1) << ((reg / 2) % 64))) ||
+    if (streams.size() != (formats.empty() ? 4 : formats.size()) ||
+        !(vs.info.constants[reg / 128] & (uint64_t(1) << ((reg / 2) % 64))) ||
         !HighestParticleVertex(draw, highest)) return {};
 
     const auto& first = streams.front();
-    if (!first.data || first.first || !first.size || first.fetch.stride != 48) return {};
+    if (!first.data || first.first || !first.size) return {};
     uint32_t max_offset = 0;
     for (size_t i = 0; i < streams.size(); ++i) {
         const auto& stream = streams[i];
         const auto& fetch = vs.info.fetches[i];
         if (!fetch.anywhere || fetch.address != first_instruction + i || stream.data != first.data ||
             stream.first || stream.size != first.size || stream.endian != first.endian ||
-            stream.fetch.stride != 48 || stream.fetch.address >= 48 || (stream.fetch.address & 3)) return {};
+            stream.fetch.stride != stride || stream.fetch.address >= stride || (stream.fetch.address & 3) ||
+            (!formats.empty() && stream.fetch.format != formats[i])) return {};
         max_offset = std::max(max_offset, stream.fetch.address);
     }
     // The generated raw vertex decoder issues four dword loads even for a short attribute.
-    const uint64_t end = (highest / 4) * 48 + max_offset + 16;
+    const uint64_t end = (highest / 4) * stride + max_offset + 16;
     if (end >= first.size) return {};
     // The guest can update its banks while submitting. Prove the bound on the bytes the backend will capture.
     std::memcpy(float_banks.data(), state.consts, float_banks.size());
@@ -106,13 +119,16 @@ inline gpu::VertexStreamBounds MeshParticleVertexStreams(const gpu::State& state
     };
     if (word(2) != std::bit_cast<uint32_t>(0.5f)) return {};
     // These observed widths have exactly these binary32 reciprocal constants. Reject every other bit pattern.
-    struct Shape { uint32_t width, width_bits, reciprocal_bits; };
+    struct Shape { uint32_t width, width_bits, reciprocal_bits, last_uint16_particle; };
     static constexpr auto shapes = [] {
         constexpr std::array widths{12u, 24u, 48u, 96u, 108u, 216u, 324u, 432u, 648u, 1296u};
         std::array<Shape, widths.size()> result{};
         for (size_t i = 0; i < result.size(); ++i) {
             const float width = float(widths[i]);
-            result[i] = {widths[i], std::bit_cast<uint32_t>(width), std::bit_cast<uint32_t>(1.0f / width)};
+            // For uint16 IDs and widths >= 12 the product is below 5462. Binary32 reciprocal and
+            // product rounding together shift it by less than 0.001. One extra record covers both.
+            result[i] = {widths[i], std::bit_cast<uint32_t>(width), std::bit_cast<uint32_t>(1.0f / width),
+                         UINT16_MAX / widths[i] + 1};
         }
         return result;
     }();
@@ -123,7 +139,8 @@ inline gpu::VertexStreamBounds MeshParticleVertexStreams(const gpu::State& state
     if (shape == shapes.end()) return {};
     // ID * reciprocal <= ID / bit_floor(width). The RHS is exactly representable for the admitted ID domain,
     // so rounding the LHS to binary32 cannot exceed it. Widened restart (-1) clamps to particle zero.
-    const uint32_t last_particle = highest / std::bit_floor(shape->width);
+    const uint32_t last_particle = highest == UINT16_MAX ? shape->last_uint16_particle :
+                                                           highest / std::bit_floor(shape->width);
     // frac(product) is in [0,1] after rounding, including for -1. Multiplication by width plus 0.5
     // cannot exceed the exactly representable width + 0.5, so the floored mesh index is at most width.
     const uint32_t particle_end = last_particle * 48 + 16 + 16;
@@ -157,21 +174,28 @@ inline constexpr auto BoundMeshParticleVertexStreams = MeshParticleVertexStreams
 inline constexpr auto BoundAllParticleVertexStreams = AllParticleVertexStreams<false>;
 
 inline app::VertexCapture SelectParticleCapture(app::Renderer renderer) {
-    bool d3d12_default = false;
 #ifdef _WIN32
-    d3d12_default = renderer == app::Renderer::D3D12;
+    const bool d3d12_default = renderer == app::Renderer::D3D12;
+    const bool bound_streams = d3d12_default || renderer == app::Renderer::D3D11 || renderer == app::Renderer::Vulkan;
+#else
+    constexpr bool d3d12_default = false;
+    const bool bound_streams = renderer == app::Renderer::Vulkan;
 #endif
+    // All three shader targets use the same mesh index arithmetic and format widths.
     const char* bounds = std::getenv("XEX_PARTICLE_STREAM_BOUNDS");
-    const bool billboards = bounds && *bounds ? std::strcmp(bounds, "1") == 0 : d3d12_default;
+    const bool billboards = bounds && *bounds ? std::strcmp(bounds, "1") == 0 : bound_streams;
     const char* mesh = std::getenv("XEX_MESH_PARTICLE_BOUNDS");
-    const bool mesh_particles = mesh && *mesh ? std::strcmp(mesh, "1") == 0 : d3d12_default;
+    const bool mesh_particles = mesh && *mesh ? std::strcmp(mesh, "1") == 0 : bound_streams;
     app::VertexCapture capture{d3d12_default};
-    capture.wide_span_comparisons = d3d12_default;
-    capture.track_span_writes = d3d12_default;
+#ifdef _WIN32
+    // CPU comparisons and page tracking are independent of D3D12 fenced uploads.
+    capture.wide_span_comparisons = bound_streams;
+    capture.track_span_writes = bound_streams;
+#endif
     const char* tight = std::getenv("XEX_TIGHT_MESH_PARTICLES");
     if (mesh_particles && d3d12_default && gpu::GeometryTrialActive())
         capture.direct_bounds = billboards ? AllParticleVertexStreams<false, true> : MeshParticleVertexStreams<false, true>;
-    else if (mesh_particles && d3d12_default && (!tight || !*tight || std::strcmp(tight, "1") == 0))
+    else if (mesh_particles && bound_streams && (!tight || !*tight || std::strcmp(tight, "1") == 0))
         capture.direct_bounds = billboards ? AllParticleVertexStreams<true> : MeshParticleVertexStreams<true>;
     else if (mesh_particles) capture.direct_bounds = billboards ? BoundAllParticleVertexStreams : BoundMeshParticleVertexStreams;
     else if (billboards) capture.direct_bounds = BoundParticleVertexStreams;

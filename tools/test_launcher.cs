@@ -31,10 +31,12 @@ namespace PacificCity
 
         static int ControllerFixture()
         {
+            Runtime.AssumeGameClosed = true;
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             string root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "controller-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(root, "game"));
             Directory.CreateDirectory(Path.Combine(root, "assets"));
+            Directory.CreateDirectory(Path.Combine(root, "mods"));
             var ui = new Launcher(root);
             try
             {
@@ -44,13 +46,14 @@ namespace PacificCity
                 window.Opacity = 0;
                 window.Show();
                 window.UpdateLayout();
-                Check(!ui.Find<Button>("Play").IsEnabled && !ui.Find<Button>("Log").IsVisible, "unexpected fixture state");
-                var files = ui.Find<Button>("Files");
+                var install = ui.Find<Button>("Play");
+                Check(install.IsEnabled && (string)install.Content == "Install" && !ui.Find<Button>("Files").IsVisible &&
+                    !ui.Find<Button>("Log").IsVisible, "unexpected fixture state");
                 var updates = ui.Find<Button>("CheckUpdates");
                 var prepare = ui.Find<Button>("Prepare");
                 prepare.IsEnabled = false;
                 updates.IsEnabled = false;
-                FocusManager.SetFocusedElement(window, files);
+                FocusManager.SetFocusedElement(window, install);
                 Action<string> focus = name =>
                     Check(FocusManager.GetFocusedElement(window) == ui.Find<Control>(name), "expected focus on " + name);
                 Action<int> press = value =>
@@ -61,7 +64,7 @@ namespace PacificCity
                 };
                 const int A = 0x1000, B = 0x2000;
                 ui.ControllerInput(A, 0, 0);
-                focus("Files");
+                focus("Play");
                 press(2);
                 focus("Options");
                 ui.ControllerInput(2, 0, 0);
@@ -74,11 +77,19 @@ namespace PacificCity
                 press(2);
                 focus("MinimizeOnPlay");
                 press(2);
+                focus("SkipIntro");
+                var intro = ui.Find<CheckBox>("SkipIntro");
+                Check(intro.IsChecked == true && intro.IsTabStop && intro.Focusable, "initial intro switch");
+                press(A);
+                ui.ControllerInput(A, 0, 0);
+                Check(intro.IsChecked == false && Runtime.SkipIntroPreference(root) == false,
+                    "intro switch must toggle once and persist on controller activation");
+                press(2);
                 focus("Diagnostic");
                 press(A);
                 ui.ControllerInput(A, 0, 0);
                 Check(ui.Find<CheckBox>("Diagnostic").IsChecked == true &&
-                    ui.Find<TextBlock>("Status").Text == "Check game files", "diagnostics toggle or held input");
+                    ui.Find<TextBlock>("Status").Text == "Setup required", "diagnostics toggle or held input");
                 press(2);
                 focus("Folder");
                 updates.IsEnabled = true;
@@ -86,14 +97,42 @@ namespace PacificCity
                 focus("CheckUpdates");
                 press(B);
                 focus("Options");
-                ui.ControllerInput(0, 0, 0);
-                ui.ControllerInput(0, 0, 32767);
-                focus("Files");
-                ui.ControllerInput(0, 0, 12000);
-                ui.ControllerInput(0, 0, 32767);
-                focus("Files");
+                press(2);
+                focus("Mods");
                 press(A);
                 focus("Back");
+                var mod = ui.Find<Button>("ModAction");
+                Check((string)ui.Find<Button>("Folder").ToolTip == Path.Combine(root, "mods"), "Open folder on Mods");
+                Check(ui.Find<TextBlock>("Heading").Text == "Mods" && ui.Find<TextBlock>("ModState").Text == "Unavailable"
+                    && !mod.IsEnabled && !install.IsDefault, "missing mods helper must not enable installation");
+                press(2);
+                focus("Folder");
+                press(1);
+                focus("Back");
+                ui.ApplyModStatus("available|Ready to download.");
+                Check(mod.IsTabStop && mod.Focusable && ui.Find<Button>("Back").PredictFocus(FocusNavigationDirection.Down) == mod,
+                    "Mods must be reachable by keyboard");
+                press(2);
+                focus("ModAction");
+                press(A);
+                focus("Back");
+                Check(!mod.IsEnabled && ui.Find<TextBlock>("ModState").Text == "Unavailable",
+                    "a missing helper left a stale install action");
+                press(B);
+                focus("Mods");
+                Check(install.IsDefault, "Play stopped being the default");
+                press(1);
+                focus("Options");
+                ui.ControllerInput(0, 0, 0);
+                ui.ControllerInput(0, 0, 32767);
+                focus("Play");
+                ui.ControllerInput(0, 0, 12000);
+                ui.ControllerInput(0, 0, 32767);
+                focus("Play");
+                press(A);
+                focus("Back");
+                Check(ui.Find<TextBlock>("Heading").Text == "Install game" && !prepare.IsEnabled,
+                    "Install opens setup without starting preparation");
                 prepare.IsEnabled = false;
                 press(2);
                 focus("Refresh");
@@ -103,7 +142,7 @@ namespace PacificCity
                 press(8);
                 focus("Refresh");
                 press(B);
-                focus("Files");
+                focus("Play");
                 press(1);
                 focus("Close");
                 press(1);
@@ -114,22 +153,82 @@ namespace PacificCity
                     ui.DuplicateInput(Key.Return, false, true) && !ui.DuplicateInput(Key.Return, false),
                     "keyboard-first activation");
                 Check(!Directory.EnumerateFileSystemEntries(Path.Combine(root, "game")).Any(), "unexpected game data");
-                Console.WriteLine("PASS isolated launcher controller navigation, neutral and hold, toggles, Back, inactive actions and duplicate input.");
+                Console.WriteLine("PASS isolated launcher navigation, Mods, keyboard focus, neutral and hold, toggles, Back, inactive actions and duplicate input.");
                 return 0;
             }
             finally
             {
                 ui.Window.Close();
                 app.Shutdown();
+                if (Directory.Exists(Path.Combine(root, "launcher")))
+                {
+                    File.Delete(Runtime.PreferencesPath(root));
+                    Directory.Delete(Path.Combine(root, "launcher"));
+                }
                 Directory.Delete(Path.Combine(root, "game"));
                 Directory.Delete(Path.Combine(root, "assets"));
+                Directory.Delete(Path.Combine(root, "mods"));
                 Directory.Delete(root);
             }
+        }
+
+        static void ModPreviews(Launcher ui, string previews)
+        {
+            var choices = ui.Find<StackPanel>("Choices").Children.Cast<Button>();
+            Check(choices.Select(b => b.Name).SequenceEqual(new[] { "Play", "Files", "Options", "Mods" }),
+                "unexpected portable menu");
+            var files = ui.Find<Button>("Files");
+            var surface = ui.Find<Grid>("Surface");
+            var mods = ui.Find<Button>("Mods");
+            var action = ui.Find<Button>("ModAction");
+            var play = ui.Find<Button>("Play");
+            var status = ui.Find<TextBlock>("Status");
+            // Preview an installed menu without creating a game or a ready marker in the fixture.
+            files.Visibility = Visibility.Visible;
+            play.Content = "Play";
+            play.Tag = "\uE768";
+            status.Text = "Ready to play";
+            Render(ui, Path.Combine(previews, "portable-menu.png"));
+            Check(play.TranslatePoint(new Point(0, 0), surface).Y > 318 &&
+                mods.TranslatePoint(new Point(0, mods.ActualHeight), surface).Y < 637, "four menu choices overlap the title or footer");
+            mods.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(ui.Find<StackPanel>("ModsPage").Visibility == Visibility.Visible &&
+                ui.Find<TextBlock>("ModTitle").Text == "Judge Dredd" && !action.IsEnabled &&
+                ui.Find<TextBlock>("ModMessage").Text.Contains("support folder"), "missing helper recovery");
+            Action<string, string, string, string> preview = (state, label, message, caption) =>
+            {
+                ui.ApplyModStatus(state + "|" + message);
+                status.Text = state == "unavailable" ? "Setup required" : "Ready to play";
+                Render(ui, Path.Combine(previews, "portable-mods-" + state + ".png"));
+                Check(ui.Find<TextBlock>("ModState").Text == label && ui.Find<TextBlock>("ModMessage").Text == message &&
+                    (string)action.Content == caption && action.IsEnabled == (state != "unavailable"), "mod state " + state);
+                Check(action.TranslatePoint(new Point(0, action.ActualHeight), surface).Y < 637 &&
+                    action.TranslatePoint(new Point(0, 0), ui.Find<TextBlock>("ModMessage")).Y >
+                        ui.Find<TextBlock>("ModMessage").ActualHeight, "mod action overlap " + state);
+            };
+            preview("available", "Ready to install", "Download the optional Agent and install it here.", "Download and install");
+            preview("enabled", "Enabled", "Judge Dredd will appear when you next start the game.", "Disable");
+            preview("disabled", "Disabled", "The mod is installed. Enable it to use Judge Dredd again.", "Enable");
+            preview("repair", "Repair needed", "Some mod files are missing. Reinstall to restore them.", "Reinstall");
+            preview("unavailable", "Unavailable", "Install the game and both packs before adding Judge Dredd.", "Download and install");
+            foreach (string invalid in new[] { null, "available", "disabled| ", "unknown|Message" })
+            {
+                bool rejected = false;
+                try { ui.ApplyModStatus(invalid); }
+                catch (InvalidDataException) { rejected = true; }
+                Check(rejected && !action.IsEnabled, "invalid mod response accepted");
+            }
+            ui.Navigate("Home");
         }
 
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length == 1 && args[0] == "--fixture-scan")
+            {
+                Console.WriteLine("asset update ready\nasset dlc1 missing\nasset dlc2 invalid\nasset game multiple\nasset build missing");
+                return 0;
+            }
             if (args.Length > 0 && args[0] == "--fixture-update")
             {
                 if (args.Length > 1 && args[1] == "sleep") System.Threading.Thread.Sleep(2000);
@@ -142,6 +241,13 @@ namespace PacificCity
                 if (args.Length == 1) return 0;
                 Console.Error.WriteLine("Missing files");
                 return 1;
+            }
+            if (args.Length > 0 && args[0] == "--fixture-mod")
+            {
+                Console.WriteLine("progress 0.5 Downloading Judge Dredd");
+                if (args.Length > 1) { Console.Error.WriteLine("Download failed"); return 1; }
+                Console.WriteLine("enabled|Installed and enabled.");
+                return 0;
             }
             try
             {
@@ -186,6 +292,7 @@ namespace PacificCity
                 ui.Navigate("Home");
                 Check(ui.Find<Grid>("Home").IsVisible || ui.Find<Grid>("Home").Visibility == Visibility.Visible, "back");
                 ui.Window.Close();
+                Runtime.AssumeGameClosed = true;
                 var test = Path.Combine(previews, "isolated-"+Guid.NewGuid().ToString("N"));
                 var browser = new Launcher(test);
                 Check(!browser.Find<Button>("Play").IsEnabled, "missing game should disable Play");
@@ -195,10 +302,12 @@ namespace PacificCity
                 var quiet = browser.Find<CheckBox>("Quiet");
                 quiet.IsChecked = true;
                 quiet.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(Runtime.SkipIntroPreference(test) == null, "unrelated settings forced an intro preference");
                 browser.Find<CheckBox>("Diagnostic").IsChecked = true;
                 browser.Window.Close();
                 var reopen = new Launcher(test);
                 Check(reopen.Find<CheckBox>("Quiet").IsChecked == true, "motion preference");
+                Check(reopen.Find<CheckBox>("SkipIntro").IsChecked == true, "legacy preferences default to skipping intro");
                 Check(reopen.Find<CheckBox>("Diagnostic").IsChecked == false, "diagnostic preference");
                 reopen.Window.Close();
                 File.Delete(Path.Combine(test, @"out\launcher\preferences.ini"));
@@ -208,19 +317,30 @@ namespace PacificCity
                 Directory.CreateDirectory(Path.Combine(test, "assets"));
                 Directory.CreateDirectory(Path.Combine(test, @"launcher\logs"));
                 File.WriteAllText(Path.Combine(test, @"launcher\logs\prepare.log"), "fixture");
+                string settings = Path.Combine(test, @"game\settings.toml");
+                File.WriteAllText(settings, "skip_intro = false\n");
                 var portable = new Launcher(test);
-                portable.Navigate("Files");
+                var primary = portable.Find<Button>("Play");
+                Check(primary.IsEnabled && (string)primary.Content == "Install", "first launch offers Install");
+                Render(portable, Path.Combine(previews, "portable-install.png"));
+                ModPreviews(portable, previews);
+                primary.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Render(portable, Path.Combine(previews, "portable-files.png"));
                 var prepare = portable.Find<Button>("Prepare");
                 refresh = portable.Find<Button>("Refresh");
-                Check(prepare.Visibility == Visibility.Visible && prepare.IsEnabled == !Runtime.IsRunning() &&
-                    !portable.Find<Button>("Play").IsEnabled, "portable setup and play guards");
+                Check(prepare.Visibility == Visibility.Visible && !prepare.IsEnabled && refresh.IsEnabled &&
+                    portable.Find<TextBlock>("Heading").Text == "Install game" &&
+                    portable.Find<StackPanel>("Packages").Children.Count == 4, "failed scan must allow retry only");
                 Check(portable.Find<Button>("Log").Visibility == Visibility.Collapsed && portable.Find<Button>("Folder").IsEnabled,
                     "old setup log visible or missing assets folder");
                 Check(prepare.TranslatePoint(new Point(prepare.ActualWidth, 0), refresh).X < 0 &&
                     refresh.TranslatePoint(new Point(0, refresh.ActualHeight), portable.Find<Grid>("Surface")).Y < 637,
                     "portable controls overlap");
                 portable.Navigate("Options");
+                var intro = portable.Find<CheckBox>("SkipIntro");
+                Check(intro.IsChecked == false, "existing intro setting ignored");
+                intro.IsChecked = true;
+                intro.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 var updates = portable.Find<Button>("CheckUpdates");
                 var status = portable.Find<TextBox>("UpdateResult");
                 Check(updates.Visibility == Visibility.Visible && updates.IsEnabled && status.IsReadOnly,
@@ -228,6 +348,8 @@ namespace PacificCity
                 status.Visibility = Visibility.Visible;
                 status.Text = "Update checks will be available after the first GitHub release.";
                 Render(portable, Path.Combine(previews, "portable-options.png"));
+                Check(intro.ActualHeight >= 44 && intro.TranslatePoint(new Point(0, intro.ActualHeight),
+                    portable.Find<CheckBox>("Diagnostic")).Y < 0, "intro switch size or overlap");
                 status.Text = new string('X', 250);
                 portable.Find<Grid>("Surface").UpdateLayout();
                 Check(status.TranslatePoint(new Point(0, status.ActualHeight), portable.Find<Grid>("Surface")).Y < 637 &&
@@ -236,6 +358,11 @@ namespace PacificCity
                 portable.Find<CheckBox>("Quiet").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 portable.Window.Close();
                 Check(File.Exists(Path.Combine(test, @"launcher\preferences.ini")), "portable preference location");
+                var saved = new Launcher(test);
+                Check(saved.Find<CheckBox>("SkipIntro").IsChecked == true &&
+                    File.ReadAllText(settings) == "skip_intro = false\n", "intro preference or game settings changed");
+                saved.Window.Close();
+                File.Delete(settings);
                 File.Delete(Path.Combine(test, @"launcher\preferences.ini"));
                 File.Delete(Path.Combine(test, @"launcher\logs\prepare.log"));
                 foreach (string sub in new[] { @"launcher\logs", "launcher", "game", "assets", "" })

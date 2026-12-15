@@ -2,12 +2,12 @@
 
 [Project home](../README.md) · [Linux requirements](LINUX.md) · [Controls](../CONTROLS.md)
 
-If you downloaded the [Windows or Linux release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/latest), extract the entire archive into a new writable folder and skip to [Gather your files](#gather-your-files). If you cloned the project or used **Code → Download ZIP**, follow the main branch instructions below. Keep the included compiler and support folders together with the launcher. Allow **10 GB of free space** beyond your original game files, plus room for saves and caches.
+If you downloaded the [Windows or Linux release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.3), extract the entire archive into a new writable folder and skip to [Gather your files](#gather-your-files). If you cloned the project or used **Code → Download ZIP**, follow the main branch instructions below. Keep the included compiler and support folders together with the launcher. Allow **10 GB of free space** beyond your original game files, plus room for saves and caches.
 
 On Linux, choose a native filesystem such as ext4 that allows executables. In WSL, use your Linux home directory. Windows-mounted drives can lack the atomic rename operation that setup needs to finish. Keep the bundled `lib/` folder with the game. Check the [Linux requirements](LINUX.md#requirements) before launch.
 
 > [!IMPORTANT]
-> **Run setup once for 0.1.2**, even if you played an earlier version. Close the game, [back up your saves and settings](#saves-and-updates) and extract the complete package into a fresh folder. With your files in place, choose **Game files → Prepare files** on Windows, **Game files → Prepare from assets** on Linux, or run setup in RecompLauncher. This rebuilds the game module with the water fix. Copying only the new executables skips that step.
+> **Run setup once for 0.1.3**, even if you played an earlier version. Close the game, [back up your saves and settings](#saves-and-updates) and extract the complete package into a fresh folder. Run setup with your original files to rebuild the game module and prepare the updated menus.
 
 ## Install from the main branch
 
@@ -15,13 +15,13 @@ On Linux, choose a native filesystem such as ext4 that allows executables. In WS
 2. On **Windows**, double-click `Install Crackdown.cmd`. On **Linux**, run `bash install.sh` with Bash, curl, tar, sha256sum and Python 3.10+ available.
 3. Open the newly created **Crackdown Windows** or **Crackdown Linux** folder. Use the `assets/` folder and `recomplauncher.json` inside it. The top-level source manifest is a build input.
 
-The installer fetches only the platform package from the 0.1.2 release and verifies its SHA-256 before extraction. For offline setup, place that exact ZIP or tar.gz beside the installer with its original filename. Existing installation folders are left alone. If your system blocks scripts, use the [platform release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.2) directly.
+The installer fetches only the platform package from the 0.1.3 release and verifies its SHA-256 before extraction. For offline setup, place that exact ZIP or tar.gz beside the installer with its original filename. Existing installation folders are left alone. If your system blocks scripts, use the [platform release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.3) directly.
 
 ## Gather your files
 
 Use **one** original Xbox 360 disc image (`.iso`) or a complete extracted disc folder with `default.xex` at its root. Keep the original `$SystemUpdate` directory. The supported disc has title ID `4D5307DC` and media ID `596F9615`.
 
-You also need all three packages below. Unpack any ZIP or RAR archives first. Leave the raw package files intact and keep their names exactly as shown.
+Keep the disc outside any ZIP or RAR. Put the three packages below in `assets/` as loose files or inside unencrypted, single-volume ZIPs or RARs. The bundled reader supports non-solid RAR4 and RAR5. You can combine packages in one archive and put them in subfolders. Keep one copy of each package with its original filename.
 
 | Required package | Filename |
 | --- | --- |
@@ -34,12 +34,12 @@ You also need all three packages below. Unpack any ZIP or RAR archives first. Le
 ### RecompLauncher
 
 1. Add the extracted package as a local developer entry. Choose the folder containing `recomplauncher.json`.
-2. Select your ISO or extracted disc folder. Select the update and both DLC files. You can leave a selector blank if its file is already in `assets/` or the selected disc folder.
+2. Select your ISO or extracted disc folder. Leave a package selector blank if the file or its ZIP or RAR is in `assets/` or the selected disc folder. For packages elsewhere, select the loose files.
 3. Run setup and wait for it to finish. Choose **Play**.
 
 ### Standalone launcher
 
-Place the ISO or extracted disc folder and all three raw files directly inside the package’s `assets/` folder. For example, if you use an ISO, the folder should look like this.
+Put the ISO or extracted disc folder beside the update and DLC in the package’s `assets/` folder. Here is one example using an ISO and loose files.
 
 ```text
 assets/
@@ -52,12 +52,24 @@ assets/
 
 | Platform | Start the launcher | Choose |
 | --- | --- | --- |
-| Windows | `Crackdown Launcher.exe` | **Game files → Prepare files** |
-| Linux | `./Crackdown.sh` | **Game files → Prepare from assets** |
+| Windows | `Crackdown Launcher.exe` | **Install → Prepare files** |
+| Linux | `./Crackdown.sh` | **Install → Prepare from assets** |
 
-Choose **Play** when setup finishes. On Windows, you can also use **Play Crackdown.exe** for future launches. For Linux setup without the graphical launcher, run `./linux/recomplauncher.sh prepare` from the package folder.
+Check all four rows before preparing the game. If an item is missing or invalid, correct it in `assets/` and refresh. After setup, **Install** becomes **Play**. Use **Game files** to check an existing installation. On Windows, you can also use **Play Crackdown.exe** for future launches. For Linux setup without the graphical launcher, run `./linux/recomplauncher.sh prepare` from the package folder.
 
 Both launchers verify your files and use XEXRecomp and the bundled compiler to build the game locally. The first build can take a while. Keep the hidden `assets/.installed/` folder if setup creates it and leave `assets/.crackdown-ready-v3.json` in place. An older readiness file can stay alongside it. The game loads the update and both packs automatically.
+
+## Steam Deck and Proton
+
+Native Linux uses Vulkan. To try Direct3D 11 or 12 through Proton, use the Windows package with a Steam shortcut or add it to the Linux installation and select **Settings → Renderer**. The second option needs `umu-run`. Follow the [Steam Deck instructions](LINUX.md#steam-deck-and-controllers). Native and Windows builds keep separate saves, settings and game modules. Both Proton paths are experimental.
+
+## Optional mod
+
+1. Finish setup with both packs and close the game. Open **Mods** in the Windows or native Linux launcher and choose **Download and install** for Judge Dredd.
+2. The launcher verifies `Crackdown-Judge-Dredd.zip` from the [matching GitHub release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.3) and builds the appearance locally from your installed files. Leave the generated files in `mods/`. The launcher handles the download and extraction.
+3. Choose **Play** and find Judge Dredd at the end of **Campaign → Browse Agent Appearance Options**. To switch back, select a standard Agent in Campaign, close the game and choose **Mods → Disable**. Use **Enable** to restore the installed mod.
+
+If you use Proton, install the mod in the Windows package with its own launcher. Each installation builds its own copy.
 
 ## Saves and updates
 
@@ -80,7 +92,7 @@ In the standalone launcher, **Settings → Check for updates** checks [GitHub Re
 
 - **Missing or mismatched files** — Check the disc IDs and package names above. If you extracted the disc, include every disc file and preserve capitalization on Linux.
 - **Incomplete installation** — Close the game. If setup reports an incomplete `assets/.installed/` folder, move that folder aside, check your original inputs and run setup again.
-- **Play unavailable** — Check the error in **Game files** and repeat preparation. Setup reuses a verified, unchanged game module.
+- **Play unavailable** — Open **Install** or **Game files**, check the reported problem and repeat preparation. Setup reuses a verified, unchanged game module.
 - **Linux shows the original Display Settings** — Close the game and run **Game files → Prepare from assets**. Start through `./Crackdown.sh` or RecompLauncher so Play can repair outdated PC menus and traffic files. If setup reports an unexpected file in `native-menus/`, move that file outside the folder and retry.
 
 Errors appear on screen. Logging is off by default. For a private diagnostic log, open **Settings** in the standalone launcher and enable **Diagnostics for one run** on Windows or **Save logs for next setup or game only** on Linux. On Linux, choose **Apply and return**. Retry setup or start the game from that same launcher. Logging resets after one run.

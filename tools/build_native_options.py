@@ -18,6 +18,7 @@ PAGES = {'DisplayOptions.xur': ('DisplayOptions','Graphics'),
 COMMAND_IDS = ['pcRow0','pcRow1','pcRow2','pcRow3','pcPrevious','pcNext','pcApply','pcReset']
 SOURCES = json.loads((Path(__file__).with_name('native_menu_sources.json')).read_text())
 ROOT_LABELS = {'displaySetup':'Graphics','audioSetup':'Audio','controllerSettings':'Controls'}
+SAVE_TEXT = {'auto_save_game':'AutoSave/XuiText1', 'savingSaveGame':'savingSaveGame/waitText'}
 
 
 
@@ -115,7 +116,10 @@ def category_scene(data, filename, template, timeline, list_template=None):
     animated(editor,page,bg,Width=1088.,Height=500.)
     for node in page['children']:
         if node['id'].endswith('-background'):
-            animated(editor,page,node,Width=535.)
+            # Graphics tracks sit farther right than Audio. The skin ends 69px
+            # inside its control, so align both bounds 8px before the PC column.
+            width=760.-8.-edit.property_value(node,'Position')[0] if filename=='DisplayOptions.xur' else 535.
+            animated(editor,page,node,Width=width)
     last='reset_button'
     first='preset' if filename=='DisplayOptions.xur' else 'musicSlider'
     # Retain native default focus. Down from the last original row reaches the
@@ -215,6 +219,26 @@ def root_menu(data):
     return editor.finish()
 
 
+def save_notice(data, scene, localized):
+    # English overrides and the fallback scenes use different punctuation.
+    path=SAVE_TEXT[scene]
+    if localized:
+        records=xus.parse(data)
+        key=path.replace('/','.')+'.Text'
+        text,=(r['value'] for r in records if r['path']==key)
+    else:
+        editor=edit.Editor.parse(data)
+        node=editor.find(path)
+        text=edit.property_value(node,'Text')
+    if text.count('your console')!=1:
+        raise ValueError('unexpected save notice in '+scene)
+    text=text.replace('your console','your PC')
+    if localized:
+        return edit.set_localized(records,key,text)
+    editor.set_property(node,'Text',text)
+    return editor.finish()
+
+
 def localize(data, filename):
     records=xus.parse(data)
     if filename=='menuHud_3.xus':
@@ -233,7 +257,12 @@ def build_package(original, relative, template, timeline, list_template=None):
     entries=xzp.parse(original); output=[]; changed=[]
     for entry in entries:
         data=entry.data
-        if relative=='XUIFrontEnd/Scene.xzp' and entry.name in PAGES:
+        scene,_,ext=entry.name.rpartition('.')
+        if scene in SAVE_TEXT and ext=='xur' and relative.startswith('XUIFrontEnd/'):
+            data=save_notice(data,scene,False)
+        elif scene in SAVE_TEXT and ext=='xus' and relative=='Local/en-US/XUIFrontEnd/Scene.xzp':
+            data=save_notice(data,scene,True)
+        elif relative=='XUIFrontEnd/Scene.xzp' and entry.name in PAGES:
             data=category_scene(data,entry.name,template,timeline,list_template)
         elif relative=='XUIFrontEnd/Scene.xzp' and entry.name=='skin_default.xur':
             data=controls_list_style(data)

@@ -10,7 +10,6 @@
 #include "app/host_window.h"
 #endif
 #include <atomic>
-#include <algorithm>
 #include <mutex>
 #include "app/app.h"
 #include "menu_mouse.h"
@@ -23,15 +22,10 @@ std::atomic<bool> visible{false};
 std::mutex mutex;
 MenuMouseEvents pending;
 bool pressed = false;
-bool NormalizePoint(float width, float height, float x, float y, bool widescreen,
-                    float& normalized_x, float& normalized_y) {
-    if (width <= 0 || height <= 0) return false;
-    // Match the D3D11, D3D12 and Vulkan present viewport, including its bars.
-    const float aspect = widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
-    const float viewport_width = std::min(width, height * aspect);
-    const float viewport_height = viewport_width / aspect;
-    normalized_x = (x - (width - viewport_width) * .5f) / viewport_width;
-    normalized_y = (y - (height - viewport_height) * .5f) / viewport_height;
+bool NormalizePoint(const app::Viewport& ui, float x, float y, float& normalized_x, float& normalized_y) {
+    if (ui.width <= 0 || ui.height <= 0) return false;
+    normalized_x = (x - ui.x) / ui.width;
+    normalized_y = (y - ui.y) / ui.height;
     return normalized_x >= 0 && normalized_y >= 0 && normalized_x < 1 && normalized_y < 1;
 }
 void Queue(MenuMouseEvent event) {
@@ -109,8 +103,7 @@ bool NativeMenuMouseMessage(void* window, uint32_t message, uintptr_t key, intpt
     if (!handle || app::FocusedWindow() != handle || !app::ClientRect(handle, &client)) return true;
     const float x = float(int16_t(flags)), y = float(int16_t(flags >> 16));
 #endif
-    if (!NormalizePoint(float(client.right), float(client.bottom), x, y,
-                        app::Widescreen(), event.x, event.y)) {
+    if (!NormalizePoint(app::GuestViewport(float(client.right), float(client.bottom)), x, y, event.x, event.y)) {
         pending.count = 0; pending.cancel = true; pressed = false;
         return true;
     }

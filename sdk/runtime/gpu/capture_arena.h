@@ -31,6 +31,7 @@ struct CaptureMapping {
 };
 
 struct StaticMeshStorage;
+struct StaticIndexStorage;
 struct CaptureSource {
     virtual std::shared_ptr<CaptureMapping> AcquireMapping() = 0;
     virtual void PublishMeshes(bool) noexcept {}
@@ -39,6 +40,7 @@ struct CaptureSource {
     mutable std::atomic<bool> proof_failed{false};
     // Producer-only. The lifetime is tied to this device, never to a recycled guest address.
     std::shared_ptr<StaticMeshStorage> meshes;
+    std::shared_ptr<StaticIndexStorage> city_indices;
 };
 
 // One owned TileReplay capture. Appending never moves earlier slices; only the

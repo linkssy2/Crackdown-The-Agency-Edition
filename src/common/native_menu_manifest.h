@@ -4,11 +4,12 @@
 namespace crackdown {
 struct NativeMenuPackage { const char* path; size_t size; const char* sha1; };
 inline constexpr NativeMenuPackage kNativeMenuPackages[] = {
-    {"XUIFrontEnd/Scene.xzp", 25920387, "6f9267b80320116a2b95a86b729a01780ffcbbb4"},
+    {"XUIFrontEnd/Scene.xzp", 25920575, "16bb2cbd18bd7f542dbedddcfb3cb0efc0db33aa"},
     {"XUIFrontEnd/menuHUD_3.xzp", 64636, "6158e42f5d51af668a38983b58244d8e02adc61a"},
+    {"XUIFrontEnd/auto_save_game.xzp", 13477, "f9424b8cf1f8f1d7c0b144eab986067bd0880efe"},
     {"Local/cs-CZ/XUIFrontEnd/Scene.xzp", 5248074, "f27c81d01eedcc7cc9e181e7c61d5f0333f1d9a3"},
     {"Local/de-DE/XUIFrontEnd/Scene.xzp", 5250401, "bb7d8f7db13dcc5cecee62085a8e9f16111235bf"},
-    {"Local/en-US/XUIFrontEnd/Scene.xzp", 5107227, "fed2ad28b257fa22a2e15b4fcedd6a5223f2c852"},
+    {"Local/en-US/XUIFrontEnd/Scene.xzp", 5107207, "cd7c208a1e3b4fe98f6023770ec38a8a86f547b8"},
     {"Local/es-ES/XUIFrontEnd/Scene.xzp", 5253241, "a054b0e8a1d186492f7bdb0dd8dd05e2bbffb27b"},
     {"Local/es-LA/XUIFrontEnd/Scene.xzp", 5253241, "a054b0e8a1d186492f7bdb0dd8dd05e2bbffb27b"},
     {"Local/fr-FR/XUIFrontEnd/Scene.xzp", 5239691, "389d9db90d26360511113575c14cf4dea1eff4c5"},

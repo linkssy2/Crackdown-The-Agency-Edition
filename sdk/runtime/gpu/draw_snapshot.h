@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <span>
 #include <vector>
 
 #include "gpu/state.h"
@@ -157,12 +158,13 @@ inline bool ColdCityStrip(const DrawArgs& a, const ShaderInfo* info, const Captu
     return false;
 }
 
-// the bytes of each stream the draw reads, once per stream and stride
+// The bytes of each stream the draw reads, once per stream and stride.
+// linear is the unused tail of separate parent storage, kept alive through replay.
 template <class Captured>
 void CopyDraw(const DrawArgs& a, size_t stream_count, bool whole, Captured& c, const ShaderInfo* info = nullptr,
               DrawCopyDiagnostics* diagnostics = nullptr, CaptureArena* arena = nullptr,
               CaptureSpanCache* span_cache = nullptr, bool* segmented = nullptr, bool slice_fallback = true,
-              PayloadBlocks* blocks = nullptr) {
+              PayloadBlocks* blocks = nullptr, std::span<uint8_t>* linear = nullptr) {
     if (segmented) *segmented = false;
     c.draw = a;
     c.draw.snapshot = 0;  // the queue assigns a fresh identity after copying, including recycled Command storage
@@ -204,44 +206,54 @@ void CopyDraw(const DrawArgs& a, size_t stream_count, bool whole, Captured& c, c
                    sf.first == first.first && sf.size == first.size;
         });
     const bool grow = index_bytes > c.data.capacity();
+    const bool fits = linear && interleaved && !a.index32 && index_bytes && index_bytes <= linear->size();
     // An active slice can hide a retained allocation that is itself the source.
     // Finish holding the streams before detaching or growing that allocation.
     bool indices_ready = can_segment && bounded && a.indices && !a.index32 &&
-        (!grow || (interleaved && !c.data.IsSlice() && ColdCityStrip(a, info, *arena, *span_cache, stream_count)));
+        (fits || !grow || (interleaved && !c.data.IsSlice() && ColdCityStrip(a, info, *arena, *span_cache, stream_count)));
     if (indices_ready) {
-        const uintptr_t out = uintptr_t(c.data.data());
+        const uintptr_t out = uintptr_t(fits ? linear->data() : c.data.data());
         auto overlaps = [&](const uint8_t* source, size_t bytes, size_t dest_bytes) {
             const uintptr_t at = uintptr_t(source);
             return source && bytes && (at < out ? out - at < bytes : at - out < dest_bytes);
         };
         // The stream cache still needs its source bytes. A caller may be recapturing a prior private payload.
-        indices_ready = !overlaps(a.indices, index_bytes, c.data.capacity()) &&
+        indices_ready = !overlaps(a.indices, index_bytes, fits ? index_bytes : c.data.capacity()) &&
             std::none_of(a.streams, a.streams + (interleaved ? 1 : stream_count), [&](const StreamFetch& sf) {
                 return sf.size > sf.first && overlaps(sf.data, sf.size - sf.first, index_bytes);
             });
-        if (indices_ready && grow) {
+        if (indices_ready && grow && !fits) {
             // All interleaved aliases have the same source range. Growing now can no longer invalidate it.
             try { c.data.EnsureForOverwrite(index_bytes, blocks); }
             catch (const std::bad_alloc&) { indices_ready = false; }
         }
     }
     CaptureSpanCache::IndexSpan* slot = nullptr;
-    if (indices_ready && interleaved && slice_fallback && span_cache->TryIndices() &&
-        a.prim == kPrimTriangleStrip && a.count >= 1024 && a.count <= 8192 && a.streams[0].fetch.stride == 24 &&
-        arena->Source() && arena->Source()->allow_static && arena->Source()->full_static_pool &&
-        SkinnedStrip24(a, stream_count))
-        slot = span_cache->FindIndices(a.indices, uint32_t(index_bytes), a.index_endian);
+    StaticIndexStorage::Entry* city = nullptr;
+    if (indices_ready && interleaved && slice_fallback && a.prim == kPrimTriangleStrip) {
+        const auto stride = a.streams[0].fetch.stride;
+        if ((stride == 28 || stride == 36) && a.count >= 256 && a.count <= 16384)
+            slot = city = span_cache->CityIndices(a.indices, uint32_t(index_bytes), a.index_endian);
+        else if (stride == 24 && span_cache->TryIndices() && a.count >= 1024 && a.count <= 8192 &&
+                 arena->Source() && arena->Source()->allow_static && arena->Source()->full_static_pool &&
+                 SkinnedStrip24(a, stream_count))
+            slot = span_cache->FindIndices(a.indices, uint32_t(index_bytes), a.index_endian);
+    }
     const bool index_hit = slot && slot->owned;
+    const bool use_linear = fits && indices_ready && !index_hit;
+    auto* output = use_linear ? linear->data() : c.data.data();
     bool any;
     if (index_hit) {
         low = int64_t(slot->lo) + a.base_vertex;
         high = int64_t(slot->hi) + a.base_vertex + 1;
         any = true;
     } else {
-        any = !bounded || (indices_ready ? VertexRange16<true>(a, low, high, c.data.data()) : VertexRange(a, low, high));
-        if (slot && any)
-            span_cache->SaveIndices(*slot, a.indices, uint32_t(index_bytes), a.index_endian, c.data.data(),
-                                    uint16_t(low - a.base_vertex), uint16_t(high - a.base_vertex - 1));
+        any = !bounded || (indices_ready ? VertexRange16<true>(a, low, high, output) : VertexRange(a, low, high));
+        if (slot && any) {
+            const auto lo = uint16_t(low - a.base_vertex), hi = uint16_t(high - a.base_vertex - 1);
+            if (city) span_cache->SaveCityIndices(*city, output, lo, hi);
+            else span_cache->SaveIndices(*slot, a.indices, uint32_t(index_bytes), a.index_endian, output, lo, hi);
+        }
     }
     auto range = [&](const StreamFetch& sf, bool all) -> CaptureSpanCache::Key {
         const uint32_t stride = std::max(sf.fetch.stride, 4u);
@@ -254,8 +266,11 @@ void CopyDraw(const DrawArgs& a, size_t stream_count, bool whole, Captured& c, c
         if (index_hit) {
             c.data.SetSlice(std::span(slot->owned, index_bytes));
             c.draw.shared_indices = true;
-        }
-        else c.data.EnsureForOverwrite(index_bytes, blocks);
+        } else if (use_linear) {
+            // Only commit after Hold succeeds. Each draw owns its own index range.
+            c.data.SetSlice(linear->first(index_bytes));
+            *linear = linear->subspan(index_bytes);
+        } else c.data.EnsureForOverwrite(index_bytes, blocks);
         if (index_bytes) {
             if (!indices_ready) std::memcpy(c.data.data(), a.indices, index_bytes);
             c.draw.indices = c.data.data();
@@ -382,6 +397,7 @@ void CopyDraw(const DrawArgs& a, size_t stream_count, bool whole, Captured& c, c
     if (index_bytes) {
         // If holding the vertex span failed, preserve the exact bytes used to derive the bounds.
         if (index_hit) std::memcpy(c.data.data(), slot->owned, index_bytes);
+        else if (use_linear) std::memcpy(c.data.data(), output, index_bytes);
         else if (!indices_ready) std::memcpy(c.data.data(), a.indices, index_bytes);
         c.draw.indices = c.data.data();
     }

@@ -2,11 +2,16 @@
 // and compiled to DXBC; the vertex shader decodes the title's raw vertex bytes from a dynamic buffer; constants go up
 // through a ring of constant buffers bound by offset, which Direct3D 11.1 allows.
 #include "gpu/backend.h"
+#include "gpu/presentation.h"
 #include "gpu/ui_textures.h"
+#include "gpu/ui_art.h"
+#include "gpu/d3d11_stacked.h"
 #include "gpu/backend_common.h"
 #include "gpu/compiler.h"
+#include "gpu/ext.h"
 #include "gpu/latency.h"
 #include "gpu/shaders.h"
+#include "gpu/portable_warmup.h"
 #include "gpu/texturedumper.h"
 #include "gpu/xenos_format.h"
 #include "gpu/texture_sharpness.h"
@@ -22,6 +27,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -189,25 +195,16 @@ struct Texture {
     // the pack image drawn in place of the guest's
     uint64_t pack_key = 0;
     uint32_t pack_gen = 0;
+    bool hd_ui = false;
+    std::shared_ptr<UiArt> ui_job;
     Texture* swap = nullptr;
-    ComPtr<ID3D11ShaderResourceView> views[3];  // as a 2D, 3D or cube fetch reads it
+    ComPtr<ID3D11ShaderResourceView> views[4];  // 2D, 3D, cube or 2D array
 };
 
 // who hashes a texture ahead: a pool thread or, when it is wanted first, the render thread
 enum HashState : uint32_t { kHashWaiting, kHashTaken, kHashDone };
 
-// a resolve's copy, read in place of the guest texture at its address
-struct Resolved {
-    ComPtr<ID3D11Texture2D> tex;
-    ComPtr<ID3D11ShaderResourceView> srv;  // 2D, or a cube of its six faces
-    std::vector<ComPtr<ID3D11RenderTargetView>> rtv;  // a face each
-    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-    uint32_t width = 0;  // title texels
-    uint32_t height = 0;
-    float scale = 1;     // host texels per title texel
-    uint32_t faces = 1;
-    int32_t copied = -1;  // the guest format a D3DX copy wrote, which block compressed fetches may read
-};
+using dx11::Resolved;
 
 constexpr uint32_t kReadSlots = 4;  // copies of one texture on their way back: frames in flight plus one
 
@@ -225,6 +222,7 @@ struct CpuRead {
 struct Variant {
     ShaderInfo info;
     std::vector<uint8_t> dxbc;
+    bool reconstructed = false;
     std::atomic<bool> building{false};  // compiling on a build thread; dxbc is read once it is done
 };
 
@@ -276,17 +274,49 @@ struct KeptVertices {
     uint64_t end = 0;
     uint64_t epoch = 0;
     uint32_t offset = 0;  // in the data ring
+    uint64_t parent = 0;  // zero for fenced guest memory, otherwise an immutable tiled span
 };
 
 struct KeptIndices {
     const uint8_t* data = nullptr;
     uint32_t count = 0;
-    uint32_t format = 0;  // index32, then the endian from bit 1
+    uint32_t format = 0;  // index32, native strip, then the endian from bit 2
     uint64_t epoch = 0;
     uint32_t offset = 0;
     uint32_t min = 0;
     uint32_t max = 0;
 };
+
+// D3D11 strips recognize 0xffff directly with R16_UINT. Keep the widening
+// path for lists, whose 0xffff is not a restart marker on the host.
+IndexRange CopyStrip16(const uint8_t* src, uint32_t count, bool swap, uint16_t* dst) {
+    uint16_t lo = UINT16_MAX, hi = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint16_t index;
+        std::memcpy(&index, src + i * 2, 2);
+        if (swap) index = __builtin_bswap16(index);
+        dst[i] = index;
+        lo = std::min(lo, index);
+        hi = std::max(hi, uint16_t(index == UINT16_MAX ? 0 : index));
+    }
+    return {lo, hi};
+}
+
+// Only a frozen index slice can carry bounds from the same pass that copied its bytes.
+IndexRange UploadStrip16(const DrawArgs& a, bool swap, uint16_t* dst) {
+    if (!a.snapshot || a.fenced || a.index_min16 > a.index_max16 || a.index_max16 == UINT16_MAX)
+        return CopyStrip16(a.indices, a.count, swap, dst);
+    const uint8_t* src = a.indices;
+    const size_t count = a.count;
+    if (swap) {
+        for (size_t i = 0; i < count; ++i) {
+            uint16_t index;
+            std::memcpy(&index, src + i * 2, 2);
+            dst[i] = __builtin_bswap16(index);
+        }
+    } else std::memcpy(dst, src, count * 2);
+    return {a.index_min16, a.index_max16};
+}
 
 size_t KeptSlot(const void* data, uint64_t a, uint64_t b) {
     uint64_t h = (uint64_t(reinterpret_cast<uintptr_t>(data)) + a * 31 + b) * 0x9E3779B97F4A7C15ull;
@@ -417,6 +447,15 @@ public:
     void Clear(const State& s, uint32_t flags, const float color[4], float z, uint32_t stencil,
                const Rect* rect) override;
     void Resolve(const State& s, const ResolveArgs& r) override;
+    const WorldLayout* WorldPath() const override {
+        return !g_extension && !g_shader_hooks && std::find(open_.begin(), open_.end(), 1) == open_.end()
+                   ? app::kGame.world_layout : nullptr;
+    }
+    void WorldScratch(WorldPhase phase, uint32_t, uint32_t) override {
+        // Combined uses the ordinary resolve address throughout the full surface.
+        combined_world_ = phase == WorldPhase::Combined ? app::kGame.world_layout : nullptr;
+        Unbind();
+    }
     void Copy(const CopyArgs& c) override;
     void Present(const uint32_t front[6]) override;
     void SetGammaRamp(const GammaRamp& ramp) override { gamma_.Set(ramp); }
@@ -437,7 +476,7 @@ private:
     void Unmap();
 
     // targets
-    Target* EnsureTarget(const Edram& sf, bool depth, uint32_t width, uint32_t height, bool native_scale = false);
+    Target* EnsureTarget(const Edram& sf, bool depth, uint32_t width, uint32_t height, float scale_override = 0);
     // scale, less where w x h title pixels would pass the largest texture edge
     float EdgeScale(float scale, uint32_t w, uint32_t h) const {
         return std::min(scale, float(max_size_) / float(std::max(w, h)));
@@ -456,6 +495,8 @@ private:
 
     // shaders and states
     Variant* EnsureVariant(Shader* s, const ShaderOptions& opt);
+    Variant* UiVariant(const Shader& shader, const ShaderOptions& opt, const Variant& source);
+    PortableWarmup warmup_;
     Variant* FindVariant(Shader* s, const ShaderOptions& opt);
     ID3D11VertexShader* VertexShader(const Variant& v);
     ID3D11PixelShader* PixelShader(const Variant& v);
@@ -467,7 +508,8 @@ private:
 
     // textures
     Resolved* FindResolved(const xenos::TextureFetch& t, const TextureBinding& b);
-    ID3D11ShaderResourceView* TextureView(const TextureBinding& b, const uint32_t fetch[6], bool& authored_mips);
+    ID3D11ShaderResourceView* TextureView(const TextureBinding& b, const uint32_t fetch[6],
+                                         const xenos::TextureFetch& t, bool& authored_mips);
     Texture* EnsureTexture(const xenos::TextureFetch& t);
     Texture* FrameTexture(const uint32_t fetch[6], const xenos::TextureFetch& t);
     void HashAhead();
@@ -478,7 +520,7 @@ private:
     void LatchPackImage(Texture& tex);
     void CreatePackTexture(Texture& r, const texturedumper::Image& img);
     void ReleasePackTextures();
-    ID3D11SamplerState* Sampler(const TextureBinding& b, const uint32_t fetch[6], int sharpness);
+    ID3D11SamplerState* Sampler(const TextureBinding& b, const xenos::TextureFetch& t, uint32_t border, int sharpness);
     void BindTextures(const State& s, const ShaderInfo& info, ShaderStage stage, uint32_t slots);
 
     // draws
@@ -494,7 +536,9 @@ private:
     bool UploadIndices(const DrawArgs& a, D3D_PRIMITIVE_TOPOLOGY& topo, uint32_t& count, uint32_t& min,
                        uint32_t& max);
     bool UploadDirectIndices(const DrawArgs& a, uint32_t& min, uint32_t& max);
-    void UploadStreams(const DrawArgs& a, const ShaderInfo& vs, uint32_t min, uint32_t max);
+    void BindIndices(uint32_t offset, DXGI_FORMAT format);
+    uint64_t ReserveGeometry(const DrawArgs& a, const ShaderInfo& vs);
+    void UploadStreams(const DrawArgs& a, const ShaderInfo& vs, uint32_t min, uint32_t max, uint64_t parent);
     void BindConstants(const State& s, const DrawConstants& c);
     void BindFloats(ShaderStage stage, const uint8_t* be, const uint64_t (&read)[2]);
     void BindBuffer(uint32_t stages, uint32_t slot, const void* data, uint32_t size);
@@ -557,7 +601,10 @@ private:
     bool tearing_ = false;
     uint32_t swap_w_ = 0, swap_h_ = 0;
     uint32_t guest_w_ = 0, guest_h_ = 0;
+    Presentation presentation_;
+    const WorldLayout* combined_world_ = nullptr;
     float scale_ = 1;
+    uint32_t shadow_side_ = 0, reported_side_ = 0;
     uint32_t msaa_ = 1;      // host samples of the title's multisampled targets
     uint32_t msaa_set_ = 0;  // app::Settings::msaa they came from
     uint32_t max_size_ = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
@@ -577,6 +624,9 @@ private:
     std::unordered_map<const Target*, SpanClear> span_clears_;
     std::unordered_map<uint64_t, Texture> textures_;
     std::unordered_map<uint64_t, Texture> pack_textures_;  // by pack key, shared by the textures drawing them
+    bool hd_ui_ = false;
+    std::unordered_map<uint64_t, Texture> ui_art_;
+    std::unordered_map<const Variant*, std::shared_ptr<Variant>> ui_variants_;
     struct FetchHash {
         size_t operator()(const std::array<uint32_t, 6>& f) const { return size_t(Hash64(f.data(), sizeof(f))); }
     };
@@ -585,6 +635,8 @@ private:
     std::function<void(size_t)> hash_job_ = [this](size_t i) { TakeHash(*hash_ahead_[i]); };
     WorkPool pool_;  // after what its jobs use, so it stops first
     std::unordered_map<uint64_t, Resolved> resolved_;  // by ResolvedKey
+    uint64_t resolve_revision_ = 0;
+    dx11::StackedViews stacked_;
     std::unordered_multimap<uint64_t, Resolved> spare_resolved_;  // earlier formats or sizes of a key
     std::unordered_map<uint32_t, CpuRead> cpu_reads_;  // by address
     std::unordered_map<const Variant*, ComPtr<ID3D11VertexShader>> vertex_shaders_;
@@ -614,6 +666,7 @@ private:
         ID3D11DepthStencilView* dsv = nullptr;
         D3D11_VIEWPORT viewport{};
         RECT scissor{};
+        StateKey fixed{};
         ID3D11BlendState* blend = nullptr;
         float blend_factor[4] = {};
         ID3D11DepthStencilState* depth = nullptr;
@@ -623,6 +676,7 @@ private:
         ID3D11PixelShader* ps = nullptr;
         D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
         uint32_t index_offset = UINT32_MAX;
+        DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
         uint32_t cb[2][kCbCount][2] = {};  // per stage and slot: offset and size, 0 none
         ID3D11ShaderResourceView* views[2][kPsTextures] = {};
         ID3D11SamplerState* samplers[2][kDxbcSamplers] = {};
@@ -656,6 +710,7 @@ private:
     std::vector<KeptVertices> kept_vertices_ = std::vector<KeptVertices>(kKeptUploads);
     std::vector<KeptIndices> kept_indices_ = std::vector<KeptIndices>(kKeptUploads);
     uint64_t draw_fences_ = 0;  // DrawArgs::fences of the last draw
+    uint64_t upload_parent_ = 0;
     uint64_t upload_epoch_ = 1;  // a new fence or the data ring starting over: kept uploads go
 
     std::chrono::steady_clock::time_point fps_start_ = std::chrono::steady_clock::now();
@@ -689,6 +744,10 @@ bool D3D11Backend::Init(uint32_t width, uint32_t height) {
         std::lock_guard lock(app::UiLock());
         if (!ImGui_ImplDX11_Init(dev_.Get(), ctx_.Get())) return false;
     }
+    warmup_.Prepare(pool_, ShaderTarget::Dxbc);
+    presentation_.BeginFrame();
+    shadow_side_ = app::kGame.shadow_resolution ? app::kGame.shadow_resolution() : 0;
+    hd_ui_ = app::kGame.hd_ui && app::kGame.hd_ui();
     scale_ = std::min(app::RenderScale(guest_h_), float(max_size_) / float(std::max(guest_w_, guest_h_)));
     msaa_set_ = app::Get().msaa;
     msaa_ = Samples(msaa_set_);
@@ -776,26 +835,37 @@ bool D3D11Backend::CreateSwapChain() {
 // the data ring is also the index buffer and, raw, the vertex bytes every vertex shader reads
 bool D3D11Backend::CreateRings() {
     D3D11_BUFFER_DESC d{};
-    d.ByteWidth = kDataRing;
     d.Usage = D3D11_USAGE_DYNAMIC;
     d.BindFlags = D3D11_BIND_INDEX_BUFFER | D3D11_BIND_SHADER_RESOURCE;
     d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     d.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-    if (FAILED(dev_->CreateBuffer(&d, nullptr, &data_.buffer))) return false;
-    data_.size = kDataRing;
-    D3D11_SHADER_RESOURCE_VIEW_DESC raw{};
-    raw.Format = DXGI_FORMAT_R32_TYPELESS;
-    raw.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
-    raw.BufferEx.NumElements = kDataRing / 4;
-    raw.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
-    if (FAILED(dev_->CreateShaderResourceView(data_.buffer.Get(), &raw, &vertices_view_))) return false;
+    auto geometry = [&](uint32_t bytes) {
+        d.ByteWidth = bytes;
+        ComPtr<ID3D11Buffer> buffer;
+        if (FAILED(dev_->CreateBuffer(&d, nullptr, &buffer))) return false;
+        D3D11_SHADER_RESOURCE_VIEW_DESC raw{};
+        raw.Format = DXGI_FORMAT_R32_TYPELESS;
+        raw.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+        raw.BufferEx.NumElements = bytes / 4;
+        raw.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+        if (FAILED(dev_->CreateShaderResourceView(buffer.Get(), &raw, &vertices_view_))) return false;
+        data_.buffer = std::move(buffer);
+        data_.size = bytes;
+        return true;
+    };
+    // Keep the normal pass resident until its matching materials, if the driver can spare the space.
+    const char* reuse = std::getenv("XEX_PARENT_VERTEX_UPLOAD");
+    const bool shared = app::kGame.world_layout && app::kGame.reuse_tiled_vertices &&
+                        (!reuse || !*reuse || !std::strcmp(reuse, "1") || !std::strcmp(reuse, "compare"));
+    if ((!shared || !geometry(2 * kDataRing)) && !geometry(kDataRing)) return false;
+    LOGR("D3D11: geometry ring %u MiB", data_.size >> 20);
     d.ByteWidth = kConstRing;
     d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     d.MiscFlags = 0;
     if (FAILED(dev_->CreateBuffer(&d, nullptr, &consts_.buffer))) return false;
     consts_.size = kConstRing;
     // full, so the first map is a discard
-    data_.at = kDataRing;
+    data_.at = data_.size;
     consts_.at = kConstRing;
     return true;
 }
@@ -874,9 +944,9 @@ void D3D11Backend::Unmap() {
 
 // Targets
 
-Target* D3D11Backend::EnsureTarget(const Edram& sf, bool depth, uint32_t width, uint32_t height, bool native_scale) {
+Target* D3D11Backend::EnsureTarget(const Edram& sf, bool depth, uint32_t width, uint32_t height, float scale_override) {
     if (width == 0) return nullptr;
-    uint64_t map_key = TargetMapKey(sf.base, sf.format, sf.samples, depth, width, native_scale);
+    uint64_t map_key = TargetMapKey(sf.base, sf.format, sf.samples, depth, width, scale_override != 0);
     Target& t = targets_[map_key];
     if (t.tex && t.height >= height) return &t;
     Target old = std::move(t);
@@ -886,7 +956,7 @@ Target* D3D11Backend::EnsureTarget(const Edram& sf, bool depth, uint32_t width, 
     t.samples = HostSamples(sf.samples);
     t.width = width;
     t.height = std::max(height, old.height);
-    t.scale = EdgeScale(native_scale ? 1.0f : scale_, t.width, t.height);
+    t.scale = EdgeScale(scale_override ? scale_override : scale_, t.width, t.height);
     t.fmt = depth ? kDepthFormat : ColorFormat(sf.format);
     t.w = uint32_t(std::ceil(t.width * t.scale));
     t.h = uint32_t(std::ceil(t.height * t.scale));
@@ -970,13 +1040,15 @@ Target* D3D11Backend::ColorTarget(const State& s, uint32_t i, uint32_t height) {
     uint32_t info = ColorInfo(s, i);
     Edram sf{Bits(info, 0, 12), EdramColorFormat(Bits(info, 16, 4)), SurfaceSamples(s), SurfacePitch(s)};
     const bool native_scale = i == 0 && app::kGame.native_color_target && app::kGame.native_color_target(s);
-    return EnsureTarget(sf, false, TargetWidth(s), height, native_scale);
+    return EnsureTarget(sf, false, TargetWidth(s), height, native_scale ? 1.0f : 0.0f);
 }
 
 Target* D3D11Backend::DepthTarget(const State& s, uint32_t height) {
     uint32_t info = s.Reg(kRbDepthInfo);
     Edram sf{Bits(info, 0, 12), Bits(info, 16, 1), SurfaceSamples(s), SurfacePitch(s)};
-    return EnsureTarget(sf, true, TargetWidth(s), height);
+    const auto native = shadow_side_ && app::kGame.shadow_map_side ? app::kGame.shadow_map_side(s) : 0;
+    const float scale = native ? float(shadow_side_) / native : 0;
+    return EnsureTarget(sf, true, TargetWidth(s), height, scale != scale_ ? scale : 0);
 }
 
 // EDRAM tiles hold 80 x 16 samples of 32 bits, 40 x 16 of 64
@@ -1047,6 +1119,9 @@ void D3D11Backend::ClearSpan(const Target& cleared, uint32_t flags, const float 
     for (auto& [key, t] : targets_) {
         uint32_t base = t.surface.base;
         if (&t == &cleared || t.depth != cleared.depth || base < first || base >= last) continue;
+        // Half-resolution lighting aliases the start of the still-live world color.
+        if (combined_world_ && !t.depth && cleared.width < t.width &&
+            t.width == uint32_t(combined_world_->upper.x2) && base == Bits(combined_world_->color, 0, 12)) continue;
         SpanClear& held = span_clears_[&t];
         held.flags |= flags;
         if (flags & kClearColors) std::copy_n(color, 4, held.color);
@@ -1087,6 +1162,7 @@ Variant* D3D11Backend::FindVariant(Shader* s, const ShaderOptions& opt) {
     auto& v = Host(s).variants[key];
     if (v) return v.get();
     v = std::make_unique<Variant>();
+    if (warmup_.Take(*s, opt, key, v->info, v->dxbc)) return v.get();
     std::string hlsl = TranslateShader(s->stage, s->code.data(), s->code.size(), opt, v->info, ShaderTarget::Dxbc);
     const wchar_t* profile = s->stage == ShaderStage::Vertex ? L"vs_5_0" : L"ps_5_0";
     g_perf.shaders++;
@@ -1098,6 +1174,27 @@ Variant* D3D11Backend::FindVariant(Shader* s, const ShaderOptions& opt) {
         BuildVariant(*v, hlsl, profile);
     }
     return v.get();
+}
+
+// World draws can use the same pixel variant. Keep its original shader intact,
+// including while a reconstructed interface shader is compiling.
+Variant* D3D11Backend::UiVariant(const Shader& shader, const ShaderOptions& opt, const Variant& source) {
+    auto [it, added] = ui_variants_.try_emplace(&source);
+    if (added) {
+        auto entry = std::make_shared<Variant>();
+        auto hlsl = TranslateShader(shader.stage, shader.code.data(), shader.code.size(), opt,
+                                    entry->info, ShaderTarget::Dxbc);
+        if (!app::kGame.ui_shader(shader.hash, hlsl)) return nullptr;
+        entry->reconstructed = true;
+        it->second = entry;
+        if (!FindHlsl(hlsl, L"ps_5_0", entry->dxbc, ShaderTarget::Dxbc)) {
+            entry->building = true;
+            Post([entry, hlsl = std::move(hlsl)] { BuildVariant(*entry, hlsl, L"ps_5_0"); });
+        }
+        LOGR("D3D11: HD UI shader requested for %016llx", static_cast<unsigned long long>(shader.hash));
+    }
+    auto* v = it->second.get();
+    return !v || v->building.load(std::memory_order_acquire) || v->dxbc.empty() ? nullptr : v;
 }
 
 ID3D11VertexShader* D3D11Backend::VertexShader(const Variant& v) {
@@ -1112,6 +1209,8 @@ ID3D11PixelShader* D3D11Backend::PixelShader(const Variant& v) {
     auto [it, added] = pixel_shaders_.try_emplace(&v);
     if (added && FAILED(dev_->CreatePixelShader(v.dxbc.data(), v.dxbc.size(), nullptr, &it->second))) {
         LOGE("D3D11: pixel shader failed");
+    } else if (added && v.reconstructed) {
+        LOGR("D3D11: using reconstructed HD UI pixel shader");
     }
     return it->second.Get();
 }
@@ -1265,24 +1364,47 @@ Resolved* D3D11Backend::FindResolved(const xenos::TextureFetch& t, const Texture
 
 // the view a fetch reads, null where the host holds no texture or not of the dimension the fetch reads, which reads
 // zero
-ID3D11ShaderResourceView* D3D11Backend::TextureView(const TextureBinding& b, const uint32_t fetch[6], bool& authored_mips) {
+ID3D11ShaderResourceView* D3D11Backend::TextureView(const TextureBinding& b, const uint32_t fetch[6],
+                                                  const xenos::TextureFetch& t, bool& authored_mips) {
     authored_mips = false;
-    xenos::TextureFetch t = xenos::DecodeTextureFetch(fetch);
-    if (Resolved* r = FindResolved(t, b)) return r->srv.Get();
-    Texture* tex = FrameTexture(fetch, t);
+    const bool stacked = StackedFetch(b, t);
+    Texture* tex;
+    if (stacked) {
+        const auto result = stacked_.Find(dev_.Get(), ctx_.Get(), t, resolved_, frame_);
+        if (!result.guest) {
+            if (result.srv && t.format == xenos::TexFormat::k_24_8 && t.stacked_layers == 2 &&
+                t.width == 1024 && t.height == 1024 && result.width != reported_side_) {
+                LOGR("D3D11: shadow receiver maps requested=%u actual=%ux%u layers=%u",
+                     shadow_side_, result.width, result.height, t.stacked_layers);
+                reported_side_ = result.width;
+            }
+            return result.srv;
+        }
+        auto upload = t;
+        upload.depth = t.stacked_layers;
+        tex = FrameTexture(fetch, upload);
+    } else {
+        if (Resolved* r = FindResolved(t, b)) return r->srv.Get();
+        if (t.stacked_layers > 1) return nullptr;
+        tex = FrameTexture(fetch, t);
+    }
     if (tex && tex->swap) tex = tex->swap;
     if (!tex) return nullptr;
     bool flat = FlatFetch(b, t);
     uint32_t dim = flat ? uint32_t(xenos::Dimension::D2) : b.dimension;
-    bool fits = (dim != 3 || tex->cube) && (dim != 2 || t.dimension == xenos::Dimension::D3 || flat);
+    bool fits = (dim != 3 || tex->cube) && (dim != 2 || t.dimension == xenos::Dimension::D3 || flat || stacked);
     if (!fits) return nullptr;
     authored_mips = tex->levels > 1;
-    uint32_t kind = dim == 3 ? 2 : (dim == 2 ? 1 : 0);
+    uint32_t kind = stacked ? 3 : dim == 3 ? 2 : (dim == 2 ? 1 : 0);
     ComPtr<ID3D11ShaderResourceView>& view = tex->views[kind];
     if (view) return view.Get();
     D3D11_SHADER_RESOURCE_VIEW_DESC v{};
     v.Format = tex->format;
-    if (kind == 1) {
+    if (stacked) {
+        v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        v.Texture2DArray.MipLevels = tex->levels;
+        v.Texture2DArray.ArraySize = t.stacked_layers;
+    } else if (kind == 1) {
         v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
         v.Texture3D.MipLevels = tex->levels;
     } else if (kind == 2) {
@@ -1303,6 +1425,14 @@ Texture* D3D11Backend::EnsureTexture(const xenos::TextureFetch& t) {
     if (!t.base || xenos::Info(t.format).convert == xenos::Convert::Unsupported) return nullptr;
     std::vector<xenos::Level> levels = xenos::Levels(t);
     if (levels.empty()) return nullptr;
+    if (t.stacked_layers > 1) {
+        // Check every slice before hashing or uploading through the guest memory window.
+        for (const auto& level : levels) {
+            const uint64_t bytes = uint64_t(level.pitch_blocks) * level.rows_blocks * xenos::Info(t.format).bytes;
+            if (!level.face_stride || uint64_t(level.address) + uint64_t(t.depth - 1) * level.face_stride +
+                bytes > mem::kPhysicalSize) return nullptr;
+        }
+    }
     uint64_t key = Hash64(&levels[0], levels.size() * sizeof(xenos::Level),
                           uint64_t(t.format) | uint64_t(t.dimension) << 8 | uint64_t(t.depth) << 16 |
                               uint64_t(HostTextureFormat(t)) << 32);
@@ -1341,7 +1471,16 @@ Texture* D3D11Backend::EnsureTexture(const xenos::TextureFetch& t) {
         tex.checked = presents_;
         if (!Unwritten(tex)) CheckBytes(tex, t, levels);
     }
-    if (tex.pack_gen != texturedumper::Generation()) LatchPackKey(tex, t);
+    if (tex.pack_gen != texturedumper::Generation() || tex.hd_ui != hd_ui_) LatchPackKey(tex, t);
+    if (auto job = UiArt::Take(tex.ui_job); job && !job->result.levels.empty()) {
+        auto [it, created] = ui_art_.try_emplace(job->key);
+        if (created) {
+            CreatePackTexture(it->second, job->result);
+            if (it->second.res) LOGR("D3D11: HD UI texture %ux%u -> %ux%u (format %u, %zu levels)",
+                t.width, t.height, job->result.width, job->result.height, unsigned(t.format), job->result.levels.size());
+        }
+        if (it->second.res) tex.swap = &it->second;
+    }
     if (tex.pack_key) LatchPackImage(tex);
     return &tex;
 }
@@ -1349,22 +1488,35 @@ Texture* D3D11Backend::EnsureTexture(const xenos::TextureFetch& t) {
 // after new bytes or a texture setting change: the name the pack and the dumps know the bytes by
 void D3D11Backend::LatchPackKey(Texture& tex, const xenos::TextureFetch& t) {
     tex.pack_gen = texturedumper::Generation();
+    tex.hd_ui = hd_ui_;
+    tex.ui_job.reset();
     tex.swap = nullptr;
     tex.pack_key = 0;
-    if (!texturedumper::Covers(t, tex.format)) return;
+    const bool ui = hd_ui_ && app::kGame.ui_candidate && app::kGame.ui_texture &&
+        t.dimension == xenos::Dimension::D2 && t.depth == 1 && app::kGame.ui_candidate(t);
+    if (!ui && !texturedumper::Covers(t, tex.format)) return;
     std::vector<xenos::Level> levels = xenos::Levels(t);
     texturedumper::Image img{tex.format, t.width, t.height, std::vector<texturedumper::Level>(1)};
     xenos::LoadLevel(Guest(0), t, levels[0], 0, img.levels[0].px, img.levels[0].pitch);
     uint64_t key = texturedumper::Key(t, img.levels[0]);
-    if (texturedumper::WantsDump(key)) {
+    const bool dump = texturedumper::WantsDump(key);
+    if (texturedumper::HasReplacement(key)) {
+        tex.pack_key = key;
+    } else if (ui) {
+        if (auto it = ui_art_.find(key); it != ui_art_.end()) {
+            if (it->second.res) tex.swap = &it->second;
+        } else {
+            UiArt::Queue(tex.ui_job, key, dump ? img : std::move(img), app::kGame.ui_texture,
+                         [](auto job) { Post(std::move(job)); });
+        }
+    }
+    if (dump) {
         img.levels.resize(levels.size());
         for (size_t l = 1; l < levels.size(); l++) {
             xenos::LoadLevel(Guest(0), t, levels[l], 0, img.levels[l].px, img.levels[l].pitch);
         }
         texturedumper::Dump(key, std::move(img));
     }
-    // dumping alone keys the bytes too: the pack image is not drawn then
-    if (texturedumper::Replacing()) tex.pack_key = key;
 }
 
 // the pack image for the texture's bytes once it has loaded; textures with the same bytes share its GPU copy
@@ -1393,7 +1545,10 @@ void D3D11Backend::CreatePackTexture(Texture& r, const texturedumper::Image& img
     D3D11_TEXTURE2D_DESC d{img.width, img.height, r.levels, 1, r.format, {1, 0}, D3D11_USAGE_DEFAULT,
                            D3D11_BIND_SHADER_RESOURCE, 0, 0};
     ComPtr<ID3D11Texture2D> tex;
-    if (FAILED(dev_->CreateTexture2D(&d, data.data(), &tex))) {
+    // Commit only after both allocations succeed. The native texture stays
+    // bound if a replacement format is unsupported or GPU memory runs out.
+    if (FAILED(dev_->CreateTexture2D(&d, data.data(), &tex)) ||
+        FAILED(dev_->CreateShaderResourceView(tex.Get(), nullptr, &r.views[0]))) {
         LOGE("texture pack: a %ux%u image could not be made", img.width, img.height);
         return;
     }
@@ -1499,8 +1654,8 @@ void D3D11Backend::UploadTexture(Texture& tex, const xenos::TextureFetch& t) {
 }
 
 // the fetch constant's filters, overridden by the instruction's where it sets them
-ID3D11SamplerState* D3D11Backend::Sampler(const TextureBinding& b, const uint32_t fetch[6], int sharpness) {
-    xenos::TextureFetch t = xenos::DecodeTextureFetch(fetch);
+ID3D11SamplerState* D3D11Backend::Sampler(const TextureBinding& b, const xenos::TextureFetch& t,
+                                         uint32_t border_color, int sharpness) {
     uint32_t mag = b.mag != kFilterFromFetch ? b.mag : t.mag_filter;
     uint32_t min = b.min != kFilterFromFetch ? b.min : t.min_filter;
     uint32_t mip = b.mip != kFilterFromFetch ? b.mip : t.mip_filter;
@@ -1523,7 +1678,7 @@ ID3D11SamplerState* D3D11Backend::Sampler(const TextureBinding& b, const uint32_
     d.AddressW = AddressMode(t.clamp[2]);
     // fetch dword 5 bits 0 and 1: black, white, then the two YCbCr blacks
     static constexpr float kBorders[4][4] = {{0, 0, 0, 0}, {1, 1, 1, 1}, {0.5f, 0, 0.5f, 0}, {0, 0.5f, 0.5f, 0}};
-    const float(&border)[4] = kBorders[fetch[5] & 3];
+    const float(&border)[4] = kBorders[border_color & 3];
     std::copy(std::begin(border), std::end(border), d.BorderColor);
     d.MipLODBias = std::clamp(MaterialLodBias(t, mip, sharpness), D3D11_MIP_LOD_BIAS_MIN, D3D11_MIP_LOD_BIAS_MAX);
     d.MinLOD = float(t.mip_min);
@@ -1549,10 +1704,12 @@ void D3D11Backend::BindTextures(const State& s, const ShaderInfo& info, ShaderSt
         uint32_t fetch[6];
         ReadFetch(s, b.fetch, fetch);
         bool authored_mips;
-        views[i] = TextureView(b, fetch, authored_mips);
-        swizzles[i] = Swizzle(xenos::DecodeTextureFetch(fetch));
+        const auto t = xenos::DecodeTextureFetch(fetch);
+        views[i] = TextureView(b, fetch, t, authored_mips);
+        swizzles[i] = Swizzle(t);
         uint32_t slot = i < info.sampler_slots.size() ? info.sampler_slots[i] : i;
-        if (slot < kDxbcSamplers && !samplers[slot]) samplers[slot] = Sampler(b, fetch, authored_mips ? material.For(b.fetch) : 0);
+        if (slot < kDxbcSamplers && !samplers[slot])
+            samplers[slot] = Sampler(b, t, fetch[5], authored_mips ? material.For(b.fetch) : 0);
     }
     Binds& last = binds_;
     if (!last.valid || std::memcmp(last.views[side], views, sizeof(views)) != 0) {
@@ -1621,9 +1778,17 @@ bool D3D11Backend::BindTargets(const State& s, const ShaderInfo& ps, StateKey& k
     return true;
 }
 
+void D3D11Backend::BindIndices(uint32_t offset, DXGI_FORMAT format) {
+    const bool changed = Latch(binds_.index_format, format);
+    if (Latch(binds_.index_offset, offset) || changed) ctx_->IASetIndexBuffer(data_.buffer.Get(), format, offset);
+}
+
 // the title's indices straight into the data ring, byte order fixed
 bool D3D11Backend::UploadDirectIndices(const DrawArgs& a, uint32_t& min, uint32_t& max) {
-    uint32_t format = uint32_t(a.index32) | a.index_endian << 1;
+    const bool strip16 = !a.index32 && (a.prim == kPrimTriangleStrip || a.prim == kPrimLineStrip);
+    const uint32_t stride = strip16 ? 2u : 4u;
+    if (a.count > kDataRing / stride) return false;
+    uint32_t format = uint32_t(a.index32) | uint32_t(strip16) << 1 | a.index_endian << 2;
     KeptIndices& kept = kept_indices_[KeptSlot(a.indices, a.count, format)];
     bool same = kept.epoch == upload_epoch_ && kept.data == a.indices && kept.count == a.count &&
                 kept.format == format;
@@ -1632,20 +1797,20 @@ bool D3D11Backend::UploadDirectIndices(const DrawArgs& a, uint32_t& min, uint32_
         min = kept.min;
         max = kept.max;
     } else {
-        Alloc ib = Upload(data_, a.count * 4, 4);
+        Alloc ib = Upload(data_, a.count * stride, 4);
         if (!ib.cpu) return false;
         auto* out = reinterpret_cast<uint32_t*>(ib.cpu);
         xenos::Endian e = xenos::Endian(a.index_endian);
         bool swap16 = e == xenos::Endian::Swap8In16;  // of the swaps only 8 in 16 stays within a 16 bit index
-        IndexRange r = a.index32 ? CopyIndices32(a.indices, a.count, e, out)
-                                 : CopyIndices16(a.indices, a.count, swap16, out);
+        IndexRange r = strip16 ? UploadStrip16(a, swap16, reinterpret_cast<uint16_t*>(ib.cpu)) :
+                       a.index32 ? CopyIndices32(a.indices, a.count, e, out) : CopyIndices16(a.indices, a.count, swap16, out);
         if (r.min > r.max) return false;
         min = r.min;
         max = r.max;
         offset = ib.offset;
         if (a.fenced) kept = {a.indices, a.count, format, upload_epoch_, offset, min, max};
     }
-    if (Latch(binds_.index_offset, offset)) ctx_->IASetIndexBuffer(data_.buffer.Get(), DXGI_FORMAT_R32_UINT, offset);
+    BindIndices(offset, strip16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT);
     return true;
 }
 
@@ -1712,14 +1877,25 @@ bool D3D11Backend::UploadIndices(const DrawArgs& a, D3D_PRIMITIVE_TOPOLOGY& topo
     Alloc ib = Upload(data_, uint32_t(list.size() * 4), 4);
     if (!ib.cpu) return false;
     std::memcpy(ib.cpu, list.data(), list.size() * 4);
-    if (Latch(binds_.index_offset, ib.offset)) {
-        ctx_->IASetIndexBuffer(data_.buffer.Get(), DXGI_FORMAT_R32_UINT, ib.offset);
-    }
+    BindIndices(ib.offset, DXGI_FORMAT_R32_UINT);
     return true;
 }
 
+uint64_t D3D11Backend::ReserveGeometry(const DrawArgs& a, const ShaderInfo& vs) {
+    const uint64_t parent = combined_world_ && a.snapshot && !a.fenced && !vs.unknown && !vs.memexport &&
+                            !vs.fetch_anywhere ? a.vertex_parent : 0;
+    const bool start = parent && parent != upload_parent_;
+    if (start) upload_parent_ = parent;
+    if (start || a.fences != draw_fences_) {
+        draw_fences_ = a.fences;
+        upload_epoch_++;
+    }
+    Reserve(data_, start && data_.size > kDataRing ? data_.size - kDrawData : kDrawData);
+    return parent;
+}
+
 // the vertices the draw reads, copied raw into the data ring; the vertex shader decodes them
-void D3D11Backend::UploadStreams(const DrawArgs& a, const ShaderInfo& vs, uint32_t min, uint32_t max) {
+void D3D11Backend::UploadStreams(const DrawArgs& a, const ShaderInfo& vs, uint32_t min, uint32_t max, uint64_t parent) {
     std::vector<VertexFetchConstant>& fetch = stream_consts_;
     fetch.assign(std::max<size_t>(vs.fetches.size(), 1), {});
     auto& copied = stream_copies_;  // stream and stride to ring offset of vertex 0
@@ -1738,15 +1914,27 @@ void D3D11Backend::UploadStreams(const DrawArgs& a, const ShaderInfo& vs, uint32
             uint64_t first = std::max<uint64_t>(uint64_t(low) * stride, sf.first);
             uint64_t end = std::min<uint64_t>(uint64_t(high) * stride, sf.size);
             uint64_t bytes = end > first ? end - first : 0;
-            KeptVertices& kept = kept_vertices_[KeptSlot(sf.data, first, end)];
-            bool same = kept.epoch == upload_epoch_ && kept.data == sf.data && kept.first == first &&
-                        kept.end == end;
-            if (a.fenced && same) {
-                copied.emplace_back(key, uint32_t(kept.offset - first));
+            // A segmented capture owns these exact bytes until its parent finishes.
+            // Never match a subrange with a different source origin or a fenced guest pointer.
+            const bool reusable = a.fenced || (parent && sf.data && sf.first == first && bytes >= 16);
+            KeptVertices* kept = nullptr;
+            bool hit = false;
+            if (reusable) {
+                // Avoid displacing the first pass before its material. A full probe just uploads.
+                const size_t slot = KeptSlot(sf.data, first, end);
+                for (size_t i = 0; i < (parent ? 4u : 1u); ++i) {
+                    auto& e = kept_vertices_[(slot + i) & (kKeptUploads - 1)];
+                    const bool live = e.epoch == upload_epoch_ && e.parent == parent;
+                    hit = live && e.data == sf.data && e.first == first && e.end == end;
+                    if (hit || !live || !parent) { kept = &e; break; }
+                }
+            }
+            if (hit) {
+                copied.emplace_back(key, uint32_t(kept->offset - first));
             } else {
                 Alloc v = Upload(data_, uint32_t(std::max<uint64_t>(bytes, 16)), 16);
-                if (a.fenced) kept = {sf.data, first, end, upload_epoch_, v.offset};
                 if (bytes && v.cpu) std::memcpy(v.cpu, sf.data + (first - sf.first), size_t(bytes));
+                if (kept && v.cpu) *kept = {sf.data, first, end, upload_epoch_, v.offset, parent};
                 copied.emplace_back(key, uint32_t(v.offset - first));
             }
             it = copied.end() - 1;
@@ -1864,23 +2052,32 @@ void D3D11Backend::Draw(const State& s, const DrawArgs& a) {
     StateKey k;
     Bound bound;
     if (!BindTargets(s, ps_info, k, bound)) return;
+    if (hd_ui_ && ps && !g_shader_hooks && !s.tile_target && !s.tiled_width && !s.tiled_height &&
+        app::kGame.ui_pair && app::kGame.ui_shader && app::kGame.draw_placement &&
+        app::kGame.ui_pair(s.vs->hash, s.ps->hash) &&
+        app::kGame.draw_placement(s, a, bound.w, bound.h) == app::DrawPlacement::Interface) {
+        if (auto* enhanced = UiVariant(*s.ps, ps_opt, *ps)) {
+            if (auto* shader = PixelShader(*enhanced)) {
+                ps = enhanced;
+                pso = shader;
+            }
+        }
+    }
     // saving the last target drew passes over what this draw set
     if (cap_ && bound.rt && CapStep(bound.rt)) BindTargets(s, ps_info, k, bound);
     FillKeyStates(s, bound.scale, k);
     if (!bound.ds) k.depth_control = 0;
+    else if ((k.depth_control & 6) == 2 && app::kGame.force_depth_write && app::kGame.force_depth_write(s, a))
+        k.depth_control |= 4;
     // the draw's uploads fit before either ring starts over
-    Reserve(data_, kDrawData);
+    const uint64_t parent = ReserveGeometry(a, vs->info);
     Reserve(consts_, kDrawConsts);
-    if (a.fences != draw_fences_) {
-        draw_fences_ = a.fences;
-        upload_epoch_++;
-    }
     D3D_PRIMITIVE_TOPOLOGY topo;
     uint32_t count = 0;
     uint32_t min = 0;
     uint32_t max = 0;
     if (!UploadIndices(a, topo, count, min, max)) return;
-    UploadStreams(a, vs->info, min, max);
+    UploadStreams(a, vs->info, min, max, parent);
     BindTextures(s, vs->info, ShaderStage::Vertex, kVsTextures);
     BindTextures(s, ps_info, ShaderStage::Pixel, kPsTextures);
     DrawConstants c{};
@@ -1891,17 +2088,19 @@ void D3D11Backend::Draw(const State& s, const DrawArgs& a) {
 
     float factor[4];
     for (uint32_t i = 0; i < 4; i++) factor[i] = s.RegF(kRbBlendRed + i);
-    ID3D11BlendState* blend = BlendState(k);
+    const bool changed = Latch(binds_.fixed, k);
+    ID3D11BlendState* blend = changed || !binds_.blend ? BlendState(k) : binds_.blend;
     bool factor_changed = Latch(binds_.blend_factor, factor);
     if (Latch(binds_.blend, blend) || factor_changed) ctx_->OMSetBlendState(blend, factor, 0xFFFFFFFF);
-    ID3D11DepthStencilState* depth = DepthState(k);
+    ID3D11DepthStencilState* depth = changed || !binds_.depth ? DepthState(k) : binds_.depth;
     uint32_t stencil_ref = Bits(s.Reg(kRbStencilRefMask), 0, 8);
     bool ref_changed = Latch(binds_.stencil_ref, stencil_ref);
     if (Latch(binds_.depth, depth) || ref_changed) ctx_->OMSetDepthStencilState(depth, stencil_ref);
-    ID3D11RasterizerState* raster = RasterState(k);
+    ID3D11RasterizerState* raster = changed || !binds_.raster ? RasterState(k) : binds_.raster;
     if (Latch(binds_.raster, raster)) ctx_->RSSetState(raster);
     D3D11_VIEWPORT vp{0, 0, std::ceil(bound.w * bound.scale), std::ceil(bound.h * bound.scale), 0, 1};
     RECT sc = HostRect(GuestScissor(s, bound.w, bound.h), bound.scale);
+    presentation_.PlaceDraw(s, a, bound.w, bound.h, vp.TopLeftX, vp.Width, sc);
     if (Latch(binds_.viewport, vp)) ctx_->RSSetViewports(1, &vp);
     if (Latch(binds_.scissor, sc)) ctx_->RSSetScissorRects(1, &sc);
     if (Latch(binds_.vs, vso)) ctx_->VSSetShader(vso, nullptr, 0);
@@ -1925,9 +2124,12 @@ void D3D11Backend::Draw(const State& s, const DrawArgs& a) {
             uint32_t fetch[6];
             ReadFetch(s, ps_info.textures[i].fetch, fetch);
             xenos::TextureFetch t = xenos::DecodeTextureFetch(fetch);
-            bool resolve = FindResolved(t, ps_info.textures[i]) != nullptr;
+            const bool stacked = StackedFetch(ps_info.textures[i], t);
+            const bool resolve = stacked ? i < kPsTextures && binds_.views[1][i] && resolved_.contains(ResolvedKey(t.base, 0))
+                                         : FindResolved(t, ps_info.textures[i]) != nullptr;
             std::fprintf(cap_, "     tex %u at %08X format %u %ux%u%s\n", i, t.base, uint32_t(t.format), t.width,
                          t.height, resolve ? " resolve" : "");
+            if (stacked) std::fprintf(cap_, "       stacked layers %u\n", t.stacked_layers);
             CapFetch(cap_, fetch, t);
         }
     }
@@ -1961,6 +2163,19 @@ void D3D11Backend::Clear(const State& s, uint32_t flags, const float color[4], f
         if (flags >> i & 1) clear(ColorTarget(s, i, height), 1u << i);
     }
     if (flags & (kClearZ | kClearStencil)) clear(DepthTarget(s, height), flags & (kClearZ | kClearStencil));
+    // A title may reuse a zeroed color span as a smaller, single-sample depth surface.
+    if (flags == 1 && color[0] == 0 && color[1] == 0 && color[2] == 0 && color[3] == 0 && app::kGame.zero_depth_alias) {
+        Surface alias{};
+        uint32_t rows = 0;
+        if (app::kGame.zero_depth_alias(s, r, alias, rows)) {
+            Edram sf{alias.base, alias.format, alias.samples, alias.pitch};
+            if (Target* ds = EnsureTarget(sf, true, alias.pitch, rows)) {
+                RECT region = HostRect({0, 0, int32_t(alias.pitch), int32_t(rows)}, ds->scale);
+                ClearTarget(*ds, kClearZ | kClearStencil, color, 0, 0, &region);
+                if (cap_) std::fprintf(cap_, "     depth alias %u %ux%u z 0 stencil 0\n", alias.base, alias.pitch, rows);
+            }
+        }
+    }
 }
 
 // D3D Resolve: the target's rect to the texture at dst_base, held on the host and read in place of guest memory
@@ -2107,7 +2322,8 @@ void D3D11Backend::Copy(const CopyArgs& c) {
 
 // from's rect over to's, filtered as D3DX's linear and box filters do
 void D3D11Backend::CopyResolved(Resolved& from, Resolved& to, const Rect& src, const Rect& dst) {
-    if (!EnsurePass(Pass::Blit)) return;
+    to.revision = 0;
+    if (!from.srv || !to.rtv[0] || !EnsurePass(Pass::Blit)) return;
     float w = float(from.width);
     float h = float(from.height);
     PassConstants c;
@@ -2122,6 +2338,7 @@ void D3D11Backend::CopyResolved(Resolved& from, Resolved& to, const Rect& src, c
     D3D11_VIEWPORT vp{dst.x1 * ts, dst.y1 * ts, dw, dh, 0, 1};
     RECT sc{0, 0, LONG(std::ceil(to.width * ts)), LONG(std::ceil(to.height * ts))};
     RunPass(Pass::Blit, to.rtv[0].Get(), from.srv.Get(), c, vp, sc);
+    to.revision = ++resolve_revision_;
 }
 
 // a lock: resolves to the texture are read back from now on, when the host holds its texels as the guest's bytes
@@ -2177,9 +2394,10 @@ void D3D11Backend::LandCpuReads() {
 }
 
 void D3D11Backend::CopyResolve(Target& src, Resolved& dst, const ResolveArgs& r) {
+    dst.revision = 0;
     bool ms = src.samples > 1;
     Pass pass = ms ? Pass::ResolveMs : Pass::Resolve;
-    if (!EnsurePass(pass)) return;
+    if (!src.srv || !dst.rtv[std::min(r.dst_face, dst.faces - 1)] || !EnsurePass(pass)) return;
     // source in its own host pixels; destination in whole host pixels by HostRect's rule, so tiled resolves meet
     float ss = src.scale;
     float ds = dst.scale;
@@ -2199,6 +2417,7 @@ void D3D11Backend::CopyResolve(Target& src, Resolved& dst, const ResolveArgs& r)
     D3D11_VIEWPORT vp{float(to.left), float(to.top), float(to.right - to.left), float(to.bottom - to.top), 0, 1};
     RECT sc{0, 0, LONG(std::ceil(dst.width * ds)), LONG(std::ceil(dst.height * ds))};
     RunPass(pass, dst.rtv[std::min(r.dst_face, dst.faces - 1)].Get(), src.srv.Get(), c, vp, sc);
+    dst.revision = ++resolve_revision_;
 }
 
 // Present
@@ -2222,18 +2441,15 @@ void D3D11Backend::ResizeSwap() {
     Unbind();
 }
 
-// the frame over the window at the console's aspect, bars around it
 void D3D11Backend::BlitToSwap(ID3D11ShaderResourceView* src, uint32_t swizzle, uint32_t w, uint32_t h) {
-    float aspect = app::Widescreen() ? 16.0f / 9.0f : 4.0f / 3.0f;
-    float vw = std::min(float(swap_w_), swap_h_ * aspect);
-    float vh = vw / aspect;
     PassConstants c;
     c.rect[2] = float(w);
     c.rect[3] = float(h);
     c.opts[0] = 1;
     c.swizzle[0] = swizzle;
-    D3D11_VIEWPORT vp{(swap_w_ - vw) / 2, (swap_h_ - vh) / 2, vw, vh, 0, 1};
     RECT sc{0, 0, LONG(swap_w_), LONG(swap_h_)};
+    const auto frame = presentation_.Frame(float(swap_w_), float(swap_h_), sc);
+    D3D11_VIEWPORT vp{frame.x, frame.y, frame.width, frame.height, 0, 1};
     RunPass(Pass::Display, bb_rtv_.Get(), src, c, vp, sc);
 }
 
@@ -2319,7 +2535,9 @@ void D3D11Backend::Present(const uint32_t front[6]) {
         latency::Submitted(latency_fence_, fence_value_);
     }
     presents_++;
+    upload_parent_ = 0;
     frame_++;
+    stacked_.Retire(frame_);
     HashAhead();
     frame_textures_.clear();
     WaitFrame(uint32_t(frame_ % kFrames));
@@ -2341,11 +2559,18 @@ void D3D11Backend::Present(const uint32_t front[6]) {
 
 // a render scale or MSAA setting changed: every target made again
 void D3D11Backend::ApplySettings() {
+    presentation_.BeginFrame();
+    hd_ui_ = app::kGame.hd_ui && app::kGame.hd_ui();
+    const auto shadow_side = app::kGame.shadow_resolution ? app::kGame.shadow_resolution() : 0;
     float scale = std::min(app::RenderScale(guest_h_), float(max_size_) / float(std::max(guest_w_, guest_h_)));
-    if (scale != scale_) {
+    if (scale != scale_ || shadow_side != shadow_side_) {
         DropTargets();
+        spare_resolved_.clear();
+        stacked_ = {};
+        reported_side_ = 0;
+        shadow_side_ = shadow_side;
         scale_ = scale;
-        LOGR("D3D11: render scale %.3f", scale_);
+        LOGR("D3D11: render scale %.3f, shadow map side %u (0=automatic)", scale_, shadow_side_);
     }
     if (app::Get().msaa != msaa_set_) {
         DropTargets();
@@ -2443,6 +2668,7 @@ void D3D11Backend::CapShader(const Shader* sh, const ShaderOptions& opt, const V
     if (!cap_shaders_.insert(v).second) return;
     ShaderInfo info;
     std::string hlsl = TranslateShader(sh->stage, sh->code.data(), sh->code.size(), opt, info, ShaderTarget::Dxbc);
+    if (v->reconstructed) app::kGame.ui_shader(sh->hash, hlsl);
     std::filesystem::path dir = cap_dir_ / "shaders";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);

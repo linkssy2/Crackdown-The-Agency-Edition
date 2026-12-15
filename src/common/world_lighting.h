@@ -1,11 +1,29 @@
 #pragma once
 
+#include "gpu/compiler.h"
 #include "gpu/shader_object.h"
 #include "gpu/state.h"
 #include <bit>
 #include <cmath>
+#include <cstring>
+#include <string_view>
 
 namespace crackdown {
+
+// The spherical light quad sits one radius in front of its centre. Off-axis the
+// entire quad can cross the near plane even while the sphere lights visible ground.
+// Extend its own camera-inside fallback when clip W < Z, keeping depth reconstruction,
+// tile cropping and per-pixel attenuation in the original shader.
+inline void SphericalLightProjection(const uint32_t* code, size_t words, std::string& body) {
+    if (words != 162 || !code || gpu::Hash64(code, words * sizeof(*code)) != 0x3F5B96E126F5EE6Aull)
+        return;
+    constexpr std::string_view predicate = "PredSet(sa != 0)";
+    const auto at = body.find(predicate);
+    if (at == std::string::npos || body.find(predicate, at + 1) != std::string::npos ||
+        body.find("r[0].xw = vt.xw;") >= at || body.find("r[3].xy = vt.xy;", at) == std::string::npos)
+        return;
+    body.replace(at, predicate.size(), "PredSet(sa != 0 || r[0].x < r[0].w)");
+}
 
 // Validate the upper half-resolution passes before changing any worker-owned state.
 inline bool WorldLighting(const gpu::State& s, gpu::State* kept, uint8_t* kept_consts, bool downsample) {

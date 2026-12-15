@@ -33,8 +33,10 @@ inline bool WorldEffect(const gpu::State& s, uint8_t* owned_constants, uint32_t 
         const auto v = __builtin_bswap32(std::bit_cast<uint32_t>(f));
         std::memcpy(owned_constants + offset, &v, sizeof(v));
     };
-    if (shaders(0x04e8e7971adbd641ull, 192, 0x21d800c611849b17ull, 105)) {
-        // Decals use (depthUV.y - c8.w) * c8.z for the normal texture.
+    if (shaders(0x04e8e7971adbd641ull, 192, 0x21d800c611849b17ull, 105) ||
+        shaders(0x88f72ce8fb4b836eull, 180, 0x19c24e5e0668c15full, 105) ||
+        shaders(0xf628e5dd991c9d7dull, 117, 0x19c24e5e0668c15full, 105)) {
+        // Both disc and DLC decals sample the normal texture at (depthUV.y - c8.w) * c8.z.
         if (tile < 0 || !bytes || !(s.vs->info.constants[0] & (1ull << 4)) ||
             !texture(0, depth, 23, 720) || !texture(1, scratch, 6, 484)) return false;
         const auto* c = bytes + 8 * 16;

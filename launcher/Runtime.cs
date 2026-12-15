@@ -16,6 +16,7 @@ namespace PacificCity
         const string Dlc = @"dlc-packages\4D5307DC\00000002\";
         const string Update = @"title-update\596F9615\TU_16L61US_0000004000000.00000000001G1";
         const string Setup = @"support\payload\setup_backend.py";
+        internal const string ModScript = @"support\payload\mods.py";
 
         internal static bool Portable(string root)
         {
@@ -27,6 +28,43 @@ namespace PacificCity
             return Path.GetFullPath(Path.Combine(root, Portable(root) ? "game" : Release));
         }
 
+        internal static string PreferencesPath(string root)
+        {
+            return Path.Combine(root, Portable(root) ? "launcher" : @"out\launcher", "preferences.ini");
+        }
+
+        internal static bool? SkipIntroPreference(string root, string[] rows = null)
+        {
+            if (rows == null)
+            {
+                string path = PreferencesPath(root);
+                if (!File.Exists(path)) return null;
+                rows = File.ReadAllLines(path);
+            }
+            foreach (string row in rows)
+            {
+                if (row == "skip_intro=1") return true;
+                if (row == "skip_intro=0") return false;
+            }
+            return null;
+        }
+
+        // Display the existing top-level game option until the user chooses a launcher override.
+        internal static bool SkipIntroDefault(string root)
+        {
+            string path = Path.Combine(GameDirectory(root), "settings.toml");
+            if (!File.Exists(path)) return true;
+            foreach (string row in File.ReadLines(path))
+            {
+                string line = row.Split('#')[0].Trim();
+                if (line.StartsWith("[", StringComparison.Ordinal)) break;
+                int eq = line.IndexOf('=');
+                if (eq > 0 && line.Substring(0, eq).Trim() == "skip_intro")
+                    return line.Substring(eq + 1).Trim() != "false";
+            }
+            return true;
+        }
+
         internal static string InputDirectory(string root)
         {
             string assets = Path.Combine(root, "assets");
@@ -36,6 +74,12 @@ namespace PacificCity
                 !File.Exists(Path.Combine(assets, "default.xex")))
             {
                 string parent = Path.GetFullPath(Path.Combine(root, "..", "assets"));
+                foreach (string entry in Directory.EnumerateFileSystemEntries(assets))
+                {
+                    string name = Path.GetFileName(entry);
+                    if (name != "SETUP.txt" && name != ".crackdown-ready-v3.json" && name != ".crackdown-ready.json")
+                        return assets;
+                }
                 if (File.Exists(Path.Combine(parent, "default.xex")) ||
                     File.Exists(Path.Combine(parent, @".installed\default.xex"))) return parent;
             }
@@ -106,8 +150,14 @@ namespace PacificCity
             return problem ?? CheckCompatibility(GameDirectory(root), update, dlc);
         }
 
+#if LAUNCHER_TESTING
+        internal static bool AssumeGameClosed;
+#endif
         internal static bool IsRunning()
         {
+#if LAUNCHER_TESTING
+            if (AssumeGameClosed) return false;
+#endif
             var games = Process.GetProcessesByName("Crackdown");
             foreach (var game in games) game.Dispose();
             return games.Length != 0;
@@ -125,6 +175,13 @@ namespace PacificCity
 
         internal static string Verify(string root, Action<string, string> display = null)
         {
+            bool canInstall;
+            return Verify(root, display, out canInstall);
+        }
+
+        internal static string Verify(string root, Action<string, string> display, out bool canInstall)
+        {
+            canInstall = false;
             try
             {
                 // Report each package even when the installed host still needs an update.
@@ -147,7 +204,7 @@ namespace PacificCity
                     (profile.Exists && (profile.Attributes & FileAttributes.ReparsePoint) != 0) ||
                     (marker.Exists && (marker.Attributes & FileAttributes.ReparsePoint) != 0) ||
                     File.Exists(profile.FullName) || Directory.Exists(marker.FullName))
-                    return "Check the profile 7 folder and its profile.bin in the " + folderName + " folder.";
+                    return "Check the hdd7 save folder and its profile.bin in the " + folderName + " folder.";
 
                 // XEXRecomp chooses the nearest assets directory above the executable.
                 foreach (string folder in portable ? new[] { "game" } : new[] { Release, @"out\build", "out" })
@@ -155,6 +212,7 @@ namespace PacificCity
                         return "Another assets folder in " + folder + " hides the project's game files.";
                 if (portable)
                 {
+                    canInstall = true;
                     var ready = new FileInfo(Path.Combine(root, @"assets\.crackdown-ready-v3.json"));
                     if (!ready.Exists || ready.Length == 0 || (ready.Attributes & FileAttributes.ReparsePoint) != 0)
                         return "Select Prepare files to build this version from the game, Title Update 6 and both packs in assets.";
@@ -182,6 +240,11 @@ namespace PacificCity
             catch (UnauthorizedAccessException error) { return "Check folder access and refresh. " + error.Message; }
         }
 
+        internal static ProcessStartInfo ScanStart(string root)
+        {
+            return PythonStart(root, Setup + " scan");
+        }
+
         internal static ProcessStartInfo PrepareStart(string root, bool diagnostic = false)
         {
             return PythonStart(root, Setup + " prepare" + (diagnostic ? " --diagnostic" : ""));
@@ -190,6 +253,13 @@ namespace PacificCity
         internal static ProcessStartInfo UpdateStart(string root)
         {
             return PythonStart(root, @"support\payload\check_updates.py");
+        }
+
+        internal static ProcessStartInfo ModStart(string root, string action)
+        {
+            if (action != "status" && action != "install" && action != "enable" && action != "disable")
+                throw new ArgumentException("Unknown mod action.", "action");
+            return PythonStart(root, ModScript + " " + action);
         }
 
         static ProcessStartInfo PythonStart(string root, string arguments)
@@ -216,7 +286,7 @@ namespace PacificCity
         }
 
         internal static async Task<string> RunHelper(ProcessStartInfo command, Action<string> showProgress = null,
-                                                      int timeout = Timeout.Infinite)
+                                                      int timeout = Timeout.Infinite, Action<string> onAsset = null)
         {
             using (var helper = Process.Start(command))
             {
@@ -231,7 +301,8 @@ namespace PacificCity
                 while ((line = await helper.StandardOutput.ReadLineAsync()) != null)
                 {
                     string progress = ProgressText(line);
-                    if (progress != null && showProgress != null) showProgress(progress);
+                    if (onAsset != null && line.StartsWith("asset ", StringComparison.Ordinal)) onAsset(line);
+                    else if (progress != null && showProgress != null) showProgress(progress);
                     else if (!String.IsNullOrWhiteSpace(line)) result = line.Trim();
                 }
                 await exit;
@@ -243,7 +314,7 @@ namespace PacificCity
             }
         }
 
-        internal static ProcessStartInfo GameStart(string root, bool diagnostic)
+        internal static ProcessStartInfo GameStart(string root, bool diagnostic, bool? skipIntro = null)
         {
             string dir = GameDirectory(root);
             var start = new ProcessStartInfo(Path.Combine(dir, "Crackdown.exe"), "--instance 7") {
@@ -268,15 +339,17 @@ namespace PacificCity
             env["XEX_STATIC_MESH"] = "1";
             env["XEX_STATIC_SHADOW"] = "0";
             env["XEX_SMALL_CITY"] = "wide";
+            skipIntro = skipIntro ?? SkipIntroPreference(root);
+            if (skipIntro.HasValue) env["XEX_SKIP_INTRO"] = skipIntro.Value ? "1" : "0";
             env["XEX_DIAGNOSTICS"] = diagnostic ? "1" : "0";
             if (diagnostic) env["XEX_HITCH_TRACE"] = "1";
             return start;
         }
 
-        internal static ProcessStartInfo StartCommand(string root, bool diagnostic, bool shortcut)
+        internal static ProcessStartInfo StartCommand(string root, bool diagnostic, bool shortcut, bool? skipIntro = null)
         {
             string error = Verify(root);
-            if (error == null) return GameStart(root, diagnostic);
+            if (error == null) return GameStart(root, diagnostic, skipIntro);
             if (shortcut && Portable(root))
                 return new ProcessStartInfo(Path.Combine(root, "Crackdown Launcher.exe")) {
                     WorkingDirectory = root, UseShellExecute = false
@@ -284,7 +357,7 @@ namespace PacificCity
             throw new InvalidOperationException(error);
         }
 
-        internal static Process Play(string root, bool diagnostic, bool shortcut = false)
+        internal static Process Play(string root, bool diagnostic, bool shortcut = false, bool? skipIntro = null)
         {
             using (var gate = new Mutex(false, @"Local\XEXRecomp.Crackdown.TestLaunch"))
             {
@@ -295,7 +368,7 @@ namespace PacificCity
                 try
                 {
                     if (IsRunning()) throw new InvalidOperationException("Crackdown is already running.");
-                    return Process.Start(StartCommand(root, diagnostic, shortcut));
+                    return Process.Start(StartCommand(root, diagnostic, shortcut, skipIntro));
                 }
                 finally { gate.ReleaseMutex(); }
             }

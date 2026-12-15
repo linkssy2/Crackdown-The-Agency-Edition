@@ -22,8 +22,8 @@ def digest(file):
     return sha.hexdigest()
 
 
-def build_guest(assets, game, say, previous, log=None):
-    """Return the identity of a complete build, retaining the old module on failure."""
+def guest_identity(game, previous):
+    """Return the previous object only when its host, recipe, header and module still match."""
     kit = game / "compiler"
     host = game / HOST
     module = game / MODULE
@@ -36,7 +36,16 @@ def build_guest(assets, game, say, previous, log=None):
             and module.is_file() and (not WINDOWS or module.stat().st_mtime_ns > host.stat().st_mtime_ns)
             and previous.get("module") == digest(module)):
         return previous
+    return identity
 
+
+def build_guest(assets, game, say, previous, log=None):
+    """Return the identity of a complete build, retaining the old module on failure."""
+    identity = guest_identity(game, previous)
+    if identity is previous:
+        return previous
+    kit = game / "compiler"
+    module = game / MODULE
     with tempfile.TemporaryDirectory(prefix=".compile-", dir=game) as workdir:
         work = Path(workdir)
         def run(label, command):

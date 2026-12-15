@@ -1,4 +1,5 @@
 #include "gpu/shaders.h"
+#include "gpu/vertex_shader_adjustment.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -1210,6 +1211,11 @@ std::string Translator::Translate() {
     indent_ = 1;
     if (branches) EmitDispatch(cfs);
     else EmitStraight(cfs);
+    if (stage_ == ShaderStage::Vertex && !info_.unknown && !info_.memexport) {
+        if (auto adjust = g_vertex_shader_adjustment.load(std::memory_order_acquire))
+            adjust(code_, dwords_, body_);
+    }
+    info_.direct_fetches_only = info_.straight_vertex_flow && !info_.unknown && !info_.fetch_anywhere;
     info_.kills = body_.find("Kill(") != std::string::npos;
     return Head() + "\nvoid Run() {\n" + body_ + "}\n" + Entry();
 }

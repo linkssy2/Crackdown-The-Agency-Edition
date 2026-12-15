@@ -10,7 +10,7 @@ from xui_format import edit, xzp
 
 SOURCE_SHA256 = '66f67cd7b0803d67dd05d578babe0abbe143e1c4aab7355ed381980d7aa5d9bf'
 OUTPUT_SHA256 = '05894bfcb9c686c88508eaf2ab30b5e3b02ace9ea4e8dd156d5f6f87dfb4c690'
-OUTPUT = recipe.ROOT / 'out/tests/tu6-options/Scene_CommonDLC.xzp'
+OUTPUT = recipe.ROOT / 'out/menus/tu6-options/Scene_CommonDLC.xzp'
 
 
 def build(original, assets=recipe.ROOT / 'assets'):
@@ -58,7 +58,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path, help='Free-For-All Pack/XUIFrontEnd/Scene_CommonDLC.xzp')
     source = parser.parse_args().source.resolve(strict=True)
-    if OUTPUT.resolve() == source or not OUTPUT.resolve().is_relative_to((recipe.ROOT / 'out/tests').resolve()):
+    if OUTPUT.resolve() == source or not OUTPUT.resolve().is_relative_to((recipe.ROOT / 'out/menus').resolve()):
         parser.error('unsafe private output path')
     original = source.read_bytes()
     result = build(original)

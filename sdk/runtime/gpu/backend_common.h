@@ -105,7 +105,11 @@ inline void ReadFetch(const State& s, uint32_t index, uint32_t out[6]) {
 }
 
 inline bool FlatFetch(const TextureBinding& b, const xenos::TextureFetch& t) {
-    return b.dimension == uint8_t(xenos::Dimension::D3) && t.dimension == xenos::Dimension::D2;
+    return b.dimension == uint8_t(xenos::Dimension::D3) && t.dimension == xenos::Dimension::D2 && t.stacked_layers == 1;
+}
+
+inline bool StackedFetch(const TextureBinding& b, const xenos::TextureFetch& t) {
+    return t.stacked_layers > 1 && b.dimension <= uint8_t(xenos::Dimension::D3);
 }
 
 inline uint32_t PhysicalOf(uint32_t address) { return address & (mem::kPhysicalSize - 1); }

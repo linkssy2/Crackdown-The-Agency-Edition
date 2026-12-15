@@ -76,10 +76,12 @@ def members(path, windows):
 
 
 def allowed(name, windows):
-    if name in {"assets/SETUP.txt", "SHA256SUMS", "recomplauncher.json"}:
+    if name in {"assets/SETUP.txt", "support/SHA256SUMS", "recomplauncher.json", "mods/Read me.txt"}:
+        return True
+    if name == ("support/payload/archive.dll" if windows else "payload/libarchive.so"):
         return True
     if windows:
-        if name in WIN_APPS or name == "support/Read me.md":
+        if name in WIN_APPS or name in {"support/Read me.md"}:
             return True
         if re.fullmatch(r"game/(avcodec-62|avutil-60|swresample-6|dxcompiler|dxil|msvcp140(_atomic_wait)?|vcruntime140(_1)?)\.dll", name):
             return True
@@ -98,7 +100,7 @@ def allowed(name, windows):
         r"licenses/(.+/)?(LICENSE(-LLVM|-MS|-MIT)?(\.txt|\.md|\.MIT)?|[\w-]+\.copyright|"
         r"(Apache-2\.0|MIT|LLVM-LICENSE|FFmpeg-LICENSE|Xenia|BLOODIER_EDITION_LICENSE)\.txt|sdk_license\.rtf|"
         r"OFL\.txt|README\.md|INTEGRATION_CREDITS\.md|sdk_third_party_notices\.rtf|THIRD_PARTY\.txt|COPYING\.LGPLv2\.1)|"
-        r"payload/((game_files|setup_backend|disc_import|check_updates|build_game|overlays|build_native_options|"
+        r"payload/((mods|dredd|game_files|setup_backend|rar_reader|disc_import|check_updates|build_game|overlays|build_native_options|"
         r"build_tu6_options|prepare_traffic_lod|extract_xdvdfs)\.py|(release|native_menu_sources|disc-manifest)\.json|"
         r"xui_format/(LICENSE|(__init__|edit|schema|xus|xur|xzp)\.py))|"
         r"compiler/(config/([a-z0-9_]+\.toml|game\.overrides)|include/(cpu/ppc_(context|ops|vmx)\.h|exports\.h|"
@@ -115,9 +117,13 @@ def audit(path, banned, art):
                 f"Invalid archive checksum or line ending for {path.name}")
     prefix = path.name.removesuffix(".zip" if windows else ".tar.gz") + "/"
     payload = "support/payload/" if windows else "payload/"
+    reader = payload + ("archive.dll" if windows else "libarchive.so")
+    notice = ("support/" if windows else "") + "licenses/libarchive/LICENSE.txt"
     required = {"recomplauncher.json", "assets/SETUP.txt", payload + "disc-manifest.json",
+                reader, notice, payload + "rar_reader.py",
                 payload + "setup_backend.py", payload + "overlays.py", payload + "build_game.py"}
     required |= WIN_APPS if windows else LINUX_APPS | {"linux/agency.png", "linux/skyline.svg"}
+    required |= {"mods/Read me.txt", payload + "mods.py", payload + "dredd.py"}
     if not windows:
         required |= {"lib/libFAudio.so.0", "lib/libstb.so.0", "lib/libSDL2-2.0.so.0",
                      "licenses/native/libfaudio0.copyright", "licenses/native/libstb0.copyright",
@@ -136,7 +142,7 @@ def audit(path, banned, art):
         require(0 <= size <= 512 << 20 and total <= 2 << 30, f"Unexpected archive size at {full}")
         data = stream.read()
         require(len(data) == size, f"Truncated {full}")
-        if name == "SHA256SUMS":
+        if name == "support/SHA256SUMS":
             for line in data.decode("utf-8").splitlines():
                 digest, rel = line.split("  ", 1)
                 require(rel not in expected and re.fullmatch("[a-f0-9]{64}", digest), f"Invalid checksum {line}")
@@ -147,6 +153,11 @@ def audit(path, banned, art):
                 f"Game content in {full}")
         if name == payload + "disc-manifest.json":
             require(digest == DISC, "Wrong supported disc inventory")
+        if name == reader:
+            require(data.startswith(b"MZ" if windows else b"\x7fELF") and b"archive_read_support_format_rar5" in data,
+                    "Missing or incorrect RAR reader")
+        if name == notice:
+            require(data == (ROOT / "tools/licenses/libarchive-3.8.11/LICENSE.txt").read_bytes(), "Wrong libarchive notice")
         if name == "linux/agency.png":
             require(digest == LOGO, "Wrong Linux icon")
         if name == "linux/skyline.svg":

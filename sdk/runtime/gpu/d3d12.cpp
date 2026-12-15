@@ -1,4 +1,5 @@
 #include "gpu/backend.h"
+#include "gpu/presentation.h"
 #include "gpu/ui_textures.h"
 #include "gpu/ui_art.h"
 #include "gpu/resolve_shader.h"
@@ -23,6 +24,7 @@
 #include "gpu/contained_upload.h"
 #include "gpu/mapped_captures.h"
 #include "gpu/packed_vertex_fetch.h"
+#include "gpu/pipeline_cache_writer.h"
 #include "gpu/ready_upload_chunks.h"
 #include "gpu/upload_growth.h"
 #include "gpu/variant_warmup.h"
@@ -542,6 +544,7 @@ void Recycle(UploadChunks& chunks, SparseUploadLifetime* lifetime = nullptr) {
     }
     while (chunks.list.size() > chunks.at + 1 && chunks.list.back().idle > kChunkIdleTurns) {
         if (lifetime) lifetime->DestroyRetired(chunks.list.back().res.Get());
+        hitch::Timer release{hitch::UploadRelease};
         chunks.list.pop_back();
     }
     chunks.at = 0;
@@ -1386,7 +1389,7 @@ public:
 private:
     bool CreateDevice();
     bool CreateSwapChain();
-    void CreateHeaps();
+    bool CreateHeaps();
     bool CreateRootSignature();
     void CreateFrames();
     void CreateGpuTiming();
@@ -1395,6 +1398,8 @@ private:
     void RetireGpuTiming();
     void FailGpuTiming(const char* reason);
     void LoadPipelineCache();
+    void CachePipeline(const BuiltPipeline& b);
+    void WritePipeline(const BuiltPipeline& b);
     void StorePipeline(const PipelineKey& k, D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
                        ID3D12PipelineState* pso);
 
@@ -1442,6 +1447,7 @@ private:
     Variant* UiVariant(const Variant& source);
     Variant* FindVariant(Shader* s, const ShaderOptions& opt, bool warm = false);
     void WarmShaderArchiveEntry(bool vertex, const uint32_t* code, size_t words);
+    void BuildArchiveVariants(bool parallel);
     ID3D12PipelineState* EnsurePipeline(const PipelineKey& k, const Variant& vs, const Variant* ps);
     ID3D12PipelineState* FindPipeline(const PipelineKey& k, const Variant& vs, const Variant* ps);
     ComPtr<ID3D12PipelineState> MakePipeline(const BuiltPipeline& b) const;
@@ -1459,8 +1465,9 @@ private:
     Resolved* FindResolved(const xenos::TextureFetch& t, const TextureBinding& b, ShaderStage stage, uint32_t slot);
     Resolved* FindStackedResolved(const xenos::TextureFetch& t, ShaderStage stage, uint32_t slot);
     void TexFlags(const State& s, const ShaderInfo& info, ShaderStage stage, uint8_t flags[32]);
-    Shown FillTextureView(const TextureBinding& b, const uint32_t fetch[6], uint32_t at,
-                          ShaderStage stage, uint32_t slot, bool& authored_mips, D3D12_CPU_DESCRIPTOR_HANDLE* source);
+    Shown FillTextureView(const TextureBinding& b, const uint32_t fetch[6], const xenos::TextureFetch& t,
+                          uint32_t at, ShaderStage stage, uint32_t slot, bool& authored_mips,
+                          D3D12_CPU_DESCRIPTOR_HANDLE* source);
     uint32_t MakeTextureView(const ViewKey& key, const D3D12_SHADER_RESOURCE_VIEW_DESC& v);
     Texture* EnsureTexture(const xenos::TextureFetch& t);
     ComPtr<ID3D12Resource> PlaceTexture(const D3D12_RESOURCE_DESC& d, D3D12_RESOURCE_STATES state);
@@ -1474,7 +1481,8 @@ private:
     void LatchPackImage(Texture& tex);
     void CreatePackTexture(Texture& r, const texturedumper::Image& img);
     void ReleasePackTextures();
-    D3D12_SAMPLER_DESC SamplerDesc(const TextureBinding& b, const uint32_t fetch[6], int sharpness) const;
+    D3D12_SAMPLER_DESC SamplerDesc(const TextureBinding& b, const uint32_t fetch[6], const xenos::TextureFetch& t,
+                                  int sharpness) const;
     void NextSamplerHeap();
     uint32_t SamplerRun(const D3D12_SAMPLER_DESC* descs, uint32_t n);
     D3D12_GPU_DESCRIPTOR_HANDLE SamplerTable(uint32_t first) const;
@@ -1658,6 +1666,9 @@ private:
     uint32_t ui_next_slot_ = 1;
     uint64_t ui_texture_bytes_ = 0;
     uint32_t view_inc_ = 0, sampler_inc_ = 0, rtv_inc_ = 0, dsv_inc_ = 0;
+    // These heaps stay fixed for the device lifetime. Sampler heaps rotate separately.
+    D3D12_CPU_DESCRIPTOR_HANDLE view_cpu_{}, copy_cpu_{}, texture_cpu_{}, rtv_cpu_{}, dsv_cpu_{};
+    D3D12_GPU_DESCRIPTOR_HANDLE view_gpu_{};
     ComPtr<ID3D12DescriptorHeap> copy_heap_;  // copied into tables: kPsTextures null views, then each frame's raw ring
     ComPtr<ID3D12DescriptorHeap> texture_view_heap_;
     std::unordered_map<ViewKey, uint32_t, ViewKeyHash> texture_views_;  // to their slot in texture_view_heap_
@@ -1677,6 +1688,7 @@ private:
     bool tearing_ = false;
     uint32_t swap_w_ = 0, swap_h_ = 0;
     uint32_t guest_w_ = 0, guest_h_ = 0;
+    Presentation presentation_;
     float scale_ = 1;
     uint32_t shadow_side_ = 0;
     uint32_t msaa_ = 1;      // host samples of the title's multisampled targets
@@ -1754,6 +1766,8 @@ private:
     PreparedEntry* FindPrepared(const PreparedKey& k, bool& added, bool insert = true);
     void ClearPrepared();
     std::ofstream pipeline_cache_;  // each pipeline appended as it is made
+    std::mutex pipeline_write_lock_;
+    std::unique_ptr<PipelineCacheWriter<BuiltPipeline>> pipeline_writer_;
     VariantWarmup variant_warmup_;
     struct PackedVariant { uint64_t key; std::vector<uint8_t> dxil; };
     std::unordered_map<uint64_t, PackedVariant> packed_variants_; // populated during archive warmup only
@@ -1993,6 +2007,7 @@ private:
 };
 
 D3D12Backend::~D3D12Backend() {
+    pipeline_writer_.reset();  // drain every accepted record before closing the cache or device
     if (copy_request_) CloseHandle(copy_request_);
     if (ahead_enabled_) CloseHandle(ahead_enabled_);
     if (small_city_bypass_) CloseHandle(small_city_bypass_);
@@ -2274,8 +2289,7 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     guest_w_ = width;
     guest_h_ = height;
     if (!CreateDevice() || !CreateSwapChain()) return false;
-    CreateHeaps();
-    if (!ui_heap_) return false;
+    if (!CreateHeaps()) return false;
     if (!CreateRootSignature()) return false;
     CreateFrames();
     const char* ready = std::getenv("XEX_READY_UPLOAD_CHUNKS");
@@ -2310,25 +2324,45 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
         serial_timing_.Init(dev_.Get(), queue_.Get());
     const char* prepare_shaders = std::getenv("XEX_PREWARM_SHADERS");
     if (!prepare_shaders || std::strcmp(prepare_shaders, "0") != 0) {
+        const auto start = std::chrono::steady_clock::now();
+        size_t learned = 0;
         try {
             variant_warmup_.Open(app::ExeDir() / "cache" / "d3d12-variants-v1.bin");
-            if (variant_warmup_.Count() && app::kGame.prewarm_shader_archives)
+            learned = variant_warmup_.Count();
+            if (combined_renderer_ && !compact_shader_io_ && !g_extension && !g_shader_hooks &&
+                app::kGame.seed_shader_variants)
+                app::kGame.seed_shader_variants(variant_warmup_);
+            if (variant_warmup_.Count() && app::kGame.prewarm_shader_archives) {
                 app::kGame.prewarm_shader_archives([this](bool vertex, const uint32_t* code, size_t words) {
                     WarmShaderArchiveEntry(vertex, code, words);
                 });
+                BuildArchiveVariants(!g_extension && !g_shader_hooks);
+            }
         }
         catch (const std::bad_alloc&) { LOGR("D3D12: shader warmup metadata allocation failed"); }
-        LOGR("D3D12: prepared %zu observed guest shader variants from archives at startup, %zu learned recipes",
-             warmed_variants_, variant_warmup_.Count());
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+        LOGR("D3D12: prepared %zu observed guest shader variants from archives at startup, %zu learned recipes, %zu title hints in %lld ms",
+             warmed_variants_, learned, variant_warmup_.Count() - learned, static_cast<long long>(elapsed.count()));
     }
     LoadPipelineCache();
+    if (pipeline_cache_.is_open()) {
+        try {
+            pipeline_writer_ = std::make_unique<PipelineCacheWriter<BuiltPipeline>>(
+                [this](const BuiltPipeline& b) { WritePipeline(b); });
+        } catch (const std::system_error&) {
+            LOGR("D3D12: pipeline cache worker unavailable, using synchronous writes");
+        } catch (const std::bad_alloc&) {
+            LOGR("D3D12: pipeline cache queue allocation failed, using synchronous writes");
+        }
+    }
     {
         std::lock_guard lock(app::UiLock());
         if (!ImGui_ImplDX12_Init(dev_.Get(), kFrames, kSwapFormat, ui_heap_.Get(),
                                  ui_heap_->GetCPUDescriptorHandleForHeapStart(),
                                  ui_heap_->GetGPUDescriptorHandleForHeapStart())) return false;
     }
-    scale_ = app::RenderScale(guest_h_);
+    presentation_.BeginFrame();
+    scale_ = app::D3D12RenderScale(guest_h_, {swap_w_, swap_h_});
     shadow_side_ = app::kGame.shadow_resolution ? app::kGame.shadow_resolution() : 0;
     msaa_set_ = app::Get().msaa;
     msaa_ = Samples(msaa_set_);
@@ -2418,18 +2452,24 @@ bool D3D12Backend::CreateSwapChain() {
     return true;
 }
 
-void D3D12Backend::CreateHeaps() {
+bool D3D12Backend::CreateHeaps() {
     auto make = [&](D3D12_DESCRIPTOR_HEAP_TYPE t, uint32_t n, bool visible, ComPtr<ID3D12DescriptorHeap>& out) {
         D3D12_DESCRIPTOR_HEAP_DESC hd{};
         hd.Type = t;
         hd.NumDescriptors = n;
         hd.Flags = visible ? D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE : D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
-        dev_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&out));
+        const HRESULT hr = dev_->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&out));
+        if (FAILED(hr) || !out) {
+            LOGE("D3D12: descriptor heap type %u count %u failed %08X", unsigned(t), n, unsigned(hr));
+            return 0u;
+        }
         return dev_->GetDescriptorHandleIncrementSize(t);
     };
     view_inc_ = make(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViewsPerFrame * kFrames, true, view_heap_);
+    if (!view_inc_) return false;
     for (auto& heap : sampler_heaps_) {
         sampler_inc_ = make(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerCount, true, heap);
+        if (!sampler_inc_) return false;
     }
     sampler_heap_ = sampler_heaps_[0];
     // every slot holds a sampler, as draws index the whole heap
@@ -2443,9 +2483,16 @@ void D3D12Backend::CreateHeaps() {
     }
     rtv_inc_ = make(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kNullRtv + 1, false, rtv_heap_);
     dsv_inc_ = make(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvCount, false, dsv_heap_);
-    make(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kUiTextures, true, ui_heap_);
-    make(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kPsTextures + kFrames, false, copy_heap_);
-    make(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTextureViews, false, texture_view_heap_);
+    if (!rtv_inc_ || !dsv_inc_ ||
+        !make(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kUiTextures, true, ui_heap_) ||
+        !make(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kPsTextures + kFrames, false, copy_heap_) ||
+        !make(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTextureViews, false, texture_view_heap_)) return false;
+    view_cpu_ = view_heap_->GetCPUDescriptorHandleForHeapStart();
+    view_gpu_ = view_heap_->GetGPUDescriptorHandleForHeapStart();
+    copy_cpu_ = copy_heap_->GetCPUDescriptorHandleForHeapStart();
+    texture_cpu_ = texture_view_heap_->GetCPUDescriptorHandleForHeapStart();
+    rtv_cpu_ = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+    dsv_cpu_ = dsv_heap_->GetCPUDescriptorHandleForHeapStart();
     D3D12_SHADER_RESOURCE_VIEW_DESC nv{};
     nv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     nv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -2459,6 +2506,7 @@ void D3D12Backend::CreateHeaps() {
     null.Format = kNullRtvFormat;
     null.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
     dev_->CreateRenderTargetView(nullptr, &null, Rtv(kNullRtv));
+    return true;
 }
 
 // b0 to b3 as root constant buffers, textures/samplers per stage, and a separate bounded raw vertex view
@@ -2542,7 +2590,7 @@ void D3D12Backend::CreateFrames() {
 // Opt-in timestamps observe the existing direct queue. They never submit or wait for work.
 void D3D12Backend::CreateGpuTiming() {
     if (!diag::Perf() && !hitch::enabled) return;
-    if (hitch::enabled) LOGR("Hitch trace enabled: active DXGI intervals >=14 ms and >=1.5x recent cadence");
+    if (hitch::enabled) LOGR("Hitch trace enabled: active DXGI cadence and spikes >=14 ms and >=1.5x recent cadence");
     D3D12_QUERY_HEAP_DESC qd{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kFrames * 2, 0};
     D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_READBACK};
     D3D12_RESOURCE_DESC rd = BufferDesc(kFrames * 2 * sizeof(uint64_t));
@@ -2633,11 +2681,11 @@ std::vector<CachedPipeline> ParsePipelines(const std::vector<char>& file, size_t
         std::memcpy(&r, &file[at], sizeof(r));
         size_t size = sizeof(r) + size_t(r.vs_size) + r.ps_size + r.blob_size;
         if (file.size() - at < size) break;
-        const char* p = &file[at + sizeof(r)];
+        const char* p = file.data() + at + sizeof(r);
         CachedPipeline c{r.key};
         c.vs = {p, r.vs_size};
         if (r.ps_size) c.ps = {p + r.vs_size, r.ps_size};
-        c.blob = {p + r.vs_size + r.ps_size, r.blob_size};
+        if (r.blob_size) c.blob = {p + r.vs_size + r.ps_size, r.blob_size};
         cached.push_back(c);
         at += size;
     }
@@ -2708,6 +2756,7 @@ void D3D12Backend::LoadPipelineCache() {
         if (SUCCEEDED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&made[i])))) return;
         if (i >= stored) return;  // Trial warmup has no driver blob to retry and cannot invalidate saved recipes.
         stale = true;
+        if (!d.CachedPSO.CachedBlobSizeInBytes) return;
         d.CachedPSO = {};
         dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&made[i]));
     };
@@ -2739,13 +2788,17 @@ void D3D12Backend::LoadPipelineCache() {
 // flushed per pipeline, so an exit or a crash keeps every one before it
 void D3D12Backend::StorePipeline(const PipelineKey& k, D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
                                  ID3D12PipelineState* pso) {
+    if (!pipeline_cache_.is_open() || !vs.pShaderBytecode || !vs.BytecodeLength || vs.BytecodeLength > UINT32_MAX ||
+        ps.BytecodeLength > UINT32_MAX || (ps.BytecodeLength && !ps.pShaderBytecode)) return;
     ComPtr<ID3DBlob> blob;
-    if (!pipeline_cache_.is_open() || FAILED(pso->GetCachedBlob(&blob))) return;
-    PipelineRecord r{k, uint32_t(vs.BytecodeLength), uint32_t(ps.BytecodeLength), uint32_t(blob->GetBufferSize())};
+    PipelineRecord r{k, uint32_t(vs.BytecodeLength), uint32_t(ps.BytecodeLength)};
+    // Driver blobs are optional. The full shader recipe can recreate the pipeline on its own.
+    if (SUCCEEDED(pso->GetCachedBlob(&blob)) && blob && blob->GetBufferSize() <= UINT32_MAX && blob->GetBufferPointer())
+        r.blob_size = uint32_t(blob->GetBufferSize());
     pipeline_cache_.write(reinterpret_cast<const char*>(&r), sizeof(r));
     pipeline_cache_.write(static_cast<const char*>(vs.pShaderBytecode), std::streamsize(vs.BytecodeLength));
-    pipeline_cache_.write(static_cast<const char*>(ps.pShaderBytecode), std::streamsize(ps.BytecodeLength));
-    pipeline_cache_.write(static_cast<const char*>(blob->GetBufferPointer()), std::streamsize(blob->GetBufferSize()));
+    if (r.ps_size) pipeline_cache_.write(static_cast<const char*>(ps.pShaderBytecode), r.ps_size);
+    if (r.blob_size) pipeline_cache_.write(static_cast<const char*>(blob->GetBufferPointer()), r.blob_size);
     pipeline_cache_.flush();
 }
 
@@ -2871,22 +2924,22 @@ uint32_t D3D12Backend::AllocViews(uint32_t n) {
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE D3D12Backend::ViewCpu(uint32_t i) const {
-    return {view_heap_->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(i) * view_inc_};
+    return {view_cpu_.ptr + SIZE_T(i) * view_inc_};
 }
 D3D12_GPU_DESCRIPTOR_HANDLE D3D12Backend::ViewGuest(uint32_t i) const {
-    return {view_heap_->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(i) * view_inc_};
+    return {view_gpu_.ptr + UINT64(i) * view_inc_};
 }
 D3D12_CPU_DESCRIPTOR_HANDLE D3D12Backend::Rtv(uint32_t i) const {
-    return {rtv_heap_->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(i) * rtv_inc_};
+    return {rtv_cpu_.ptr + SIZE_T(i) * rtv_inc_};
 }
 D3D12_CPU_DESCRIPTOR_HANDLE D3D12Backend::CopyView(uint32_t i) const {
-    return {copy_heap_->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(i) * view_inc_};
+    return {copy_cpu_.ptr + SIZE_T(i) * view_inc_};
 }
 D3D12_CPU_DESCRIPTOR_HANDLE D3D12Backend::TextureView(uint32_t i) const {
-    return {texture_view_heap_->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(i) * view_inc_};
+    return {texture_cpu_.ptr + SIZE_T(i) * view_inc_};
 }
 D3D12_CPU_DESCRIPTOR_HANDLE D3D12Backend::Dsv(uint32_t i) const {
-    return {dsv_heap_->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(i) * dsv_inc_};
+    return {dsv_cpu_.ptr + SIZE_T(i) * dsv_inc_};
 }
 
 void D3D12Backend::Transition(ID3D12Resource* r, D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES want) {
@@ -3137,18 +3190,40 @@ void D3D12Backend::WarmShaderArchiveEntry(bool vertex, const uint32_t* code, siz
         const auto& s = *first->second;
         if (s.stage == stage && s.code.size() == words && !std::memcmp(s.code.data(), code, words * sizeof(uint32_t))) return;
     }
-    std::shared_ptr<Shader> s;
-    variant_warmup_.ForShader(hash, stage, words, [&](const ShaderOptions& opt) {
-        if (!s) {
-            s = std::make_shared<Shader>();
-            s->stage = stage;
-            s->hash = hash;
-            s->code.assign(code, code + words);
-            s->host[size_t(ShaderTarget::Dxil)] = std::make_unique<DxilShader>();
+    bool wanted = false;
+    variant_warmup_.ForShader(hash, stage, words, [&](const ShaderOptions&) { wanted = true; });
+    if (!wanted) return;
+    auto s = std::make_shared<Shader>();
+    s->stage = stage;
+    s->hash = hash;
+    s->code.assign(code, code + words);
+    s->host[size_t(ShaderTarget::Dxil)] = std::make_unique<DxilShader>();
+    archive_shaders_.emplace(hash, std::move(s));
+}
+
+void D3D12Backend::BuildArchiveVariants(bool parallel) {
+    // One job owns all options for a shader. Join before adoption and pipeline cache loading.
+    std::vector<Shader*> shaders;
+    shaders.reserve(archive_shaders_.size());
+    for (const auto& entry : archive_shaders_) shaders.push_back(entry.second.get());
+    auto build = [&](size_t i) {
+        Shader* s = shaders[i];
+        try {
+            variant_warmup_.ForShader(s->hash, s->stage, s->code.size(), [&](const ShaderOptions& opt) {
+                FindVariant(s, opt, true);
+            });
+        } catch (const std::bad_alloc&) {
+            LOGR("D3D12: shader warmup allocation failed, deferring to first use");
         }
-        FindVariant(s.get(), opt, true);
+    };
+    if (parallel) pool_.Run(shaders.size(), build);
+    else for (size_t i = 0; i < shaders.size(); ++i) build(i);
+    warmed_variants_ = 0;
+    std::erase_if(archive_shaders_, [&](const auto& entry) {
+        const auto& variants = Host(entry.second.get()).variants;
+        warmed_variants_ += variants.size();
+        return variants.empty();
     });
-    if (s && !Host(s.get()).variants.empty()) archive_shaders_.emplace(hash, std::move(s));
 }
 
 // a shader drawn again after a renderer swap keeps the variants built before it
@@ -3166,6 +3241,22 @@ void D3D12Backend::Adopt(Shader& s, const std::string&) {
     }
 }
 
+// Slow jobs overlap across workers. Keep their wall-clock ranges separate from the summed frame counters.
+struct HitchJobTimer {
+    uint64_t epoch = hitch::enabled ? hitch::context.load(std::memory_order_relaxed) : 0;
+    uint64_t start = (epoch & 1) ? hitch::Now() : 0;
+
+    uint64_t SlowNs() const {
+        if (!start) return 0;
+        const auto ns = hitch::Now() - start;
+        return ns >= 2'000'000 && hitch::context.load(std::memory_order_relaxed) == epoch ? ns : 0;
+    }
+    void Report(const char* name, uint64_t key, uint64_t ns) const {
+        if (ns) LOGR("Hitch job=%s tid=%lu key=%016llx start_ns=%llu ms=%.3f", name, GetCurrentThreadId(),
+                     (unsigned long long)key, (unsigned long long)start, hitch::Ms(ns));
+    }
+};
+
 Variant* D3D12Backend::EnsureVariant(Shader* s, const ShaderOptions& opt) {
     Lane& lane = L();
     Lane::LastVariant& last = lane.variants[s->stage == ShaderStage::Vertex ? 0 : 1];
@@ -3177,9 +3268,15 @@ Variant* D3D12Backend::EnsureVariant(Shader* s, const ShaderOptions& opt) {
                     std::memcmp(&kept->second->opt, &opt, sizeof(opt)) == 0;
         last.variant = same ? kept->second : nullptr;
         if (!last.variant) {
-            std::lock_guard lock(shared_lock_);
-            last.variant = FindVariant(s, opt);
-            lane.kept_variants[key] = last.variant;
+            const HitchJobTimer wait;
+            uint64_t waited;
+            {
+                std::lock_guard lock(shared_lock_);
+                waited = wait.SlowNs();
+                last.variant = FindVariant(s, opt);
+                lane.kept_variants[key] = last.variant;
+            }
+            wait.Report("variant_lock", key, waited);
         }
         last.shader = s;
         last.opt = opt;
@@ -3191,10 +3288,12 @@ Variant* D3D12Backend::EnsureVariant(Shader* s, const ShaderOptions& opt) {
 }
 
 // on a build thread when async
-void BuildVariant(Variant& v, const std::string& hlsl, const wchar_t* profile) {
+void BuildVariant(Variant& v, const std::string& hlsl, const wchar_t* profile, uint64_t recipe) {
+    const HitchJobTimer build;
     if (!CompileHlsl(hlsl, profile, v.dxil)) v.dxil.clear();
     v.key = Hash64(v.dxil.data(), v.dxil.size());
     v.building.store(false, std::memory_order_release);
+    build.Report("shader_build", recipe, build.SlowNs());
 }
 
 // Keep ordinary variants intact for shared world shaders and while HD compilation is pending.
@@ -3211,7 +3310,7 @@ Variant* D3D12Backend::UiVariant(const Variant& source) {
             entry->key = Hash64(entry->dxil.data(), entry->dxil.size());
         } else {
             entry->building = true;
-            Post([entry, hlsl = std::move(hlsl)] { BuildVariant(*entry, hlsl, L"ps_6_0"); });
+            Post([entry, hlsl = std::move(hlsl), key = source.key] { BuildVariant(*entry, hlsl, L"ps_6_0", key); });
         }
         LOGR("D3D12: HD UI shader requested for %016llx", static_cast<unsigned long long>(source.key));
     }
@@ -3238,7 +3337,9 @@ Variant* D3D12Backend::FindVariant(Shader* s, const ShaderOptions& opt, bool war
     auto v = std::make_unique<Variant>();
     v->source = s;
     v->opt = opt;
+    const HitchJobTimer translation;
     std::string hlsl = TranslateShader(s->stage, s->code.data(), s->code.size(), opt, v->info);
+    translation.Report("shader_translate", key, translation.SlowNs());
     const wchar_t* profile = s->stage == ShaderStage::Vertex ? L"vs_6_0" : L"ps_6_0";
     if (!warm) {
         ++g_perf.shaders;
@@ -3249,10 +3350,10 @@ Variant* D3D12Backend::FindVariant(Shader* s, const ShaderOptions& opt, bool war
     } else if (!warm && Async()) {
         v->building = true;
         auto* pending = variants.emplace(key, std::move(v))->second.get();
-        Post([pending, hlsl = std::move(hlsl), profile] { BuildVariant(*pending, hlsl, profile); });
+        Post([pending, hlsl = std::move(hlsl), profile, key] { BuildVariant(*pending, hlsl, profile, key); });
         return pending;
     } else {
-        BuildVariant(*v, hlsl, profile);
+        BuildVariant(*v, hlsl, profile, key);
     }
     if (warm && v->dxil.empty()) return nullptr; // normal first use may retry a failed speculative compile
     if (warm && combined_renderer_ && s->stage == ShaderStage::Vertex && !g_shader_hooks &&
@@ -3262,12 +3363,11 @@ Variant* D3D12Backend::FindVariant(Shader* s, const ShaderOptions& opt, bool war
             const uint64_t original = v->key;
             v->dxil = std::move(code);
             v->key = Hash64(v->dxil.data(), v->dxil.size());
+            std::lock_guard lock(shared_lock_);
             packed_variants_.try_emplace(original, PackedVariant{v->key, v->dxil});
         }
     }
-    auto* ready = variants.emplace(key, std::move(v))->second.get();
-    if (warm) ++warmed_variants_;
-    return ready;
+    return variants.emplace(key, std::move(v))->second.get();
 }
 
 void FillBlend(const PipelineKey& k, D3D12_BLEND_DESC& d) {
@@ -3351,10 +3451,16 @@ ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PipelineKey& k, const Va
         lane.last_pso = kept->second;
         return lane.last_pso;
     }
-    std::lock_guard lock(shared_lock_);
-    lane.last_pso = FindPipeline(k, vs, ps);
-    // a pipeline still building comes back null, so it is looked for again
-    if (lane.last_pso) lane.pipelines.emplace(key, lane.last_pso);
+    const HitchJobTimer wait;
+    uint64_t waited;
+    {
+        std::lock_guard lock(shared_lock_);
+        waited = wait.SlowNs();
+        lane.last_pso = FindPipeline(k, vs, ps);
+        // A pipeline still building comes back null, so it is looked for again.
+        if (lane.last_pso) lane.pipelines.emplace(key, lane.last_pso);
+    }
+    wait.Report("pipeline_lock", key, waited);
     return lane.last_pso;
 }
 
@@ -3378,7 +3484,7 @@ ID3D12PipelineState* D3D12Backend::FindPipeline(const PipelineKey& k, const Vari
     }
     g_perf.pipelines++;
     b.pso = MakePipeline(b);
-    if (b.pso) StorePipeline(b.key, b.vs, b.ps, b.pso.Get());
+    if (b.pso) CachePipeline(b);
     pipelines_[key] = b.pso;
     return b.pso.Get();
 }
@@ -3390,14 +3496,32 @@ ComPtr<ID3D12PipelineState> D3D12Backend::MakePipeline(const BuiltPipeline& b) c
     d.VS = b.vs;
     d.PS = b.ps;
     ComPtr<ID3D12PipelineState> pso;
-    if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)))) {
+    const HitchJobTimer create;
+    const HRESULT result = dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso));
+    if (const uint64_t ns = create.SlowNs()) create.Report("pipeline_create", Hash64(&b.key, sizeof(b.key)), ns);
+    if (FAILED(result)) {
         LOGE("D3D12: pipeline %016llx failed", static_cast<unsigned long long>(Hash64(&b.key, sizeof(b.key))));
     }
     return pso;
 }
 
-// what the build threads made, kept and written to the cache on the render thread
+void D3D12Backend::CachePipeline(const BuiltPipeline& b) {
+    if (!pipeline_writer_ || !pipeline_writer_->TryQueue(b)) WritePipeline(b);
+}
+
+void D3D12Backend::WritePipeline(const BuiltPipeline& b) {
+    const HitchJobTimer save;
+    {
+        // A synchronous fallback may overlap a queued write. Startup rewrites finish before the worker starts.
+        std::lock_guard lock(pipeline_write_lock_);
+        StorePipeline(b.key, b.vs, b.ps, b.pso.Get());
+    }
+    if (const auto ns = save.SlowNs()) save.Report("pipeline_store", Hash64(&b.key, sizeof(b.key)), ns);
+}
+
+// Install completed pipelines once. The cache worker never takes either publication lock.
 void D3D12Backend::TakeBuilt() {
+    const HitchJobTimer publish;
     std::lock_guard lock(built_lock_);
     built_ready_ = false;
     for (BuiltPipeline& b : built_) {
@@ -3407,10 +3531,15 @@ void D3D12Backend::TakeBuilt() {
         // Lane caches hold raw PSO pointers, so a successful installed pipeline must keep its lifetime.
         auto existing = pipelines_.find(key);
         if (existing != pipelines_.end() && existing->second) continue;
-        if (b.pso) StorePipeline(b.key, b.vs, b.ps, b.pso.Get());
+        if (b.pso) CachePipeline(b);
         pipelines_[key] = std::move(b.pso);
     }
+    const size_t count = built_.size();
     built_.clear();
+    if (const uint64_t ns = publish.SlowNs()) {
+        LOGR("Hitch job=pipeline_publish tid=%lu count=%zu start_ns=%llu ms=%.3f", GetCurrentThreadId(), count,
+             (unsigned long long)publish.start, hitch::Ms(ns));
+    }
 }
 
 void D3D12Backend::WarmResolvePipelines() {
@@ -3994,12 +4123,11 @@ uint32_t D3D12Backend::MakeTextureView(const ViewKey& key, const D3D12_SHADER_RE
     return view->second;
 }
 
-Shown D3D12Backend::FillTextureView(const TextureBinding& b, const uint32_t fetch[6], uint32_t at,
-                                    ShaderStage stage, uint32_t slot, bool& authored_mips,
+Shown D3D12Backend::FillTextureView(const TextureBinding& b, const uint32_t fetch[6], const xenos::TextureFetch& t,
+                                    uint32_t at, ShaderStage stage, uint32_t slot, bool& authored_mips,
                                     D3D12_CPU_DESCRIPTOR_HANDLE* source) {
     if (source) *source = {};
     authored_mips = false;
-    xenos::TextureFetch t = xenos::DecodeTextureFetch(fetch);
     D3D12_SHADER_RESOURCE_VIEW_DESC v{};
     v.Shader4ComponentMapping = ComponentMapping(t);
     if (Resolved* found = FindResolved(t, b, stage, slot)) {
@@ -4064,8 +4192,8 @@ Shown D3D12Backend::FillTextureView(const TextureBinding& b, const uint32_t fetc
 }
 
 // the fetch constant's filters, overridden by the instruction's where it sets them
-D3D12_SAMPLER_DESC D3D12Backend::SamplerDesc(const TextureBinding& b, const uint32_t fetch[6], int sharpness) const {
-    xenos::TextureFetch t = xenos::DecodeTextureFetch(fetch);
+D3D12_SAMPLER_DESC D3D12Backend::SamplerDesc(const TextureBinding& b, const uint32_t fetch[6],
+                                             const xenos::TextureFetch& t, int sharpness) const {
     uint32_t mag = b.mag != kFilterFromFetch ? b.mag : t.mag_filter;
     uint32_t min = b.min != kFilterFromFetch ? b.min : t.min_filter;
     uint32_t mip = b.mip != kFilterFromFetch ? b.mip : t.mip_filter;
@@ -4210,13 +4338,14 @@ uint32_t D3D12Backend::BindTextures(const State& s, const ShaderInfo& info, Shad
         for (uint32_t i = 0; i < used; i++) {
             const TextureBinding& b = info.textures[i];
             bool authored_mips;
-            t.shown[i] = FillTextureView(b, t.fetch[i], t.table + first + i, stage, i, authored_mips,
+            const auto decoded = xenos::DecodeTextureFetch(t.fetch[i]);
+            t.shown[i] = FillTextureView(b, t.fetch[i], decoded, t.table + first + i, stage, i, authored_mips,
                                          gather ? &sources[i] : nullptr);
             if (gather) {
                 ordinary &= sources[i].ptr != 0;
                 lengths[i] = 1;
             }
-            D3D12_SAMPLER_DESC d = SamplerDesc(b, t.fetch[i], authored_mips ? t.material.For(b.fetch) : 0);
+            D3D12_SAMPLER_DESC d = SamplerDesc(b, t.fetch[i], decoded, authored_mips ? t.material.For(b.fetch) : 0);
             t.samplers[i] = SamplerRun(&d, 1);
         }
         if (ordinary) {
@@ -4962,7 +5091,9 @@ D3D12_GPU_VIRTUAL_ADDRESS D3D12Backend::UploadStreams(const DrawArgs& a, const S
         return native_restart || (a.indices ? (checked_indices && clean_indices) : ContainedUploads::CleanIndices(a));
     };
     std::vector<VertexFetchConstant>& fetch = L().stream_consts;
-    fetch.assign(std::max<size_t>(vs.fetches.size(), 1), {});
+    // Each real entry is overwritten below. Only the fetchless binding needs a zero record.
+    fetch.resize(std::max<size_t>(vs.fetches.size(), 1));
+    if (vs.fetches.empty()) fetch[0] = {};
     auto& copied = L().stream_copies;  // stream and stride to ring offset of vertex 0
     copied.clear();
     for (size_t k = 0; k < vs.fetches.size(); k++) {
@@ -4975,8 +5106,13 @@ D3D12_GPU_VIRTUAL_ADDRESS D3D12Backend::UploadStreams(const DrawArgs& a, const S
         if (it == copied.end()) {
             // a fetch at an index the shader computed may read any vertex of its stream; the rest read the draw's
             bool anywhere = false;
-            for (size_t j = 0; j < vs.fetches.size(); j++) {
-                anywhere = anywhere || (vs.fetches[j].anywhere && a.streams[j].data == sf.data);
+            if (!vs.direct_fetches_only) {
+                for (size_t j = 0; j < vs.fetches.size(); j++) {
+                    if (vs.fetches[j].anywhere && a.streams[j].data == sf.data) {
+                        anywhere = true;
+                        break;
+                    }
+                }
             }
             int64_t low = anywhere ? 0 : std::max<int64_t>(int64_t(min) + a.base_vertex, 0);
             int64_t high = anywhere ? UINT32_MAX : std::max<int64_t>(int64_t(max) + a.base_vertex + 1, 0);
@@ -5236,11 +5372,13 @@ void D3D12Backend::BindFloats(uint32_t root, const uint8_t* be, const uint64_t (
             for (uint32_t w = 0; w < 2; w++) {
                 for (uint64_t m = read[w]; m; m &= m - 1) {
                     uint32_t at = (w * 64 + uint32_t(std::countr_zero(m))) * kBlock;
-                    for (uint32_t i = 0; i < kBlock; i += 4) {
-                        uint32_t v = Be32(be + at + i);
-                        std::memcpy(a.cpu + at + i, &v, 4);
-                    }
-                    std::memcpy(L().const_last[root] + at, be + at, kBlock);
+                    // Read each marked pair once. Keep the original bytes for the
+                    // next comparison and swap the local block as a vector.
+                    uint32_t words[kBlock / sizeof(uint32_t)];
+                    std::memcpy(words, be + at, kBlock);
+                    std::memcpy(L().const_last[root] + at, words, kBlock);
+                    for (auto& word : words) word = __builtin_bswap32(word);
+                    std::memcpy(a.cpu + at, words, kBlock);
                 }
             }
         }
@@ -5424,7 +5562,7 @@ void D3D12Backend::PrepareTextures(const State& s, const ShaderInfo& info, Shade
             state = &tex->state;
         }
         if (res) Transition(res, *state, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-        D3D12_SAMPLER_DESC d = SamplerDesc(b, fetch, authored_mips ? sharpness : 0);
+        D3D12_SAMPLER_DESC d = SamplerDesc(b, fetch, t, authored_mips ? sharpness : 0);
         SamplerRun(&d, 1);
         p.binding = &b;
         p.sharpness = sharpness;
@@ -5536,7 +5674,7 @@ bool D3D12Backend::PreparedForAppend(const State& last, const State& next) {
                 state = &texture->state;
             }
             if (!resource || *state != D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE) return false;
-            const auto desc = SamplerDesc(binding, key.fetch, authored_mips ? key.sharpness : 0);
+            const auto desc = SamplerDesc(binding, key.fetch, t, authored_mips ? key.sharpness : 0);
             if (!sampler_sets_.contains(Hash64(&desc, sizeof(desc), 1))) return false;
             // Memoize a successful read-only lookup. No commands, resources or descriptors were created.
             if (!entry) entry = FindPrepared(key, added);
@@ -5713,6 +5851,8 @@ size_t D3D12Backend::RecordDrawGroup(size_t first, size_t count, const DrawSourc
     if (copies) copies->Reset();
     const uint64_t trace_prepared = trace_start ? BatchStamp() : 0;
     const std::function<void(size_t)> record = [&](size_t i) {
+        const uint64_t epoch = hitch::enabled ? hitch::context.load(std::memory_order_relaxed) : 0;
+        const uint64_t began = (epoch & 1) ? hitch::Now() : 0;
         auto& lane = *lanes_[i + 1];
         lane.batch_copy = {copies, track};
         RecordLane(lane, cuts[i], cuts[i + 1], finish,
@@ -5721,6 +5861,13 @@ size_t D3D12Backend::RecordDrawGroup(size_t first, size_t count, const DrawSourc
         if (copies) lane.batch_copy.drained = copies->Drain();
         lane.batch_copy.queue = nullptr;
         lane.batch_copy.measure = false;
+        if (began) {
+            const uint64_t ns = hitch::Now() - began;
+            if (ns >= 8'000'000 && hitch::context.load(std::memory_order_relaxed) == epoch)
+                LOGR("Hitch job=record_lane frame=%llu lane=%zu tid=%lu first=%zu draws=%zu start_ns=%llu ms=%.3f",
+                     (unsigned long long)frame_, i + 1, GetCurrentThreadId(), cuts[i], cuts[i + 1] - cuts[i],
+                     (unsigned long long)began, hitch::Ms(ns));
+        }
     };
     double ahead_ms = 0;
     if (prepare_next) {
@@ -6410,6 +6557,7 @@ void D3D12Backend::Draw(const State& s, const DrawArgs& a) {
     D3D12_VIEWPORT vp{0, 0, std::ceil(bound.w * bound.scale), std::ceil(bound.h * bound.scale), 0, 1};
     D3D12_RECT sc = HostRect(GuestScissor(s, bound.w, bound.h), bound.scale);
     if (!layered_recording_) {
+        presentation_.PlaceDraw(s, a, bound.w, bound.h, vp.TopLeftX, vp.Width, sc);
         if (Latch(L().binds.viewport, vp)) L().cl->RSSetViewports(1, &vp);
         if (Latch(L().binds.scissor, sc)) L().cl->RSSetScissorRects(1, &sc);
     }
@@ -6931,14 +7079,10 @@ void D3D12Backend::ResizeSwap() {
     swap_h_ = h;
 }
 
-// the frame over the window at the console's aspect, bars around it
 void D3D12Backend::BlitToSwap(ID3D12Resource* src, D3D12_RESOURCE_STATES& state, DXGI_FORMAT fmt, UINT mapping,
                               uint32_t w, uint32_t h) {
     ID3D12PipelineState* pso = EnsureResolvePipeline(kSwapFormat, false, true, true);
     if (!pso) return;
-    float aspect = app::Widescreen() ? 16.0f / 9.0f : 4.0f / 3.0f;
-    float vw = std::min(float(swap_w_), swap_h_ * aspect);
-    float vh = vw / aspect;
     uint32_t views = AllocViews(kPsTextures);
     NullViews(views + 1, kPsTextures - 1);
     D3D12_SHADER_RESOURCE_VIEW_DESC v{};
@@ -6951,8 +7095,9 @@ void D3D12Backend::BlitToSwap(ID3D12Resource* src, D3D12_RESOURCE_STATES& state,
     struct DisplayConstants { float rect[4], opts[4]; GammaConstants gamma; };
     DisplayConstants cb{{0, 0, float(w), float(h)}, {1, 0, 0, 0}, gamma_};
     D3D12_GPU_VIRTUAL_ADDRESS addr = UploadConstants(&cb, sizeof(cb));
-    D3D12_VIEWPORT vp{(swap_w_ - vw) / 2, (swap_h_ - vh) / 2, vw, vh, 0, 1};
     D3D12_RECT sc{0, 0, LONG(swap_w_), LONG(swap_h_)};
+    const auto frame = presentation_.Frame(float(swap_w_), float(swap_h_), sc);
+    D3D12_VIEWPORT vp{frame.x, frame.y, frame.width, frame.height, 0, 1};
     L().cl->RSSetViewports(1, &vp);
     L().cl->RSSetScissorRects(1, &sc);
     L().cl->SetPipelineState(pso);
@@ -7091,6 +7236,15 @@ void D3D12Backend::ShowFrame(const xenos::TextureFetch& t) {
     if (hitch::enabled && hitches_.prior.at) {
         const auto& h = hitches_;
         const auto swap = hitch::Now() - h.prior.at;
+        if (const auto& c = h.cadence; c.Ready()) {
+            LOGR("Hitch cadence frame=%llu driver=%u samples=%u fps=%.2f max_ms=%.3f over25=%u "
+                 "idle_ms=%.3f record_ms=%.3f join_ms=%.3f gpu_wait_ms=%.3f swap_ms=%.3f pace_ms=%.3f "
+                 "vsync=%u cap_setting=%u render_percent=%u msaa_setting=%u",
+                 (unsigned long long)(frame_ + 1), unsigned((h.prior.epoch & 2) != 0), c.samples, c.Fps(),
+                 hitch::Ms(c.longest), c.over25, c.Mean(hitch::Idle), c.Mean(hitch::Record), c.Mean(hitch::Join),
+                 c.Mean(hitch::GpuFence), hitch::Ms(c.swaps) / c.samples, c.Mean(hitch::Pace),
+                 unsigned(vsync), app::Get().fps_cap, app::Get().render_percent, app::Get().msaa);
+        }
         if (spike) {
             auto& slot = gpu_timing_[frame_ % kFrames];
             const bool pending = !gpu_timing_failed_ && slot.fence && slot.fence == fence_value_;
@@ -7574,8 +7728,10 @@ void D3D12Backend::Present(const uint32_t front[6]) {
     next.alloc->Reset();
     next.garbage.clear();
     RecycleUiSlots(next);
+    const auto released_before = post_start ? hitch::elapsed[hitch::UploadRelease].load(std::memory_order_relaxed) : 0;
     RecycleLanes();
     Recycle(next.texels);
+    const auto released = post_start ? hitch::elapsed[hitch::UploadRelease].load(std::memory_order_relaxed) - released_before : 0;
     hd_ui_ = app::kGame.hd_ui && app::kGame.hd_ui();
     if (texturedumper::Update()) ReleasePackTextures();
     L().cl->Reset(next.alloc.Get(), nullptr);
@@ -7642,16 +7798,17 @@ void D3D12Backend::Present(const uint32_t front[6]) {
         const auto end = hitch::Now();
         if (end - post_start > 3'000'000 && hitch::context.load(std::memory_order_relaxed) == post_epoch) {
             LOGR("Hitch post frame=%llu driver=%u total_ms=%.3f latency_ms=%.3f stats_ms=%.3f hash_ms=%.3f "
-                 "fence_ms=%.3f land_ms=%.3f recycle_ms=%.3f logger_ms=%.3f",
+                 "fence_ms=%.3f land_ms=%.3f recycle_ms=%.3f logger_ms=%.3f upload_release_ms=%.3f",
                  (unsigned long long)frame_, unsigned((post_epoch & 2) != 0), hitch::Ms(end - post_start),
                  hitch::Ms(post_latency - post_start), hitch::Ms(post_stats - post_latency),
                  hitch::Ms(post_hash - post_stats), hitch::Ms(post_fence - post_hash),
                  hitch::Ms(post_reads - post_fence), hitch::Ms(post_recycle - post_reads),
-                 hitch::Ms(end - post_recycle));
+                 hitch::Ms(end - post_recycle), hitch::Ms(released));
         }
     }
+    presentation_.BeginFrame();
     const uint32_t shadow_side = app::kGame.shadow_resolution ? app::kGame.shadow_resolution() : 0;
-    if (float scale = app::RenderScale(guest_h_); scale != scale_ || shadow_side != shadow_side_) {
+    if (float scale = app::D3D12RenderScale(guest_h_, {swap_w_, swap_h_}); scale != scale_ || shadow_side != shadow_side_) {
         Submit(true);
         if (scale != scale_) {
             DropTargets();

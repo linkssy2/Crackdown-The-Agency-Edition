@@ -18,6 +18,7 @@ struct GraphicsQuality {
 // read an immutable choice through atomic loads after the host applies it.
 inline GraphicsQuality saved_quality;
 inline std::atomic<bool> active_hd_ui{};
+inline std::atomic<uint32_t> active_fov_percent{100};
 inline std::atomic<uint32_t> active_lod{}, active_view_distance{}, active_shadow_side{};
 inline uint32_t DistantLodLevel() { return active_lod.load(std::memory_order_relaxed); }
 inline uint32_t ViewDistanceLevel() { return active_view_distance.load(std::memory_order_relaxed); }

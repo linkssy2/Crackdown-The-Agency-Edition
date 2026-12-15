@@ -4,14 +4,17 @@
 
 namespace crackdown {
 bool ReconstructHdMap(std::string& hlsl) {
-    constexpr std::string_view sample = "float4 ft = t0.Sample(g_samplers[g_ps_samplers[0].x], uv);";
+    const std::string smp = hlsl.find("SamplerState s0 : register(") != std::string::npos ?
+        "s0" : "g_samplers[g_ps_samplers[0].x]";
+    const auto sample = "float4 ft = t0.Sample(" + smp + ", uv);";
     const auto first = hlsl.find(sample);
     if (first == std::string::npos || hlsl.find(sample, first + 1) != std::string::npos ||
-        hlsl.find("Texture2D<float4> t0 : register(t0);") == std::string::npos ||
+        (hlsl.find("Texture2D<float4> t0 : register(t0);") == std::string::npos &&
+         hlsl.find("Texture2D<float4> t0 : register(t0, space2);") == std::string::npos) ||
         hlsl.find("r[0].y = ft.w;") == std::string::npos || hlsl.find("r[0].xzwy") == std::string::npos ||
         hlsl.find("BoolConst(128)") == std::string::npos || hlsl.find("HdMap(") != std::string::npos ||
         hlsl.find("ReconstructUi(") != std::string::npos) return false;
-    hlsl.insert(first + sample.size(), "\n                ft = HdMap(t0, g_samplers[g_ps_samplers[0].x], uv, ft);");
+    hlsl.insert(first + sample.size(), "\n                ft = HdMap(t0, " + smp + ", uv, ft);");
     hlsl.insert(0, R"(
 float MapDifference(float3 a, float3 b) {
     float3 d = abs(a - b);
@@ -55,7 +58,7 @@ float4 HdMap(Texture2D<float4> image, SamplerState smp, float2 uv, float4 origin
     float2 edge = float2(lerp(MapDifference(a,b), MapDifference(c,d), f.y),
                          lerp(MapDifference(a,c), MapDifference(b,d), f.x));
     // Neighboring blocks often differ by a 5-bit endpoint step (~8/255).
-    float2 threshold = select((i & 3) == 3, float2(9,9), float2(2,2));
+    float2 threshold = float2((i.x & 3) == 3 ? 9 : 2, (i.y & 3) == 3 ? 9 : 2);
     float2 strength = smoothstep(threshold, threshold + 14, edge * 255);
     f = lerp(f, f * f * (3 - 2 * f), strength);
 

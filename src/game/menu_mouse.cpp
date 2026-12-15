@@ -120,6 +120,16 @@ struct NativeUi {
         return ly < height;
     }
     bool Slider(uint32_t handle, float x, float y, int wheel = 0) {
+        if (IsNativeFovSlider(handle)) {
+            if (wheel) crackdown::QueuePcFov(wheel > 0 ? 1 : -1, true);
+            else {
+                float lx, ly, width, height;
+                if (!LocalPoint(handle, x, y, lx, ly, width, height)) return true;
+                const float fraction = (lx - crackdown::kFovTrackStart) / crackdown::kFovTrackWidth;
+                crackdown::QueuePcFov(int(std::lround(std::clamp(fraction, 0.f, 1.f) * crackdown::kFovSteps)));
+            }
+            return true;
+        }
         const uint32_t slider = Invoke(0x826DDE80, {handle, action_classes[3]});
         if (!Readable(slider, 0x4C)) return false;
         int64_t minimum = int32_t(R32(slider + 0x10)), maximum = int32_t(R32(slider + 0x14));
@@ -494,6 +504,7 @@ void UpdateNativeMenuMouse(PPCContext& ctx, uint8_t* base) {
     auto events = crackdown::TakeNativeMenuMouse();
     static uint32_t pressed = 0, pressed_scene = 0, pressed_list = 0, district_hover = 0;
     static int pressed_index = -1;
+    static bool pressed_fov = false;
     // Non-interruptible animation may outlast the final WM_MOUSEMOVE. Retry
     // only the same visible header at the same point until selection is legal.
     static uint32_t pending_header = 0, pending_parent = 0;
@@ -511,6 +522,10 @@ void UpdateNativeMenuMouse(PPCContext& ctx, uint8_t* base) {
         if (TopScene() != scene || crackdown::PcSettingsInputCaptured()) { pressed = 0; break; }
         const auto& event = events.events[i];
         if (event.action == crackdown::MenuMouseAction::Back) { pressed = 0; ui.Key(manager, 0x5801); break; }
+        // A shoulder can turn the page mid-drag. The same XUI handle is now
+        // another setting, so its release must never become a button press.
+        if (pressed && pressed_fov != IsNativeFovSlider(pressed)) pressed = 0;
+        if (!pressed || event.action == crackdown::MenuMouseAction::Down) pressed_fov = false;
         if (event.action == crackdown::MenuMouseAction::Move && pressed &&
             ui.Slider(pressed, event.x * width, event.y * height)) continue;
         Hit hit;
@@ -610,6 +625,7 @@ void UpdateNativeMenuMouse(PPCContext& ctx, uint8_t* base) {
         }
         if (event.action == crackdown::MenuMouseAction::Down) {
             pressed = hit.handle;
+            pressed_fov = IsNativeFovSlider(pressed);
             pressed_list = list.list; pressed_index = list.index;
             ui.Slider(pressed, event.x * width, event.y * height);
         }

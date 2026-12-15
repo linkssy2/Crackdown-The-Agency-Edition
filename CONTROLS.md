@@ -6,7 +6,7 @@ The same page has raw mouse look, vertical inversion, mouse sensitivity and cont
 
 ## Menus
 
-Use the **D-pad** to move, **A** to select and **B** to go back. In **Options → Graphics**, **LB** and **RB** switch between the four pages. Move down past **Restore Default Settings** to reach the PC settings. Choose **Apply** to save. Release **A** before confirming a display change with **Keep**. In **Controls**, press **B** to cancel a pending key assignment and stay on that row.
+Use the **D-pad** to move, **A** to select and **B** to go back. In **Controls**, press **B** to cancel a pending key assignment and stay on that row.
 
 | Action | Default input |
 | --- | --- |
@@ -19,6 +19,17 @@ Use the **D-pad** to move, **A** to select and **B** to go back. In **Options �
 | Open or close the RexLiveless Guide | F10 |
 
 In **Campaign**, click the arrows beside the difficulty or scroll over the row to choose Tough, Ruthless or Psychotic. To change agents, click a neighboring portrait or a portrait arrow, or scroll over the portraits. Hovering keeps your selection. You can also highlight either row with **Up** or **Down** and use **Left** or **Right** to change it.
+
+### Graphics
+
+In **Options → Graphics**, click **Previous** and **Next** or use **LB** and **RB** on a controller to switch between five pages. The bumper hints appear when you use a controller. Move down past **Restore Default Settings** to reach the PC settings.
+
+- **Page 1** offers Desktop, your display modes and standard sizes from 1280×720 to 3840×2160.
+- **Page 2 → Show frame rate** displays FPS, the latest frame time in milliseconds and a graph of the last 180 frames. Taller spikes mean a longer wait between frames.
+- **Page 3 → HD UI** and **Page 4 → Shadow resolution** work on Direct3D 11, Direct3D 12 and Vulkan. Higher shadow resolutions use more video memory.
+- **Page 5** offers **Original 16:9**, **Match display**, **21:9** and **32:9**. The **Field of view** slider adjusts the gameplay view from 75% to 125% of the original span.
+
+Choose **Apply** to save. On a controller, release **A** before confirming a display change with **Keep**.
 
 ### Supply point map
 
@@ -66,6 +77,6 @@ When you drive solo, move the mouse to look around. The camera holds that angle 
 
 Use the **D-pad** or **left stick** to move between available actions. Press **A** to select or toggle a setting and **B** to return. On Linux, use **Left** and **Right** on **Profile** to change the selected profile, then choose **Apply and return**.
 
-Run **Game files → Prepare files** on Windows or **Game files → Prepare from assets** on Linux once for 0.1.2, including upgrades. Choose **Play** when setup finishes.
+For a new installation or upgrade to 0.1.3, choose **Install**. Check the four items, then choose **Prepare files** on Windows or **Prepare from assets** on Linux. Choose **Play** when setup finishes.
 
-Use **Settings** to minimize the launcher during play or enable diagnostic logs for the next setup or game session. Logging is off by default. On Linux, choose **Apply and return** to confirm your settings.
+Turn on **Settings → Skip intro** to go straight to the main menu after loading. Story cutscenes still play. You can also minimize the launcher during play or enable diagnostic logs for the next setup or game session. Logging is off by default. On Linux, choose **Apply and return** to confirm your settings.

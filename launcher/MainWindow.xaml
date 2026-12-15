@@ -67,7 +67,7 @@
       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Plate" Property="Fill" Value="{StaticResource Electric}"/><Setter TargetName="Light" Property="Opacity" Value="1"/></Trigger>
       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Light" Property="Opacity" Value="1"/><Setter TargetName="Rail" Property="Visibility" Value="Visible"/></Trigger>
       <Trigger Property="IsPressed" Value="True"><Setter TargetName="Plate" Property="Fill" Value="#007BE4"/></Trigger>
-      <Trigger Property="IsEnabled" Value="False"><Setter Property="Cursor" Value="Arrow"/><Setter TargetName="Next" Property="Visibility" Value="Hidden"/><Setter TargetName="Light" Property="Opacity" Value=".28"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter Property="Cursor" Value="Arrow"/><Setter Property="Opacity" Value=".52"/><Setter TargetName="Next" Property="Visibility" Value="Hidden"/><Setter TargetName="Light" Property="Opacity" Value="0"/></Trigger>
      </ControlTemplate.Triggers>
     </ControlTemplate>
    </Setter.Value></Setter>
@@ -77,7 +77,7 @@
    <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
    <Setter Property="Template"><Setter.Value>
     <ControlTemplate TargetType="CheckBox">
-     <Border Background="Transparent" x:Name="Field" BorderThickness="1" Padding="12,11">
+     <Border Background="Transparent" x:Name="Field" BorderThickness="1" Padding="12,7">
       <DockPanel>
        <Grid Width="54" Height="26" DockPanel.Dock="Right">
         <Border x:Name="Track" BorderBrush="#6795C0" Background="#152D48" BorderThickness="1" CornerRadius="13"/>
@@ -97,7 +97,7 @@
   </Style>
   <Style x:Key="Explanation" TargetType="TextBlock">
     <Setter Property="FontSize" Value="16"/><Setter Property="LineHeight" Value="23"/><Setter Property="Foreground" Value="#B5D2EE"/>
-    <Setter Property="Margin" Value="14,0,56,20"/><Setter Property="TextWrapping" Value="Wrap"/>
+    <Setter Property="Margin" Value="14,0,56,4"/><Setter Property="TextWrapping" Value="Wrap"/>
   </Style>
  </Window.Resources>
  <Viewbox Stretch="Uniform">
@@ -193,17 +193,20 @@
       <TextBlock.Effect><DropShadowEffect ShadowDepth="2" BlurRadius="2" Color="#000718"/></TextBlock.Effect>
      </TextBlock>
     </Grid>
-    <StackPanel x:Name="Choices" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="81,404,0,0" KeyboardNavigation.DirectionalNavigation="Cycle">
-     <Button x:Name="Play" Style="{StaticResource Menu}" Height="62" FontSize="28" Background="{StaticResource Electric}" Content="Play" Tag="&#xE768;" IsDefault="True"/>
-     <Button x:Name="Files" Style="{StaticResource Menu}" Content="Game files" Tag="&#xED25;"/>
-     <Button x:Name="Options" Style="{StaticResource Menu}" Content="Settings" Tag="&#xE713;"/>
-    </StackPanel>
-    <Canvas IsHitTestVisible="False" x:Name="Effects">
-     <Path x:Name="Marker" Canvas.Left="53" Canvas.Top="426" Fill="#A5F5FF" Data="M0,0 L12,9 0,18 4,9 Z"><Path.Effect><DropShadowEffect Color="#00ACFF" ShadowDepth="0" BlurRadius="9"/></Path.Effect></Path>
-     <Ellipse x:Name="Glint" Width="103" Height="12" Canvas.Left="106" Canvas.Top="399">
-      <Ellipse.Fill><RadialGradientBrush><GradientStop Color="White" Offset="0"/><GradientStop Color="#AD73E9FF" Offset=".15"/><GradientStop Color="#001DAAFF" Offset="1"/></RadialGradientBrush></Ellipse.Fill>
-     </Ellipse>
-    </Canvas>
+    <Grid VerticalAlignment="Bottom" Margin="0,0,0,89">
+     <StackPanel x:Name="Choices" HorizontalAlignment="Left" Margin="81,0,0,0" KeyboardNavigation.DirectionalNavigation="Cycle">
+      <Button x:Name="Play" Style="{StaticResource Menu}" Height="62" FontSize="28" Background="{StaticResource Electric}" Content="Play" Tag="&#xE768;" IsDefault="True"/>
+      <Button x:Name="Files" Style="{StaticResource Menu}" Content="Game files" Tag="&#xED25;"/>
+      <Button x:Name="Options" Style="{StaticResource Menu}" Content="Settings" Tag="&#xE713;"/>
+      <Button x:Name="Mods" Style="{StaticResource Menu}" Content="Mods" Tag="&#xE71D;"/>
+     </StackPanel>
+     <Canvas IsHitTestVisible="False" x:Name="Effects">
+      <Path x:Name="Marker" Canvas.Left="53" Canvas.Top="22" Fill="#A5F5FF" Data="M0,0 L12,9 0,18 4,9 Z"><Path.Effect><DropShadowEffect Color="#00ACFF" ShadowDepth="0" BlurRadius="9"/></Path.Effect></Path>
+      <Ellipse x:Name="Glint" Width="103" Height="12" Canvas.Left="106" Canvas.Top="-5">
+       <Ellipse.Fill><RadialGradientBrush><GradientStop Color="White" Offset="0"/><GradientStop Color="#AD73E9FF" Offset=".15"/><GradientStop Color="#001DAAFF" Offset="1"/></RadialGradientBrush></Ellipse.Fill>
+      </Ellipse>
+     </Canvas>
+    </Grid>
    </Grid>
    <Grid x:Name="Panel" Visibility="Collapsed">
     <Grid.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
@@ -215,14 +218,35 @@
       <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72B;" VerticalAlignment="Center" Foreground="#79DDFF"/><TextBlock Text="Main menu" Margin="10,0,0,0"/></StackPanel>
      </Button>
      <TextBlock Grid.Row="1" x:Name="Heading" FontSize="41" FontFamily="Segoe UI Semibold" Margin="10,2,0,14"/>
+     <StackPanel x:Name="ModsPage" Grid.Row="2" Visibility="Collapsed" Width="533" HorizontalAlignment="Left" Margin="12,0,0,0">
+      <DockPanel>
+       <TextBlock x:Name="ModState" DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="16"
+                  Foreground="#75DEFF" AutomationProperties.LiveSetting="Polite"/>
+       <TextBlock x:Name="ModTitle" Text="Judge Dredd" FontSize="24" FontFamily="Segoe UI Semibold"/>
+      </DockPanel>
+      <TextBlock Style="{StaticResource Explanation}" Margin="0,6,0,18"
+                 Text="Adds Judge Dredd as a playable Agent. Choose him in the Campaign appearance menu."/>
+      <Border BorderBrush="#444DB5FF" BorderThickness="0,1,0,0" Padding="0,14,0,0">
+       <TextBlock Text="Required game content" FontSize="19" FontFamily="Segoe UI Semibold"/>
+      </Border>
+      <TextBlock Style="{StaticResource Explanation}" Margin="0,6,0,20"
+                 Text="Title Update 6, Free-For-All Pack and Four-Play Pack"/>
+      <TextBlock x:Name="ModMessage" FontSize="16" Foreground="#A7DAFF" Margin="0,0,0,16"
+                 TextWrapping="Wrap" MaxHeight="110" TextTrimming="CharacterEllipsis"
+                 ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite"/>
+      <Button x:Name="ModAction" Style="{StaticResource Menu}" FontSize="19" Height="48" Margin="0"
+              Content="Download and install" Tag="&#xE896;" IsEnabled="False"/>
+     </StackPanel>
      <StackPanel x:Name="OptionsPage" Grid.Row="2" Visibility="Collapsed" Width="495" HorizontalAlignment="Left">
       <CheckBox x:Name="Quiet" Content="Reduce motion"/>
       <TextBlock x:Name="QuietHelp" Style="{StaticResource Explanation}" Text="Use a still skyline and turn off menu animations."/>
       <CheckBox x:Name="MinimizeOnPlay" Content="Minimize on play" IsChecked="True"/>
       <TextBlock Style="{StaticResource Explanation}" Text="Show the launcher again when the game closes."/>
+      <CheckBox x:Name="SkipIntro" Content="Skip intro" IsChecked="True" AutomationProperties.HelpText="Go straight to the game's main menu."/>
+      <TextBlock Style="{StaticResource Explanation}" Text="Go straight to the game's main menu."/>
       <CheckBox x:Name="Diagnostic" Content="Diagnostics for one run"/>
       <TextBlock Style="{StaticResource Explanation}" Text="Save logs for the next setup or game session."/>
-      <Border BorderThickness="0,1,0,0" BorderBrush="#415CB4E5" Margin="12,2,0,12" Padding="0,12,0,0">
+      <Border BorderThickness="0,1,0,0" BorderBrush="#415CB4E5" Margin="12,2,0,6" Padding="0,6,0,0">
        <TextBlock FontSize="15" Foreground="#A4BEDC" Text="Change graphics, audio and controls in the game's Options menu."/>
       </Border>
       <Button x:Name="CheckUpdates" Style="{StaticResource Link}" HorizontalAlignment="Left" Visibility="Collapsed"
@@ -238,14 +262,15 @@
                Visibility="Collapsed"/>
      </StackPanel>
      <StackPanel x:Name="FilesPage" Grid.Row="2" Visibility="Collapsed" Width="533" HorizontalAlignment="Left" Margin="12,0,0,0">
-      <TextBlock Text="Installed game" FontSize="19" FontFamily="Segoe UI Semibold"/>
-      <TextBlock x:Name="GameState" Foreground="#A7DAFF" FontSize="16" TextWrapping="Wrap" Margin="0,5,0,16" MaxHeight="66"/>
-      <Border BorderBrush="#444DB5FF" BorderThickness="0,1,0,0" Padding="0,17,0,0"/>
-      <TextBlock Text="Title update and DLC" FontSize="19" FontFamily="Segoe UI Semibold"/>
-      <TextBlock Style="{StaticResource Explanation}" Margin="0,6,14,16"
-                 Text="The game loads installed content automatically. DLC requires Title Update 6. The update may change your profile 7 saves."/>
+      <TextBlock x:Name="FileHeading" Text="Installed game" FontSize="19" FontFamily="Segoe UI Semibold"/>
+      <TextBlock x:Name="GameState" Foreground="#A7DAFF" FontSize="16" TextWrapping="Wrap" Margin="0,5,0,12"
+                 MaxHeight="66" AutomationProperties.LiveSetting="Polite"/>
+      <Border BorderBrush="#444DB5FF" BorderThickness="0,1,0,0" Padding="0,14,0,0"/>
+      <TextBlock x:Name="FileListHeading" Text="Title update and DLC" FontSize="19" FontFamily="Segoe UI Semibold"/>
+      <TextBlock x:Name="FileHelp" Style="{StaticResource Explanation}" Margin="0,6,10,12"
+                 Text="DLC requires Title Update 6. The update may change existing saves."/>
       <StackPanel x:Name="Packages"/>
-      <StackPanel Orientation="Horizontal" Margin="0,22,0,0">
+      <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
        <Button x:Name="Prepare" Content="Prepare files" Tag="&#xE896;" Style="{StaticResource Menu}" FontSize="19" Width="252" Height="48" Margin="0,0,14,0" Visibility="Collapsed"/>
        <Button x:Name="Refresh" Content="Refresh files" Tag="&#xE72C;" Style="{StaticResource Menu}" FontSize="19" Height="48" Margin="0"/>
       </StackPanel>
@@ -276,8 +301,6 @@
        <Ellipse x:Name="Signal" Width="9" Height="9" Fill="#59F7CF"/>
       </Grid>
       <TextBlock x:Name="Status" Text="Checking game files" FontFamily="Segoe UI Semibold" FontSize="17" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
-      <Border Margin="22,3" Width="1" Background="#5480AF"/>
-      <TextBlock Text="Profile 7" FontSize="16" VerticalAlignment="Center" Foreground="#B6D5F7"/>
      </StackPanel>
      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
       <Button x:Name="Folder" Style="{StaticResource Link}" AutomationProperties.Name="Open folder" ToolTip="Open the game folder">

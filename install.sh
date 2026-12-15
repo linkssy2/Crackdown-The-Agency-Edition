@@ -2,9 +2,9 @@
 set -euo pipefail
 CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
-archive=Crackdown-The-Agency-Edition-0.1.2-Linux-experimental.tar.gz
-url="https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.2/$archive"
-sha=d3288aba0901af1168d3a5555f7a3efe80e56b3bb74b1335c45cb3fc3a5c5715
+archive=Crackdown-The-Agency-Edition-0.1.3-Linux-experimental.tar.gz
+url="https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.3/$archive"
+sha=4608bedfb77f6b37ba8db560f68e9b256da0e4708806f17158179598b608711f
 target='Crackdown Linux'
 
 if [[ -e $target || -L $target ]]; then
@@ -42,4 +42,4 @@ PY
 
 echo "Installed in $PWD/$target"
 echo "Put your Xbox 360 ISO or complete disc folder, Title Update 6 and both DLC packs in '$target/assets/'."
-echo "From the installer folder, run './Crackdown Linux/Crackdown.sh' and choose Game files → Prepare from assets."
+echo "From the installer folder, run './Crackdown Linux/Crackdown.sh' and choose Install → Prepare from assets."

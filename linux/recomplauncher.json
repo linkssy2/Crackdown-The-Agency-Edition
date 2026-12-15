@@ -19,7 +19,7 @@
       "role": "update",
       "optional": true,
       "label": "Title Update 6",
-      "help": "Choose the unpacked update for media ID 596F9615. Leave blank to reuse the update in assets.",
+      "help": "Choose the raw update for media ID 596F9615 or leave blank for a loose file, ZIP or RAR in assets.",
       "formats": [{ "type": "file" }],
       "sha256": "3c544a9815aef625e4f79b49998b7a8454a37b52b8854c94568fa1ad7bee28a1"
     },
@@ -28,7 +28,7 @@
       "role": "dlc",
       "optional": true,
       "label": "Free-For-All Pack",
-      "help": "Choose the unpacked package starting with AA10729E. Leave blank to reuse it from assets.",
+      "help": "Choose the raw file starting with AA10729E or leave blank for a loose file, ZIP or RAR in assets.",
       "formats": [{ "type": "file" }],
       "sha256": "1764e9e8f3444d601e052d802aa1fce0512a15e2c3a9c2ce4add9f9659082e5d"
     },
@@ -37,7 +37,7 @@
       "role": "dlc",
       "optional": true,
       "label": "Four-Play Pack",
-      "help": "Choose the unpacked package starting with E4DDBC10. Leave blank to reuse it from assets.",
+      "help": "Choose the raw file starting with E4DDBC10 or leave blank for a loose file, ZIP or RAR in assets.",
       "formats": [{ "type": "file" }],
       "sha256": "110996deb33de3eac903785aaf0773c3316592eace0391f546a146fa8048687e"
     }

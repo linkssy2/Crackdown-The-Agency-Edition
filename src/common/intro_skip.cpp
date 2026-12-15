@@ -3,9 +3,11 @@
 
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <string_view>
 
 namespace crackdown {
+bool gSavedSkipIntro = true;
 bool gSkipIntro = true;
 
 namespace {
@@ -79,12 +81,23 @@ void CreateFile(PPCContext& ctx, uint8_t* base) {
 
 void InitializeIntroSkip() {
     if (original_create) return;
+    // Apply the launcher choice for this process without writing it back to settings.toml.
+#ifdef _WIN32
+    char choice[2]{};
+    size_t length = 0;
+    const bool valid = !getenv_s(&length, choice, sizeof(choice), "XEX_SKIP_INTRO") && length == 2;
+#else
+    const char* choice = std::getenv("XEX_SKIP_INTRO");
+    const bool valid = choice && choice[0] && !choice[1];
+#endif
+    gSkipIntro = gSavedSkipIntro;
+    if (valid && (*choice == '0' || *choice == '1')) gSkipIntro = *choice == '1';
     original_create = kernel::FindExport(kernel::Library::Kernel, 0xD2);
     if (!original_create) {
         LOGE("intro: NtCreateFile unavailable; retaining original videos");
         return;
     }
     kernel::RegisterExport(kernel::Library::Kernel, 0xD2, CreateFile);
-    LOGR("intro: skip_intro=%u (boot logos only)", unsigned(gSkipIntro));
+    LOGR("intro: skip_intro=%u (startup only)", unsigned(gSkipIntro));
 }
 } // namespace crackdown

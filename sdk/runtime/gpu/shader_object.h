@@ -23,6 +23,21 @@ struct Shader {
     uint64_t hash = 0;  // of code
     ShaderInfo info;  // default options: what the title's Direct3D links and fetches by
     std::unique_ptr<ShaderHost> host[kShaderTargets];  // by ShaderTarget, set by the renderer's Adopt
+    // The title shader's default bindings stay fixed across host variants and renderer switches.
+    uint32_t texture_fetch_blocks = UINT32_MAX;
+
+    static constexpr uint32_t kFetchBlockBytes = 32;
+    uint32_t TextureFetchBlocks() const {
+        if (texture_fetch_blocks != UINT32_MAX) return texture_fetch_blocks;
+        uint32_t mask = 0;
+        for (const auto& texture : info.textures) {
+            // Each of the 32 guest fetch slots spans six dwords and touches one or two blocks.
+            const uint32_t first = texture.fetch * 6 * sizeof(uint32_t);
+            const uint32_t last = first + 6 * sizeof(uint32_t) - 1;
+            mask |= (1u << (first / kFetchBlockBytes)) | (1u << (last / kFetchBlockBytes));
+        }
+        return mask;
+    }
 };
 
 // the title's microcode in host order, kept for the title's life; hlsl gets its translation at default options

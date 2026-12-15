@@ -7,6 +7,7 @@
 #endif
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
 #else
 #include "app/host_window.h"
 #include <unistd.h>
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cwchar>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -35,10 +37,13 @@ namespace {
 const char* kModes[] = {"fullscreen", "borderless", "windowed"};
 const char* kRenderers[] = {"d3d11", "d3d12", "vulkan"};  // by Renderer
 bool save_deferred = false, save_pending = false;  // UiLock
+bool launch_renderer = false;
+std::atomic<float> presentation_aspect{kOriginalAspect};
 
 std::filesystem::path File() { return ExeDir() / kGame.settings; }
 
 #ifdef _WIN32
+bool deck_launch = false;
 bool OnWine() { return GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr; }
 #endif
 
@@ -134,7 +139,38 @@ Renderer DefaultRenderer() {
 #endif
 }
 
+#ifdef _WIN32
+void ApplyLaunchRenderer(const wchar_t* command_line) {
+    int count = 0;
+    auto args = CommandLineToArgvW(command_line, &count);
+    if (!args) return;
+    deck_launch = std::any_of(args + 1, args + count, [](const wchar_t* arg) { return !std::wcscmp(arg, L"--deck"); });
+    for (int i = 1; i < count; ++i) {
+        if (std::wcscmp(args[i], L"--renderer")) continue;
+        const wchar_t* value = i + 1 < count ? args[i + 1] : L"";
+        Renderer requested;
+        if (!std::wcscmp(value, L"d3d11")) requested = Renderer::D3D11;
+        else if (!std::wcscmp(value, L"d3d12")) requested = Renderer::D3D12;
+        else if (!std::wcscmp(value, L"vulkan")) requested = Renderer::Vulkan;
+        else {
+            LOGE("Renderer: --renderer expects d3d11, d3d12 or vulkan");
+            break;
+        }
+        if (gpu::Renderer(requested) == requested && gpu::Supported(requested)) {
+            Get().renderer = requested;
+            launch_renderer = true;
+            LOGR("Renderer: requested %s for this launch", RendererName(requested));
+        } else {
+            LOGE("Renderer: %s unavailable, keeping configured renderer", RendererName(requested));
+        }
+        break;
+    }
+    LocalFree(args);
+}
+#endif
+
 void Load() {
+    launch_renderer = false;
     Settings& s = Get();
     toml::table t;
     try {
@@ -147,6 +183,11 @@ void Load() {
         if (mode == kModes[i]) s.display_mode = DisplayMode(i);
     s.width = t["width"].value_or(s.width);
     s.height = t["height"].value_or(s.height);
+    const auto aspect = t["aspect_ratio"].value_exact<int64_t>().value_or(0);
+    s.aspect_ratio = aspect >= 0 && aspect <= int64_t(AspectRatio::Ratio32x9)
+                       ? AspectRatio(aspect) : AspectRatio::Original;
+    const auto fov = t["fov_percent"].value_exact<int64_t>().value_or(100);
+    s.fov_percent = fov >= 75 && fov <= 125 && fov % 5 == 0 ? uint32_t(fov) : 100;
     s.render_percent = t["render_percent"].value_or(s.render_percent);
     s.fps_cap = t["fps_cap"].value_or(s.fps_cap);
     s.vsync = t["vsync"].value_or(s.vsync);
@@ -184,6 +225,8 @@ toml::table Table() {
     toml::table t{{"display_mode", kModes[uint32_t(s.display_mode)]},
                   {"width", int64_t(s.width)},
                   {"height", int64_t(s.height)},
+                  {"aspect_ratio", int64_t(s.aspect_ratio)},
+                  {"fov_percent", int64_t(s.fov_percent)},
                   {"render_percent", int64_t(s.render_percent)},
                   {"fps_cap", int64_t(s.fps_cap)},
                   {"vsync", s.vsync},
@@ -217,7 +260,7 @@ bool SetSaveDeferred(bool deferred) {
     return !deferred && std::exchange(save_pending, false);
 }
 
-bool Save(std::string* error) {
+bool Save(std::string* error, bool keep_renderer) {
     std::lock_guard lock(UiLock());
     if (error) error->clear();
     if (save_deferred) {
@@ -240,7 +283,10 @@ bool Save(std::string* error) {
                 else into.insert_or_assign(key, value);
             }
         };
-        merge(merge, contents, Table());
+        auto settings = Table();
+        // A launch choice and any automatic fallback are temporary until an explicit Keep.
+        if (launch_renderer && !keep_renderer) settings.erase("renderer");
+        merge(merge, contents, settings);
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
         output << contents << '\n';
         output.flush();
@@ -253,6 +299,7 @@ bool Save(std::string* error) {
 #else
         std::filesystem::rename(temporary, file);
 #endif
+        if (keep_renderer) launch_renderer = false;
         return true;
     } catch (const std::exception& failure) {
         std::error_code ignored;
@@ -295,16 +342,31 @@ Mode Output() {
 }
 
 bool Widescreen() {
-    // asked per frame and per HUD quad: the desktop mode lookup only runs when the resolution setting changes
-    static std::atomic<uint64_t> key{~0ull};
-    static std::atomic<bool> wide{true};
-    const Settings& s = Get();
-    uint64_t k = uint64_t(s.width) << 32 | s.height;
-    if (key.exchange(k) != k) {
-        Mode m = Output();
-        wide = m.width * 2 >= m.height * 3;  // 3:2 or wider
+    // Changing the guest TV mode on the fly would invalidate the title's 720p tile layout.
+    return true;
+}
+
+float PresentationAspect() {
+    return presentation_aspect.load(std::memory_order_relaxed);
+}
+
+float RefreshPresentationAspect() {
+    // Guest projection hooks can run many times per frame. Keep the monitor
+    // query and settings lock on the renderer, outside all draw/worker calls.
+    std::lock_guard lock(UiLock());
+    float aspect = kOriginalAspect;
+    switch (Get().aspect_ratio) {
+    case AspectRatio::Display: {
+        const Mode out = CachedOutput();
+        if (out.height) aspect = std::clamp(float(out.width) / out.height, kOriginalAspect, 32.f / 9);
+        break;
     }
-    return wide;
+    case AspectRatio::Ratio21x9: aspect = 21.f / 9; break;
+    case AspectRatio::Ratio32x9: aspect = 32.f / 9; break;
+    default: break;
+    }
+    presentation_aspect.store(aspect, std::memory_order_relaxed);
+    return aspect;
 }
 
 // Output for every frame: the desktop mode lookup reads the registry, so it runs again only when the resolution
@@ -333,10 +395,25 @@ Mode CachedOutput() {
 #endif
 }
 
-float RenderScale(uint32_t guest_height) {
-    float h = CachedOutput().height * (Get().render_percent / 100.0f);
+static float ScaleToHeight(uint32_t guest_height, uint32_t output_height) {
+    float h = output_height * (Get().render_percent / 100.0f);
     return guest_height ? std::max(h / guest_height, 0.1f) : 1.0f;
 }
+
+float RenderScale(uint32_t guest_height) {
+    return ScaleToHeight(guest_height, CachedOutput().height);
+}
+
+#ifdef _WIN32
+float D3D12RenderScale(uint32_t guest_height, Mode swap) {
+    const Mode output = CachedOutput();
+    // On the handheld panel BlitToSwap fits the 16:9 game into 1280x720.
+    if (deck_launch && swap.width == 1280 && swap.height == 800 &&
+        output.width == 1280 && output.height == 800 && Widescreen())
+        return ScaleToHeight(guest_height, 720);
+    return ScaleToHeight(guest_height, output.height);
+}
+#endif
 
 uint32_t ResolveLanguage(uint32_t setting) {
     uint32_t language = setting ? setting : SystemLanguage();

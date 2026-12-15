@@ -644,6 +644,7 @@ bool Update() {
 uint32_t Generation() { return g.generation; }
 
 bool Replacing() { return g.set.replacing && !g.files.empty(); }
+bool HasReplacement(uint64_t key) { return g.set.replacing && g.files.contains(key); }
 
 bool Covers(const xenos::TextureFetch& t, DXGI_FORMAT host) {
     if (!Replacing() && !g.set.dumping) return false;

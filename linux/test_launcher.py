@@ -1,5 +1,7 @@
 """Offline Linux checks. No game, backend, account or graphics device."""
 import hashlib
+import io
+import json
 import os
 import sys
 from pathlib import Path
@@ -38,6 +40,21 @@ class LaunchTests(unittest.TestCase):
         guard.start()
         self.addCleanup(guard.stop)
 
+    def test_native_mod_dispatch(self):
+        import mods
+        with patch.object(mods, "perform", return_value="enabled|ready") as action:
+            report = Mock()
+            self.assertTrue(launcher.manage_mod(self.root, self.opts, "status", report).startswith("unavailable|"))
+            (self.root / "payload").mkdir()
+            (self.root / "payload/mods.py").touch()
+            for renderer in ("d3d12", "d3d11"):
+                self.opts.renderer = renderer
+                self.assertIn("Proton", launcher.manage_mod(self.root, self.opts, "install", report))
+            action.assert_not_called()
+            self.opts.renderer = "vulkan"
+            self.assertEqual(launcher.manage_mod(self.root, self.opts, "install", report), "enabled|ready")
+            action.assert_called_once_with(self.root, "install", report)
+
     def test_parent_assets_and_first_run(self):
         paths = list(self.root.iterdir())
         with patch.dict(os.environ, {"XEX_DIAGNOSTICS": "1", "XEX_PAD_SCRIPT": "1", "REXLIVELESS_MOCK": "1", "SDL_AUDIO_DRIVER": "dummy"}):
@@ -48,6 +65,140 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(env["XEX_DIAGNOSTICS"], "0")
         self.assertFalse({"XEX_PAD_SCRIPT", "REXLIVELESS_MOCK", "SDL_AUDIO_DRIVER", "XEX_HITCH_TRACE"} & env.keys())
         self.assertEqual(paths, list(self.root.iterdir()))
+
+    def test_skip_intro_saved_preference_and_host_default(self):
+        config = self.root / "settings.toml"
+        prefs = self.root / "linux-launcher.json"
+        self.assertTrue(launcher.native_skip_intro(self.root))
+        config.write_text("skip_intro = false # show logos\n[controls]\n")
+        self.assertFalse(launcher.native_skip_intro(self.root))
+        with patch.dict(os.environ, {"XEX_SKIP_INTRO": "1"}), patch.object(launcher, "ROOT", self.root), \
+                patch.object(sys, "argv", ["launcher", "--play"]), patch.object(launcher, "ensure_menus"), \
+                patch.object(launcher.subprocess, "call", return_value=0) as child:
+            for value, expected in ((None, None), ("false", None), (1, None), (True, "1"), (False, "0")):
+                if value is not None:
+                    prefs.write_text(json.dumps(dict(skip_intro=value)))
+                self.assertEqual(launcher.main(), 0)
+                self.assertEqual(child.call_args.kwargs["env"].get("XEX_SKIP_INTRO"), expected)
+                # Managed launches call prepare directly, without a skip_intro argument.
+                self.assertEqual(launcher.prepare(self.root, self.opts)[2].get("XEX_SKIP_INTRO"), expected)
+        self.assertEqual(config.read_text(), "skip_intro = false # show logos\n[controls]\n")
+        config.write_text("[controls]\nskip_intro = false\n")
+        self.assertTrue(launcher.native_skip_intro(self.root))
+
+    def test_proton_intro_choice(self):
+        self.companion()
+        self.opts.renderer = "d3d12"
+        for enabled, flag in ((True, "--skip-intro"), (False, "--no-skip-intro")):
+            self.opts.skip_intro = enabled
+            _, command, env = launcher.prepare(self.root, self.opts)
+            self.assertEqual(command[-3:], ["--instance", "7", flag])
+            self.assertNotIn("XEX_SKIP_INTRO", env)
+
+    def companion(self):
+        windows = self.root / "windows"
+        for name in launcher.WINDOWS_FILES:
+            file = windows / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes((launcher.PAYLOAD / file.name).read_bytes() if name.endswith(".py") else b"fixture")
+        runner = self.base / "umu-run"
+        runner.write_bytes(b"fixture")
+        runner.chmod(0o700)
+        proton = self.base / "Proton installation"
+        proton.mkdir()
+        (proton / "proton").write_bytes(b"fixture")
+        (proton / "proton").chmod(0o700)
+        env = patch.dict(os.environ, dict(UMU_RUN=str(runner), PROTONPATH=str(proton), CRACKDOWN_WINDOWS_ROOT=""))
+        env.start()
+        self.addCleanup(env.stop)
+        return windows, runner, proton
+
+    def test_proton_command_and_isolation(self):
+        windows, runner, proton = self.companion()
+        self.opts.instance = 3
+        self.opts.diagnostic = True
+        self.native.unlink()
+        for renderer in ("d3d12", "d3d11"):
+            self.opts.renderer = renderer
+            directory, command, env = launcher.prepare(self.root, self.opts)
+            self.assertEqual(directory, windows)
+            self.assertEqual(command, [str(runner), str(windows / "support/payload/python/python.exe"), "-B",
+                                       "support/payload/setup_backend.py", "deck", "--renderer", renderer,
+                                       "--instance", "3", "--diagnostic"])
+            self.assertEqual(env["PROTONPATH"], str(proton))
+            self.assertEqual(env["WINEPREFIX"], str(self.root / ".proton-prefix"))
+            self.assertFalse(Path(env["WINEPREFIX"]).exists())
+        other = windows.rename(self.base / "External Windows")
+        with patch.dict(os.environ, {"CRACKDOWN_WINDOWS_ROOT": str(other)}):
+            self.assertEqual(launcher.prepare(self.root, self.opts)[0], other)
+
+    def test_proton_dry_run_checks_local_files_without_launching(self):
+        windows, _, _ = self.companion()
+        (self.root / "linux-launcher.json").write_text(json.dumps({"renderer": "d3d11", "instance": 4}))
+        with patch.object(launcher, "ROOT", self.root), patch.object(sys, "stdout", new_callable=io.StringIO) as out, \
+                patch.object(launcher, "ensure_menus") as menus, patch.object(launcher.subprocess, "call") as child:
+            with patch.object(sys, "argv", ["launcher", "--dry-run", "--renderer", "d3d12"]):
+                self.assertEqual(launcher.main(), 0)
+            self.assertIn("preparation pending", out.getvalue())
+            self.assertIn("--renderer d3d12 --instance 4", out.getvalue())
+            self.assertIn("WINEPREFIX=", out.getvalue())
+            self.assertFalse((self.root / ".proton-prefix").exists())
+            (windows / "assets").mkdir()
+            (windows / "assets/.crackdown-ready-v3.json").write_text("{}")
+            (windows / "game/Crackdown.update.dll").write_bytes(b"fixture")
+            with patch.object(sys, "argv", ["launcher", "--check"]):
+                self.assertEqual(launcher.main(), 0)
+            self.assertIn("module present", out.getvalue())
+            menus.assert_not_called()
+            child.assert_not_called()
+
+    def test_proton_rejects_unavailable_or_incompatible_inputs(self):
+        windows, runner, _ = self.companion()
+        self.opts.renderer = "d3d11"
+        for key, value, expected in (("UMU_RUN", "relative", "umu-run"),
+                                     ("PROTONPATH", str(self.base / "missing"), "PROTONPATH"),
+                                     ("CRACKDOWN_WINDOWS_ROOT", str(self.root), "separate"),
+                                     ("CRACKDOWN_WINDOWS_ROOT", str(self.root / "assets"), "separate")):
+            with self.subTest(key=key, value=value), patch.dict(os.environ, {key: value}):
+                with self.assertRaisesRegex(ValueError, expected):
+                    launcher.prepare(self.root, self.opts)
+        with patch.dict(os.environ, {"UMU_RUN": ""}), patch.object(launcher.shutil, "which", return_value=str(runner)):
+            self.assertEqual(launcher.prepare(self.root, self.opts)[1][0], str(runner))
+        backend = windows / "support/payload/setup_backend.py"
+        backend.write_text("old version")
+        with self.assertRaisesRegex(ValueError, "differs from this release"):
+            launcher.prepare(self.root, self.opts)
+        backend.unlink()
+        with self.assertRaisesRegex(ValueError, "setup_backend.py"):
+            launcher.prepare(self.root, self.opts)
+
+    def test_installed_steam_proton_and_private_prefix(self):
+        windows, _, proton = self.companion()
+        steam = self.base / "Steam"
+        experimental = steam / "steamapps/common/Proton - Experimental"
+        experimental.parent.mkdir(parents=True)
+        proton.rename(experimental)
+        self.opts.renderer = "d3d12"
+        with patch.dict(os.environ, {"PROTONPATH": "", "STEAM_COMPAT_CLIENT_INSTALL_PATH": str(steam)}):
+            self.assertEqual(launcher.prepare(self.root, self.opts)[2]["PROTONPATH"], str(experimental))
+            (self.root / ".proton-prefix").symlink_to(windows, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "isolated Proton prefix"):
+                launcher.prepare(self.root, self.opts)
+
+    def test_proton_uses_native_launch_lock_and_skips_native_menus(self):
+        self.companion()
+        self.opts.renderer = "d3d11"
+
+        def busy(*args, **kwargs):
+            self.opts.renderer = "vulkan"
+            with self.assertRaisesRegex(ValueError, "already running"):
+                launcher.launch(self.root, self.opts)
+            return 0
+
+        with patch.object(launcher, "ensure_menus") as menus, patch.object(launcher.subprocess, "call", side_effect=busy) as child:
+            self.assertEqual(launcher.launch(self.root, self.opts), 0)
+            child.assert_called_once()
+            menus.assert_not_called()
 
     def test_mismatched_hash(self):
         (self.assets / "default.xex").write_bytes(b"changed")

@@ -36,16 +36,27 @@ def launch_environment():
     return env
 
 
-def verify_file(file, pack):
+def verify_stream(stream, pack, file, output=None):
     name, _, size, expected = pack
+    digest = hashlib.sha256()
+    count = 0
+    for chunk in iter(lambda: stream.read(1 << 20), b""):
+        count += len(chunk)
+        if count > size:
+            raise ValueError(f"Restore {name} at {file}")
+        digest.update(chunk)
+        if output is not None:
+            output.write(chunk)
+    if count != size or digest.hexdigest() != expected:
+        raise ValueError(f"{name} failed the SHA-256 check. Restore {file}")
+
+
+def verify_file(file, pack):
+    name, _, size, _ = pack
     if not file.is_file() or file.stat().st_size != size:
         raise ValueError(f"Restore {name} at {file}")
-    digest = hashlib.sha256()
     with file.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    if digest.hexdigest() != expected:
-        raise ValueError(f"{name} failed the SHA-256 check. Restore {file}")
+        verify_stream(stream, pack, file)
 
 
 def verify_assets(assets, packs=PACKS):

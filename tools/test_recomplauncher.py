@@ -1,14 +1,20 @@
 """Exercise the portable contract with a tiny synthetic disc and isolated data."""
 import argparse
+import binascii
+from contextlib import nullcontext, redirect_stdout
 import hashlib
+import io
 import json
 from pathlib import Path
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+import zipfile
+import zlib
 
 from test_disc_import import image
 
@@ -18,6 +24,25 @@ import setup_backend as backend
 import build_game
 import disc_import
 import game_files
+
+
+def write_rar(path, entries):
+    """Write tiny RAR4 stored members using the same CRC fields a reader checks."""
+    def header(kind, flags, fields):
+        body = struct.pack("<BHH", kind, flags, 7 + len(fields)) + fields
+        return struct.pack("<H", zlib.crc32(body) & 0xffff) + body
+
+    with path.open("wb") as archive:
+        archive.write(b"Rar!\x1a\x07\x00")
+        archive.write(header(0x73, 0, bytes(6)))  # Main header and reserved fields
+        for name, data in entries.items():
+            name = name.replace("/", "\\").encode("ascii")
+            # Windows regular file, stored method 0x30, with data following this header.
+            fields = struct.pack("<IIBIIBBHI", len(data), len(data), 2, zlib.crc32(data),
+                                 0x50210000, 20, 0x30, len(name), 0x20)
+            archive.write(header(0x74, 0x8000, fields + name))
+            archive.write(data)
+        archive.write(header(0x7b, 0, b""))
 
 
 class PortableTests(unittest.TestCase):
@@ -57,6 +82,263 @@ class PortableTests(unittest.TestCase):
 
     def prepare(self):
         backend.install(self.root, self.args, self.messages.append)
+
+    def write_zip(self, path, entries, compression=zipfile.ZIP_DEFLATED):
+        with zipfile.ZipFile(path, "w", compression=compression) as archive:
+            for name, data in entries.items():
+                archive.writestr(name, data)
+
+    def test_combined_zip_scan_prepare_and_rescan(self):
+        self.check_combined_archive("owned packages.zip", self.write_zip)
+
+    def test_combined_rar_scan_prepare_and_rescan(self):
+        self.check_combined_archive("owned packages.rar", write_rar)
+
+    def test_compressed_rar5(self):
+        # The upstream libarchive test generates 300 known little-endian sample values.
+        fixture = ROOT / ".deps/libarchive-3.8.11/libarchive/test/test_read_format_rar5_compressed.rar.uu"
+        data = b"".join(binascii.a2b_uu(line) for line in fixture.read_bytes().splitlines()[1:-1])
+        sample = b"".join(struct.pack("<I", max(0, k*k - 3*k + 1)) for k in range(1, 301))
+        package = ("sample", "test.bin", len(sample), hashlib.sha256(sample).hexdigest())
+        archive = self.assets / "test 5 ü.RAR"
+        archive.write_bytes(data)
+        self.assertEqual(backend.scan_package(package, self.target, self.assets, []), "ready")
+        backend.copy_package(archive, 0, package, self.root / "copy")
+        self.assertEqual((self.root / "copy").read_bytes(), sample)
+        self.assertEqual(archive.read_bytes(), data)
+
+    def test_rar_unsafe_path_and_replacement(self):
+        (self.assets / "raw tu").unlink()
+        archive = self.assets / "TU6.rar"
+        write_rar(archive, {"../TU6": b"tu"})
+        self.assertEqual(backend.scan_assets(self.root)["update"], "invalid")
+        write_rar(archive, {"subfolder/TU6": b"tu"})
+        def replace_archive(*args):
+            disc_import.import_disc(*args)
+            write_rar(archive, {"subfolder/TU6": b"xx"})
+        with patch.object(backend, "import_disc", side_effect=replace_archive):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                self.prepare()
+        self.assertFalse(self.target.exists() or self.done.exists())
+        self.runtime.assert_not_called()
+
+    def check_combined_archive(self, name, write):
+        for path in self.assets.glob("raw *"):
+            path.unlink()
+        write(self.assets / name, {"Update/nested/TU6": b"tu", "Free-For-All/free": b"dlc1",
+                                  "Four-Play/payload/four": b"dlc2", "Notes/unrelated.txt": b"notes"})
+        def files():
+            return {path.relative_to(self.root).as_posix(): path.read_bytes()
+                    for path in self.root.rglob("*") if path.is_file()}
+        before = files()
+        ready = dict(game="ready", update="ready", dlc1="ready", dlc2="ready", build="missing")
+        self.assertEqual(backend.scan_assets(self.root), ready)
+        self.assertEqual(files(), before)
+        self.prepare()
+        installed = {"default.xex": b"XEX2", "Tracks/Title.dat": b"music", "title-update/TU6": b"tu",
+                     "dlc-packages/free": b"dlc1", "dlc-packages/four": b"dlc2"}
+        expected = dict(before)
+        expected.update({"assets/.installed/" + name: data for name, data in installed.items()})
+        expected["assets/" + backend.READY] = self.done.read_bytes()
+        self.assertEqual(files(), expected)
+        self.assertEqual(backend.scan_assets(self.root), dict.fromkeys(ready, "installed") | {"build": "missing"})
+
+    def test_explicit_prepare_accepts_three_zip_paths(self):
+        args = ["setup_backend.py", "--root", str(self.root), "prepare"]
+        for key, name in (("tu", "TU6"), ("dlc1", "free"), ("dlc2", "four")):
+            (self.assets / ("raw " + key)).unlink()
+            path = self.root / (key + " package.zip")
+            self.write_zip(path, {"contents/" + name: key.encode()})
+            args.extend(["--" + key, str(path)])
+        with patch.object(sys, "argv", args), patch.object(backend, "exclusive", return_value=nullcontext(())), \
+             redirect_stdout(io.StringIO()):
+            self.assertEqual(backend.main(), 0)
+        for name, expected in (("title-update/TU6", b"tu"), ("dlc-packages/free", b"dlc1"),
+                               ("dlc-packages/four", b"dlc2")):
+            self.assertEqual((self.target / name).read_bytes(), expected)
+
+    def test_zip_and_loose_inputs_and_duplicate_archives(self):
+        (self.assets / "raw tu").unlink()
+        archive = self.assets / "update.zip"
+        self.write_zip(archive, {"TU6": b"tu"})
+        states = backend.scan_assets(self.root)
+        for key in ("update", "dlc1", "dlc2"):
+            self.assertEqual(states[key], "ready")
+        duplicate = self.assets / "other.zip"
+        self.write_zip(duplicate, {"subfolder/TU6": b"tu"})
+        self.assertEqual(backend.scan_assets(self.root)["update"], "multiple")
+        duplicate.unlink()
+        self.prepare()
+        self.assertEqual((self.target / "title-update/TU6").read_bytes(), b"tu")
+        self.assertEqual((self.target / "dlc-packages/free").read_bytes(), b"dlc1")
+
+    def test_mixed_rar_zip_duplicates_and_explicit_selection(self):
+        (self.assets / "raw tu").unlink()
+        (self.assets / "raw dlc1").unlink()
+        archive = self.assets / "title update.rar"
+        write_rar(archive, {"retail/TU6": b"tu"})
+        self.write_zip(self.assets / "free.zip", {"free": b"dlc1"})
+        states = backend.scan_assets(self.root)
+        self.assertEqual([states[k] for k in ("update", "dlc1", "dlc2")], ["ready"] * 3)
+        duplicate = self.assets / "copy.zip"
+        self.write_zip(duplicate, {"one/TU6": b"tu"})
+        self.assertEqual(backend.scan_assets(self.root)["update"], "multiple")
+        duplicate.unlink()
+        self.args.tu = archive.rename(self.root / archive.name)
+        self.prepare()
+        self.assertEqual((self.target / "title-update/TU6").read_bytes(), b"tu")
+        self.assertEqual((self.target / "dlc-packages/free").read_bytes(), b"dlc1")
+
+    def test_invalid_named_rar_member_rejected(self):
+        (self.assets / "raw tu").unlink()
+        archive = self.assets / "update.rar"
+        for kind, data in (("size", b"bad size"), ("digest", b"xx"), ("stored CRC", b"tu")):
+            with self.subTest(kind=kind):
+                write_rar(archive, {"nested/TU6": data})
+                if kind == "stored CRC":
+                    raw = bytearray(archive.read_bytes())
+                    # This member's data ends just before the seven-byte end header.
+                    self.assertEqual(raw[-9:-7], b"tu")
+                    raw[-9:-7] = b"tx"
+                    archive.write_bytes(raw)
+                self.assertEqual(backend.scan_assets(self.root)["update"], "invalid")
+                with self.assertRaisesRegex(backend.WrongInput, "wrong-input update"):
+                    self.prepare()
+                self.assertFalse(self.target.exists() or self.done.exists())
+
+    def test_invalid_named_zip_member_rejected(self):
+        (self.assets / "raw tu").unlink()
+        archive = self.assets / "update.zip"
+        for kind, data in (("size", b"wrong size"), ("digest", b"xx"), ("stored CRC", b"tu")):
+            with self.subTest(kind=kind):
+                self.write_zip(archive, {"nested/TU6": data}, zipfile.ZIP_STORED)
+                if kind == "stored CRC":
+                    raw = archive.read_bytes()
+                    # The stored payload immediately precedes the single central directory entry.
+                    self.assertEqual(raw.count(b"tuPK\x01\x02"), 1)
+                    archive.write_bytes(raw.replace(b"tuPK\x01\x02", b"txPK\x01\x02"))
+                self.assertEqual(backend.scan_assets(self.root)["update"], "invalid")
+                with self.assertRaisesRegex(backend.WrongInput, "wrong-input update"):
+                    self.prepare()
+                self.assertFalse(self.target.exists() or self.done.exists())
+
+    def test_zip_unsafe_paths_links_and_broken_archives_do_not_block_good_input(self):
+        (self.assets / "raw tu").unlink()
+        archive = self.assets / "bad.zip"
+        archive.write_bytes(b"broken")
+        self.assertEqual(backend.scan_assets(self.root)["update"], "invalid")
+        link = zipfile.ZipInfo("folder/TU6")
+        link.create_system = 3
+        link.external_attr = 0o120777 << 16
+        self.write_zip(archive, {"../../TU6": b"tu", r"C:\TU6": b"tu", link: b"tu"})
+        self.assertEqual(backend.scan_assets(self.root)["update"], "invalid")
+        self.write_zip(self.assets / "update.ZIP", {"nested/renamed": b"tu"})
+        self.assertEqual(backend.scan_assets(self.root)["update"], "ready")
+        self.prepare()
+        self.assertEqual((self.target / "title-update/TU6").read_bytes(), b"tu")
+        self.assertFalse((self.root / "TU6").exists())
+
+    def test_zip_replaced_during_disc_import_does_not_publish(self):
+        (self.assets / "raw tu").unlink()
+        archive = self.assets / "update.zip"
+        self.write_zip(archive, {"TU6": b"tu"})
+        def change_input(*args):
+            disc_import.import_disc(*args)
+            self.write_zip(archive, {"TU6": b"xx"})
+        with patch.object(backend, "import_disc", side_effect=change_input):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                self.prepare()
+        self.assertFalse(self.target.exists() or self.done.exists())
+        self.runtime.assert_not_called()
+
+    def test_scan_reports_loose_inputs_before_checking_disc_without_writes(self):
+        events = []
+        def verify(source, manifest):
+            events.append("disc verification")
+            disc_import.import_disc(source, manifest)
+        with patch.object(backend, "import_disc", side_effect=verify), \
+             patch.object(backend, "exclusive", side_effect=AssertionError("scan attempted to lock")), \
+             patch.object(sys, "argv", ["setup_backend.py", "--root", str(self.root), "scan"]), \
+             patch("builtins.print", side_effect=lambda line, **_: events.append(line)):
+            self.assertEqual(0, backend.main())
+        self.assertEqual(events, ["asset update ready", "asset dlc1 ready", "asset dlc2 ready",
+                                  "disc verification", "asset game ready", "asset build missing"])
+        self.runtime.assert_not_called()
+        self.assertFalse(self.done.exists() or self.target.exists() or (self.root / ".launcher.lock").exists())
+
+    def test_scan_identifies_wrong_missing_and_duplicate_inputs(self):
+        (self.assets / "TU6").write_bytes(b"incorrect file")
+        (self.assets / "raw tu").unlink()
+        (self.assets / "raw dlc1").rename(self.assets / "other")
+        (self.assets / "duplicate").write_bytes(b"dlc1")
+        (self.assets / "raw dlc2").unlink()
+        (self.assets / "extra.iso").touch()
+        states = backend.scan_assets(self.root)
+        self.assertEqual(states["game"], "multiple")
+        self.assertEqual(states["update"], "invalid")
+        self.assertEqual(states["dlc1"], "multiple")
+        (self.assets / "extra.iso").unlink()
+        self.iso.write_bytes(b"truncated")
+        (self.assets / "other").unlink()
+        (self.assets / "duplicate").unlink()
+        states = backend.scan_assets(self.root)
+        self.assertEqual(states["game"], "invalid")
+        self.assertEqual(states["dlc2"], "missing")
+
+    def test_scan_extracted_inputs_and_existing_installs(self):
+        folder = self.assets / "My Disc"
+        folder.mkdir()
+        disc_import.import_disc(self.iso, backend.MANIFEST, folder)
+        self.iso.unlink()
+        (self.assets / "raw tu").rename(folder / "TU6")
+        loose = dict(game="ready", update="ready", dlc1="ready", dlc2="ready", build="missing")
+        self.assertEqual(backend.scan_assets(self.root), loose)
+        self.prepare()
+        installed = dict.fromkeys(loose, "installed")
+        installed["build"] = "missing"
+        self.assertEqual(backend.scan_assets(self.root), installed)
+        package = self.root / "package"
+        package.mkdir()
+        self.assertEqual(backend.scan_assets(package), dict.fromkeys(loose, "missing"))
+        self.assertFalse((package / "assets").exists())
+        assets = package / "assets"
+        assets.mkdir()
+        (assets / "SETUP.txt").touch()
+        self.assertEqual(backend.scan_assets(package), installed)
+        (assets / "loose.iso").write_bytes(image())
+        states = backend.scan_assets(package)
+        self.assertEqual(states, dict(dict.fromkeys(loose, "missing"), game="ready"))
+        (self.target / "dlc-packages/free").write_bytes(b"bad")
+        self.assertEqual(backend.scan_assets(self.root)["dlc1"], "invalid")
+        for path in self.target.iterdir():
+            path.rename(self.assets / path.name)
+        self.target.rmdir()
+        self.assertEqual(backend.scan_assets(self.root), dict(installed, dlc1="invalid"))
+
+    def test_scan_requires_reusable_module_and_overlays(self):
+        import overlays
+        self.prepare()
+        game = self.root / "game" if backend.WINDOWS else self.root
+        header = game / "compiler/include/cpu/ppc_vmx.h"
+        header.parent.mkdir(parents=True)
+        header.write_bytes(b"header")
+        host, module = game / build_game.HOST, game / build_game.MODULE
+        host.write_bytes(b"host")
+        os.utime(host, (1, 1))
+        module.write_bytes(b"module")
+        marker = json.loads(self.done.read_text())
+        build = build_game.guest_identity(game, None)
+        marker["build"] = dict(build, module=build_game.digest(module))
+        self.done.write_text(json.dumps(marker))
+        with patch.object(overlays, "overlays_ready", return_value=True) as overlay_check:
+            self.assertEqual(backend.scan_assets(self.root)["build"], "ready")
+            overlay_check.return_value = False
+            self.assertEqual(backend.scan_assets(self.root)["build"], "missing")
+            overlay_check.return_value = True
+            module.write_bytes(b"stale")
+            self.assertEqual(backend.scan_assets(self.root)["build"], "missing")
+        (self.target / "default.xex").unlink()
+        self.assertEqual(backend.scan_assets(self.root)["game"], "invalid")
 
     def test_auto_prepare_and_repeat_without_inputs(self):
         self.prepare()
@@ -158,11 +440,32 @@ class PortableTests(unittest.TestCase):
         self.assertEqual(json.loads(self.done.read_text())["build"]["module"], "fixture")
 
     def test_already_running(self):
-        with backend.exclusive(self.root):
+        # Exercise contention between two setup processes independently of live games.
+        with patch.object(backend, "game_running", return_value=False), backend.exclusive(self.root):
             child = subprocess.run([sys.executable, "-B", backend.__file__, "--root", str(self.root),
                                     "launch", "--dry-run"], capture_output=True, text=True, timeout=20)
         self.assertNotEqual(0, child.returncode)
         self.assertIn("already running", child.stderr)
+
+    @unittest.skipUnless(os.name == "nt", "Windows process guard")
+    def test_windows_install_lock(self):
+        import msvcrt
+        # A different prefix cannot see the named mutex but uses the same files.
+        with patch.object(backend, "game_running", return_value=False):
+            with (self.root / ".launcher.lock").open("a+b") as other:
+                msvcrt.locking(other.fileno(), msvcrt.LK_NBLCK, 1)
+                with self.assertRaisesRegex(ValueError, "Cannot lock"), backend.exclusive(self.root):
+                    self.fail("Competing installation lock ignored")
+            with self.assertRaisesRegex(RuntimeError, "startup failure"), backend.exclusive(self.root):
+                raise RuntimeError("startup failure")
+            with backend.exclusive(self.root):
+                pass
+
+    @unittest.skipUnless(os.name == "nt", "Windows process guard")
+    def test_running_game_blocks_windows_setup(self):
+        with patch.object(backend, "game_running", return_value=True):
+            with self.assertRaisesRegex(ValueError, "Close the running game"), backend.exclusive(self.root):
+                self.fail("Entered setup while a game was running.")
 
     def test_managed_windows_command_and_exit(self):
         self.prepare()
@@ -188,9 +491,103 @@ class PortableTests(unittest.TestCase):
             self.assertEqual(env["XEX_LANE_VERTEX_REUSE"], "0")
             self.assertNotIn("XEX_HITCH_TRACE", env)
             self.assertEqual(env["XEX_DIAGNOSTICS"], "0")
+            self.assertNotIn("XEX_SKIP_INTRO", env)
+            prefs = self.root / "launcher/preferences.ini"
+            prefs.parent.mkdir(exist_ok=True)
+            for value, expected in (("0", "0"), ("1", "1"), ("10", None)):
+                prefs.write_text(f"minimize=1\nskip_intro={value}\n")
+                backend.launch(self.root, False, ())
+                self.assertEqual(spawn.call_args.kwargs["env"].get("XEX_SKIP_INTRO"), expected)
 
+    def test_deck_prepare_and_play(self):
+        import overlays
+        game = self.root / "game"
+        vmx = game / "compiler/include/cpu/ppc_vmx.h"
+        vmx.parent.mkdir(parents=True)
+        vmx.write_bytes(b"header")
+        host, module = game / "Crackdown.exe", game / "Crackdown.update.dll"
+        for name in ("Crackdown.exe", "dxcompiler.dll", "dxil.dll", "avcodec-62.dll", "avutil-60.dll", "swresample-6.dll"):
+            (game / name).write_bytes(b"fixture")
+        os.utime(host, (1, 1))
+        def prepare_runtime(root, assets, marker, say, log):
+            module.write_bytes(b"compiled")
+            build = build_game.guest_identity(game, None)
+            build["module"] = build_game.digest(module)
+            return build, False
+        self.runtime.side_effect = prepare_runtime
+        def run(*args):
+            command = ["setup_backend.py", "--root", str(self.root), "deck", *args]
+            with patch.object(sys, "argv", command), redirect_stdout(io.StringIO()) as output:
+                status = backend.main()
+            return status, output.getvalue()
+        with patch.object(backend, "WINDOWS", True), patch.object(build_game, "WINDOWS", True), \
+             patch.object(build_game, "HOST", host.name), patch.object(build_game, "MODULE", module.name), \
+             patch.object(backend, "exclusive", side_effect=lambda root: nullcontext(())), \
+             patch.object(overlays, "overlays_ready", return_value=True), \
+             patch.object(backend.subprocess, "call", return_value=47) as spawn, \
+             patch.dict(os.environ, {"XEX_HITCH_TRACE": "1"}):
+            with self.assertRaisesRegex(ValueError, "need preparation"):
+                run("--dry-run")
+            self.assertFalse(self.done.exists())
+            code, _ = run("--renderer", "d3d12")
+            self.assertEqual(code, 47)
+            self.assertEqual(spawn.call_args.args[0], [str(host), "--instance", "7", "--deck", "--renderer", "d3d12"])
+            self.assertEqual(spawn.call_args.kwargs["cwd"], game)
+            self.assertEqual(spawn.call_args.kwargs["env"]["XEX_LANE_VERTEX_REUSE"], "0")
+            self.assertNotIn("XEX_HITCH_TRACE", spawn.call_args.kwargs["env"])
+            self.assertTrue(self.done.is_file())
+            self.iso.unlink()
+            with patch.object(backend, "install", side_effect=AssertionError("unnecessary preparation")):
+                code, output = run("--dry-run", "--instance", "2", "--renderer", "vulkan")
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(output), [str(host), "--instance", "2", "--deck", "--renderer", "vulkan"])
+                self.assertEqual(spawn.call_count, 1)
+                run("--diagnostic")  # Omit the override to use saved renderer settings.
+                self.assertEqual(spawn.call_args.args[0], [str(host), "--instance", "7", "--deck"])
+                self.assertEqual(spawn.call_args.kwargs["env"]["XEX_HITCH_TRACE"], "1")
+                prefs = self.root / "launcher/preferences.ini"
+                prefs.parent.mkdir(exist_ok=True)
+                prefs.write_text("skip_intro=0\n")
+                for flags, expected in (((), "0"), (("--skip-intro",), "1"), (("--no-skip-intro",), "0")):
+                    run(*flags)
+                    self.assertEqual(spawn.call_args.kwargs["env"]["XEX_SKIP_INTRO"], expected)
+            self.assertEqual(self.runtime.call_count, 1)
+            module.write_bytes(b"damaged")
+            with self.assertRaisesRegex(ValueError, "need preparation"):
+                run("--dry-run")
+            self.assertEqual(run("--renderer", "d3d11")[0], 47)
+            self.assertEqual(self.runtime.call_count, 2)
+            self.assertEqual(module.read_bytes(), b"compiled")
+            self.assertFalse((game / "settings.toml").exists())
 
 class Contracts(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows process enumeration")
+    def test_windows_process_snapshot(self):
+        import ctypes
+        for names, error, expected in ((["Crackdown.exe.bak", "other.exe"], 18, False),
+                                       (["other.exe", "CRACKDOWN.EXE"], 18, True),
+                                       (["other.exe"], 5, None)):
+            with self.subTest(names=names, error=error):
+                processes = iter(names)
+                def read(snapshot, entry):
+                    name = next(processes, None)
+                    if name is None:
+                        ctypes.set_last_error(error)
+                        return False
+                    entry._obj.exe = name
+                    return True
+                kernel = Mock()
+                kernel.CreateToolhelp32Snapshot.return_value = 42
+                kernel.Process32FirstW.side_effect = read
+                kernel.Process32NextW.side_effect = read
+                if expected is None:
+                    with self.assertRaises(OSError):
+                        backend.game_running(kernel)
+                else:
+                    self.assertEqual(backend.game_running(kernel), expected)
+                kernel.CloseHandle.assert_called_once()
+                self.assertEqual(kernel.CloseHandle.call_args.args[0].value, 42)
+
     def test_guest_cache_requires_current_vmx(self):
         with tempfile.TemporaryDirectory() as temp:
             game = Path(temp).resolve()

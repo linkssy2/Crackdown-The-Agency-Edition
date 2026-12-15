@@ -3,11 +3,15 @@
 // buffer; constants go up through chunks of host memory bound by dynamic offset, so a draw writes no descriptors
 // unless its textures changed.
 #include "gpu/backend.h"
+#include "gpu/presentation.h"
+#include "gpu/ui_art.h"
 #include "gpu/ui_textures.h"
 #include "gpu/backend_common.h"
 #include "gpu/compiler.h"
+#include "gpu/ext.h"
 #include "gpu/latency.h"
 #include "gpu/shaders.h"
+#include "gpu/portable_warmup.h"
 #include "gpu/texturedumper.h"
 #include "gpu/vulkan_api.h"
 #include "gpu/xenos_format.h"
@@ -325,7 +329,10 @@ int Memory::NewBlock(uint32_t type, VkDeviceSize size, bool linear, bool own) {
     if (vkAllocateMemory(dev_, &ai, nullptr, &b.memory) != VK_SUCCESS) return -1;
     if (props_.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
         void* p = nullptr;
-        vkMapMemory(dev_, b.memory, 0, VK_WHOLE_SIZE, 0, &p);
+        if (vkMapMemory(dev_, b.memory, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) {
+            vkFreeMemory(dev_, b.memory, nullptr);
+            return -1;
+        }
         b.map = static_cast<uint8_t*>(p);
     }
     b.type = type;
@@ -520,6 +527,8 @@ struct Texture {
     // the pack image drawn in place of the guest's
     uint64_t pack_key = 0;
     uint32_t pack_gen = 0;
+    bool hd_ui = false;
+    std::shared_ptr<UiArt> ui_job;
     Texture* swap = nullptr;
 };
 
@@ -535,6 +544,13 @@ struct Resolved {
     float scale = 1;  // host texels per title texel
     uint32_t faces = 1;
     int32_t copied = -1;  // the guest format a D3DX copy wrote, which block compressed fetches may read
+    uint64_t revision = 0;  // unique across all layers, including after image replacement
+};
+
+struct StackedResolved {
+    Image img;
+    std::array<uint64_t, 64> revisions{};
+    uint64_t frame = 0;
 };
 
 constexpr uint32_t kReadSlots = 4;  // copies of one texture on their way back: frames in flight plus one
@@ -554,6 +570,7 @@ struct CpuRead {
 struct Variant {
     ShaderInfo info;
     std::vector<uint8_t> spirv;
+    bool ui = false;
     std::atomic<bool> building{false};  // compiling on a build thread; spirv is read once it is done
     VkShaderModule module = VK_NULL_HANDLE;  // made on the render thread
 };
@@ -604,8 +621,9 @@ struct ChunkRing {
     VkDeviceSize used = 0;
 };
 
-// Fenced draws read guest memory the title leaves alone until a fence past them passes, so what a fenced draw
-// uploaded is used again by later ones until a fence passes or the data moves to another chunk (an epoch)
+// Parent zero is reserved for fenced guest memory. Segmented snapshots may share
+// immutable slices of one queued parent. A fence, a new chunk or a recycled frame
+// invalidates both kinds of offsets, even when the source address is unchanged.
 constexpr size_t kKeptUploads = 4096;  // a power of two
 
 struct KeptVertices {
@@ -614,12 +632,13 @@ struct KeptVertices {
     uint64_t end = 0;
     uint64_t epoch = 0;
     uint32_t offset = 0;  // in the data chunk
+    uint64_t parent = 0;
 };
 
 struct KeptIndices {
     const uint8_t* data = nullptr;
     uint32_t count = 0;
-    uint32_t format = 0;  // index32, then the endian from bit 1
+    uint32_t format = 0;  // index32, endian and native 16-bit upload
     uint64_t epoch = 0;
     uint32_t offset = 0;
     uint32_t min = 0;
@@ -721,6 +740,7 @@ struct Perf {
     uint32_t tex_uploads = 0;
     uint64_t tex_bytes = 0;
     uint64_t upload_bytes = 0;
+    uint64_t parent_vertices = 0;
     uint32_t shaders = 0;
     uint32_t pipelines = 0;
     uint32_t sets = 0;
@@ -739,6 +759,8 @@ void LogPerf() {
          "%.2f MB, %.2f MB uploaded, %.0f descriptor sets | %u shaders, %u pipelines made",
          n / secs, secs * 1000 / n, p.draws / n, p.resolves / n, p.clears / n, p.tex_uploads / n,
          p.tex_bytes / n / kMb, p.upload_bytes / n / kMb, p.sets / n, p.shaders, p.pipelines);
+    if (p.parent_vertices)
+        LOGR("Vulkan immutable uploads avoided per frame: %.2f MiB vertices", p.parent_vertices / n / kMb);
     p = Perf{};
 }
 
@@ -806,6 +828,15 @@ public:
     void Clear(const State& s, uint32_t flags, const float color[4], float z, uint32_t stencil,
                const Rect* rect) override;
     void Resolve(const State& s, const ResolveArgs& r) override;
+    const WorldLayout* WorldPath() const override {
+        return !g_extension && !g_shader_hooks && open_queries_.empty() ? app::kGame.world_layout : nullptr;
+    }
+    void WorldScratch(WorldPhase phase, uint32_t, uint32_t) override {
+        // Combined uses the ordinary resolve address throughout the full surface.
+        EndRendering();
+        combined_world_ = phase == WorldPhase::Combined ? app::kGame.world_layout : nullptr;
+        Unbind();
+    }
     void Copy(const CopyArgs& c) override;
     void Present(const uint32_t front[6]) override;
     void SetGammaRamp(const GammaRamp& ramp) override { gamma_.Set(ramp); }
@@ -881,7 +912,7 @@ private:
     VkDescriptorSet NewSet(VkDescriptorSetLayout layout);
 
     // targets
-    Target* EnsureTarget(const Edram& sf, bool depth, uint32_t width, uint32_t height, bool native_scale = false);
+    Target* EnsureTarget(const Edram& sf, bool depth, uint32_t width, uint32_t height, float scale_override = 0);
     // scale, less where w x h title pixels would pass the largest image edge
     float EdgeScale(float scale, uint32_t w, uint32_t h) const {
         return std::min(scale, float(max_size_) / float(std::max(w, h)));
@@ -900,6 +931,8 @@ private:
 
     // shaders and pipelines
     Variant* EnsureVariant(Shader* s, const ShaderOptions& opt);
+    Variant* UiVariant(const Variant* source, const Shader& shader, const ShaderOptions& opt);
+    PortableWarmup warmup_;
     Variant* FindVariant(Shader* s, const ShaderOptions& opt);
     VkShaderModule Module(Variant& v);
     VkShaderModule Module(const std::vector<uint8_t>& spirv);
@@ -910,7 +943,8 @@ private:
 
     // textures
     Resolved* FindResolved(const xenos::TextureFetch& t, const TextureBinding& b);
-    VkImageView TextureView(const TextureBinding& b, const uint32_t fetch[6], bool& authored_mips);
+    Image* StackedImage(const xenos::TextureFetch& t, bool& guest);
+    VkImageView TextureView(const TextureBinding& b, const uint32_t fetch[6], xenos::TextureFetch t, bool& authored_mips);
     Texture* EnsureTexture(const xenos::TextureFetch& t);
     bool MakeTexture(Texture& tex, const xenos::TextureFetch& t);
     Texture* FrameTexture(const uint32_t fetch[6], const xenos::TextureFetch& t);
@@ -924,7 +958,7 @@ private:
     void LatchPackImage(Texture& tex);
     void CreatePackTexture(Texture& r, const texturedumper::Image& img);
     void ReleasePackTextures();
-    VkSampler Sampler(const TextureBinding& b, const uint32_t fetch[6], int sharpness);
+    VkSampler Sampler(const TextureBinding& b, const uint32_t fetch[6], const xenos::TextureFetch& t, int sharpness);
     VkDescriptorSet BindTextures(const State& s, const ShaderInfo& info, ShaderStage stage, uint32_t slots);
 
     // draws
@@ -946,7 +980,7 @@ private:
     void BindFloats(ShaderStage stage, const uint8_t* be, const uint64_t (&read)[2]);
     void BindBuffer(uint32_t slot, const void* data, uint32_t size);
     VkDescriptorSet DrawSet();
-    void SetDynamicState(const State& s, const StateKey& k, const Bound& b, VkPrimitiveTopology topo);
+    void SetDynamicState(const State& s, const StateKey& k, const Bound& b, VkPrimitiveTopology topo, const DrawArgs& a);
     void Unbind();
 
     // resolves, copies and present
@@ -960,7 +994,7 @@ private:
     void LatchCpuRead(const uint32_t fetch[6]);
     void ReadBackResolve(CpuRead& read, Resolved& from);
     void LandCpuReads();
-    void RunPass(Pass p, Image& dst, VkImageView dst_view, VkFormat dst_format, VkImageView src,
+    bool RunPass(Pass p, Image& dst, VkImageView dst_view, VkFormat dst_format, VkImageView src,
                  const PassConstants& c, const VkViewport& vp, const RECT& scissor, uint32_t samples = 1);
     bool ResizeSwap();
     bool Acquire(uint32_t& index);
@@ -1050,13 +1084,16 @@ private:
     bool ui_ready_ = false;
 
     // a stage without a texture reads zero from one of its kind: 2D, 3D, cube, then a multisampled 2D
-    Image dummy_[3];
+    Image dummy_[4];
     VkSampler linear_ = VK_NULL_HANDLE;
     VkSampler point_ = VK_NULL_HANDLE;
 
     uint64_t presents_ = 0;
     uint32_t guest_w_ = 0, guest_h_ = 0;
+    Presentation presentation_;
+    const WorldLayout* combined_world_ = nullptr;
     float scale_ = 1;
+    uint32_t shadow_side_ = 0;
     uint32_t msaa_ = 1;      // host samples of the title's multisampled targets
     uint32_t msaa_set_ = 0;  // app::Settings::msaa they came from
 
@@ -1071,6 +1108,9 @@ private:
     std::unordered_map<const Target*, SpanClear> span_clears_;
     std::unordered_map<uint64_t, Texture> textures_;
     std::unordered_map<uint64_t, Texture> pack_textures_;  // by pack key, shared by the textures drawing them
+    bool hd_ui_ = false;
+    std::unordered_map<uint64_t, Texture> ui_art_;
+    std::unordered_map<const Variant*, std::shared_ptr<Variant>> ui_variants_;
     struct FetchHash {
         size_t operator()(const std::array<uint32_t, 6>& f) const { return size_t(Hash64(f.data(), sizeof(f))); }
     };
@@ -1079,6 +1119,8 @@ private:
     std::function<void(size_t)> hash_job_ = [this](size_t i) { TakeHash(*hash_ahead_[i]); };
     WorkPool pool_;  // after what its jobs use, so it stops first
     std::unordered_map<uint64_t, Resolved> resolved_;  // by ResolvedKey
+    std::map<std::array<uint32_t, 3>, StackedResolved> stacks_;  // base, layer stride and count
+    uint64_t revision_ = 0;
     std::unordered_multimap<uint64_t, Resolved> spare_resolved_;  // earlier formats or sizes of a key
     std::unordered_map<uint32_t, CpuRead> cpu_reads_;  // by address
     std::unordered_map<uint64_t, VkPipeline> pipelines_;
@@ -1126,6 +1168,7 @@ private:
         uint32_t topology[2] = {};  // topology, restart
         VkBuffer index_buffer = VK_NULL_HANDLE;
         VkDeviceSize index_offset = ~0ull;
+        VkIndexType index_type = VK_INDEX_TYPE_UINT32;
         VkDescriptorSet sets[3] = {};
         uint32_t offsets[kDrawBuffers] = {};
         bool valid = false;
@@ -1137,13 +1180,18 @@ private:
         std::memcpy(&last, &now, sizeof(T));
         return !same;
     }
-    // each stage's last views and samplers, the set written for them used again while they hold
+    // Descriptor pools last one frame. Keep immutable sets for materials that alternate
+    // during the frame, always matching every active view, sampler and the stage layout.
     struct StageSet {
         VkImageView views[kPsTextures] = {};
         VkSampler samplers[kPsTextures] = {};
         VkDescriptorSet set = VK_NULL_HANDLE;
         uint64_t frame = ~0ull;
-    } stage_sets_[2];
+        uint32_t side = 0;
+        uint32_t used = 0;
+    };
+    std::array<StageSet, 512> texture_sets_;
+    StageSet* stage_sets_[2] = {};
     // set 0 for the chunks in use: made again when either moves on
     VkDescriptorSet draw_set_ = VK_NULL_HANDLE;
     VkBuffer draw_set_buffers_[2] = {};
@@ -1173,6 +1221,7 @@ private:
     uint64_t upload_epoch_ = 1;  // a new fence, frame or data chunk: kept uploads go
     VkBuffer index_buffer_ = VK_NULL_HANDLE;  // the data chunk of this draw's indices
     VkDeviceSize index_offset_ = 0;
+    VkIndexType index_type_ = VK_INDEX_TYPE_UINT32;
 
     std::chrono::steady_clock::time_point fps_start_ = std::chrono::steady_clock::now();
     uint32_t fps_frames_ = 0;
@@ -1200,7 +1249,9 @@ VulkanBackend::~VulkanBackend() {
         for (auto& [key, t] : textures_) DestroyImage(t.img);
         for (auto& [key, image] : ui_textures_) DestroyImage(image);
         for (auto& [key, t] : pack_textures_) DestroyImage(t.img);
+        for (auto& [key, t] : ui_art_) DestroyImage(t.img);
         for (auto& [key, r] : resolved_) DestroyImage(r.img);
+        for (auto& [key, r] : stacks_) DestroyImage(r.img);
         for (auto& [key, r] : spare_resolved_) DestroyImage(r.img);
         for (auto& [base, read] : cpu_reads_) {
             for (Buffer& b : read.staging) DestroyBuffer(b);
@@ -1256,7 +1307,11 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     CreateDummies();
     CreateSamplers();
     if (!EnsurePass(Pass::Resolve, VK_FORMAT_R8G8B8A8_UNORM) || !InitUi()) return false;
+    warmup_.Prepare(pool_, ShaderTarget::Spirv);
+    presentation_.BeginFrame();
     scale_ = std::min(app::RenderScale(guest_h_), float(max_size_) / float(std::max(guest_w_, guest_h_)));
+    hd_ui_ = app::kGame.hd_ui && app::kGame.hd_ui();
+    shadow_side_ = app::kGame.shadow_resolution ? app::kGame.shadow_resolution() : 0;
     msaa_set_ = app::Get().msaa;
     msaa_ = Samples(msaa_set_);
     Unbind();
@@ -1584,6 +1639,9 @@ void VulkanBackend::CreateDummies() {
     CreateImage(d2, dummy_[0]);
     CreateImage(d3, dummy_[1]);
     CreateImage(cube, dummy_[2]);
+    ImageDesc array = d2;
+    array.layers = 2;
+    CreateImage(array, dummy_[3]);
     VkClearColorValue zero{};
     VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
     for (Image& img : dummy_) {
@@ -1861,14 +1919,21 @@ Alloc VulkanBackend::Take(ChunkRing& ring, VkDeviceSize size, VkDeviceSize align
         return {b.buffer, 0, b.mem.map};
     }
     VkDeviceSize at = (ring.used + align - 1) & ~(align - 1);
-    if (ring.chunks.empty() || at + reach > ring.size) {
-        if (!ring.chunks.empty()) ring.at++;
-        if (ring.at >= ring.chunks.size()) {
+    if (ring.chunks.empty() || at + reach > ring.chunks[ring.at].size) {
+        const size_t next = ring.chunks.empty() ? 0 : ring.at + 1;
+        if (next >= ring.chunks.size()) {
             Buffer b;
-            if (!CreateBuffer(ring.size, kChunkUsage, kHostWrite, b)) return {};
+            // A second data chunk means a busy frame. Keep the normal and material
+            // passes in the same storage buffer when possible. Other rings, small
+            // frames and the fallback after an allocation failure keep the old size.
+            constexpr VkDeviceSize world = 128ull << 20;
+            const bool large = &ring == &f.data && next == 1 && app::kGame.reuse_tiled_vertices &&
+                               world <= props_.limits.maxStorageBufferRange;
+            if ((!large || !CreateBuffer(world, kChunkUsage, kHostWrite, b)) &&
+                !CreateBuffer(ring.size, kChunkUsage, kHostWrite, b)) return {};
             ring.chunks.push_back(b);
-            ring.at = ring.chunks.size() - 1;
         }
+        ring.at = next;
         at = 0;
         if (&ring == &f.data) upload_epoch_++;
         if (&ring == &f.consts) const_epoch_now_++;
@@ -1882,7 +1947,7 @@ Alloc VulkanBackend::Take(ChunkRing& ring, VkDeviceSize size, VkDeviceSize align
 // the draw's indices and vertices fit in the data chunk they start in
 void VulkanBackend::ReserveData(VkDeviceSize size) {
     ChunkRing& ring = CurrentFrame().data;
-    if (!ring.chunks.empty() && ring.used + size <= ring.size) return;
+    if (!ring.chunks.empty() && ring.used + size <= ring.chunks[ring.at].size) return;
     Take(ring, 0, 1, size);
 }
 
@@ -2156,9 +2221,9 @@ VkDescriptorSet VulkanBackend::NewSet(VkDescriptorSetLayout layout) {
 
 // Targets
 
-Target* VulkanBackend::EnsureTarget(const Edram& sf, bool depth, uint32_t width, uint32_t height, bool native_scale) {
+Target* VulkanBackend::EnsureTarget(const Edram& sf, bool depth, uint32_t width, uint32_t height, float scale_override) {
     if (width == 0) return nullptr;
-    uint64_t map_key = TargetMapKey(sf.base, sf.format, sf.samples, depth, width, native_scale);
+    uint64_t map_key = TargetMapKey(sf.base, sf.format, sf.samples, depth, width, scale_override != 0);
     Target& t = targets_[map_key];
     if (t.img.image && t.height >= height) return &t;
     Target old = std::move(t);
@@ -2168,7 +2233,7 @@ Target* VulkanBackend::EnsureTarget(const Edram& sf, bool depth, uint32_t width,
     t.samples = HostSamples(sf.samples);
     t.width = width;
     t.height = std::max(height, old.height);
-    t.scale = EdgeScale(native_scale ? 1.0f : scale_, t.width, t.height);
+    t.scale = EdgeScale(scale_override ? scale_override : scale_, t.width, t.height);
     t.w = uint32_t(std::ceil(t.width * t.scale));
     t.h = uint32_t(std::ceil(t.height * t.scale));
     if (!MakeTargetImage(t)) {
@@ -2256,6 +2321,8 @@ void VulkanBackend::DropTargets() {
     EndRendering();
     for (auto& [key, t] : targets_) Retire(t.img);
     targets_.clear();
+    for (auto& [key, stack] : stacks_) Retire(stack.img);
+    stacks_.clear();
     span_clears_.clear();
     cap_rt_ = nullptr;
     Unbind();
@@ -2265,13 +2332,15 @@ Target* VulkanBackend::ColorTarget(const State& s, uint32_t i, uint32_t height) 
     uint32_t info = ColorInfo(s, i);
     Edram sf{Bits(info, 0, 12), EdramColorFormat(Bits(info, 16, 4)), SurfaceSamples(s), SurfacePitch(s)};
     const bool native_scale = i == 0 && app::kGame.native_color_target && app::kGame.native_color_target(s);
-    return EnsureTarget(sf, false, TargetWidth(s), height, native_scale);
+    return EnsureTarget(sf, false, TargetWidth(s), height, native_scale ? 1.0f : 0.0f);
 }
 
 Target* VulkanBackend::DepthTarget(const State& s, uint32_t height) {
     uint32_t info = s.Reg(kRbDepthInfo);
     Edram sf{Bits(info, 0, 12), Bits(info, 16, 1), SurfaceSamples(s), SurfacePitch(s)};
-    return EnsureTarget(sf, true, TargetWidth(s), height);
+    const uint32_t native = shadow_side_ && app::kGame.shadow_map_side ? app::kGame.shadow_map_side(s) : 0;
+    const float scale = native ? float(shadow_side_) / native : 0;
+    return EnsureTarget(sf, true, TargetWidth(s), height, scale != scale_ ? scale : 0);
 }
 
 // EDRAM tiles hold 80 x 16 samples of 32 bits, 40 x 16 of 64
@@ -2350,6 +2419,9 @@ void VulkanBackend::ClearSpan(const Target& cleared, uint32_t flags, const float
     for (auto& [key, t] : targets_) {
         uint32_t base = t.surface.base;
         if (&t == &cleared || t.depth != cleared.depth || base < first || base >= last) continue;
+        // Half-resolution lighting aliases the start of the still-live world color.
+        if (combined_world_ && !t.depth && cleared.width < t.width &&
+            t.width == uint32_t(combined_world_->upper.x2) && base == Bits(combined_world_->color, 0, 12)) continue;
         SpanClear& held = span_clears_[&t];
         held.flags |= flags;
         if (flags & kClearColors) std::copy_n(color, 4, held.color);
@@ -2390,6 +2462,7 @@ Variant* VulkanBackend::FindVariant(Shader* s, const ShaderOptions& opt) {
     auto& v = Host(s).variants[key];
     if (v) return v.get();
     v = std::make_unique<Variant>();
+    if (warmup_.Take(*s, opt, key, v->info, v->spirv)) return v.get();
     std::string hlsl = TranslateShader(s->stage, s->code.data(), s->code.size(), opt, v->info, ShaderTarget::Spirv);
     const wchar_t* profile = s->stage == ShaderStage::Vertex ? L"vs_6_0" : L"ps_6_0";
     g_perf.shaders++;
@@ -2401,6 +2474,26 @@ Variant* VulkanBackend::FindVariant(Shader* s, const ShaderOptions& opt) {
         BuildVariant(*v, hlsl, profile);
     }
     return v.get();
+}
+
+// Keep the ordinary variant for world draws, and while an interface specialization is compiling.
+Variant* VulkanBackend::UiVariant(const Variant* source, const Shader& shader, const ShaderOptions& opt) {
+    auto [it, added] = ui_variants_.try_emplace(source);
+    if (added) {
+        auto entry = std::make_shared<Variant>();
+        it->second = entry;
+        entry->ui = true;
+        auto hlsl = TranslateShader(shader.stage, shader.code.data(), shader.code.size(), opt, entry->info,
+                                    ShaderTarget::Spirv);
+        if (!app::kGame.ui_shader(shader.hash, hlsl)) return nullptr;
+        if (!FindHlsl(hlsl, L"ps_6_0", entry->spirv, ShaderTarget::Spirv)) {
+            entry->building = true;
+            Post([entry, hlsl = std::move(hlsl)] { BuildVariant(*entry, hlsl, L"ps_6_0"); });
+        }
+        LOGR("Vulkan: HD UI shader requested for %016llx", static_cast<unsigned long long>(shader.hash));
+    }
+    auto* v = it->second.get();
+    return v->building.load(std::memory_order_acquire) || v->spirv.empty() ? nullptr : v;
 }
 
 VkShaderModule VulkanBackend::Module(const std::vector<uint8_t>& spirv) {
@@ -2584,7 +2677,7 @@ VkPipeline VulkanBackend::EnsurePass(Pass p, VkFormat format, uint32_t samples) 
 }
 
 // src, readable, over vp into dst's view; c in b0, the linear sampler at s0
-void VulkanBackend::RunPass(Pass p, Image& dst, VkImageView dst_view, VkFormat dst_format, VkImageView src,
+bool VulkanBackend::RunPass(Pass p, Image& dst, VkImageView dst_view, VkFormat dst_format, VkImageView src,
                             const PassConstants& c, const VkViewport& vp, const RECT& scissor, uint32_t samples) {
     VkPipeline pipeline = EnsurePass(p, dst_format, samples);
     struct DisplayConstants { PassConstants pass; GammaConstants gamma; } display{c, gamma_};
@@ -2592,7 +2685,7 @@ void VulkanBackend::RunPass(Pass p, Image& dst, VkImageView dst_view, VkFormat d
     const void* data = is_display ? static_cast<const void*>(&display) : &c;
     const size_t bytes = is_display ? sizeof(display) : sizeof(c);
     Alloc cb = Take(CurrentFrame().consts, bytes, ubo_align_);
-    if (!pipeline || !cb.cpu) return;
+    if (!pipeline || !cb.cpu) return false;
     std::memcpy(cb.cpu, data, bytes);
     BeginRendering(dst, dst_view);
     vkCmdBindPipeline(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -2619,6 +2712,7 @@ void VulkanBackend::RunPass(Pass p, Image& dst, VkImageView dst_view, VkFormat d
     vkCmdPushDescriptorSetKHR(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pass_layout_, 0, 3, w);
     vkCmdDraw(Cmd(), 4, 1, 0, 0);
     Unbind();
+    return true;
 }
 
 // Textures
@@ -2634,19 +2728,90 @@ Resolved* VulkanBackend::FindResolved(const xenos::TextureFetch& t, const Textur
     return fits && !blocks ? &resolved->second : nullptr;
 }
 
-// the view a fetch reads with the fetch's swizzle, readable; null where the host holds no texture or not of the
-// dimension the fetch reads, which reads zero
-VkImageView VulkanBackend::TextureView(const TextureBinding& b, const uint32_t fetch[6], bool& authored_mips) {
+// A stacked texture can read several independent GPU resolves. Only an entirely guest-backed
+// stack can use the upload path. Validate every layer before copying any of them.
+Image* VulkanBackend::StackedImage(const xenos::TextureFetch& t, bool& guest) {
+    guest = false;
+    std::array<Resolved*, 64> layers;
+    if (!t.base || t.stacked_layers < 2 || t.stacked_layers > layers.size()) return nullptr;
+    const auto levels = xenos::Levels(t);
+    if (levels.empty() || !levels[0].face_stride) return nullptr;
+    const uint32_t stride = levels[0].face_stride;
+    uint32_t found = 0;
+    for (uint32_t i = 0; i < t.stacked_layers; ++i) {
+        const uint64_t base = uint64_t(t.base) + uint64_t(i) * stride;
+        if (base > UINT32_MAX) return nullptr;
+        auto it = resolved_.find(ResolvedKey(uint32_t(base), 0));
+        if (it == resolved_.end()) continue;
+        auto& r = it->second;
+        if (!r.img.image || !r.revision || r.faces != 1 || r.width != t.width || r.height != t.height ||
+            (xenos::Info(t.format).block > 1 && r.copied != int32_t(t.format))) return nullptr;
+        layers[i] = &r;
+        ++found;
+    }
+    if (!found) {
+        for (const auto& level : levels)
+            if (uint64_t(level.address) + uint64_t(t.stacked_layers) * level.face_stride > mem::kPhysicalSize)
+                return nullptr;
+        guest = true;
+        return nullptr;
+    }
+    if (found != t.stacked_layers) return nullptr;
+    const auto& first = *layers[0];
+    for (uint32_t i = 1; i < found; ++i) {
+        const auto& r = *layers[i];
+        if (r.format != first.format || r.scale != first.scale || r.img.w != first.img.w ||
+            r.img.h != first.img.h) return nullptr;
+    }
+    auto& stack = stacks_[{t.base, stride, found}];
+    stack.frame = frame_;
+    auto& img = stack.img;
+    if (img.image && (img.format != first.img.format || img.w != first.img.w || img.h != first.img.h))
+        Retire(img);
+    if (!img.image) {
+        ImageDesc d{first.img.format, first.img.w, first.img.h, kTextureUsage};
+        d.layers = found;
+        if (!CreateImage(d, img)) return nullptr;
+        stack.revisions.fill(0);
+        if (shadow_side_ && app::kGame.shadow_map_side && t.format == xenos::TexFormat::k_24_8)
+            LOGR("Vulkan: shadow receiver maps requested=%u actual=%ux%u layers=%u", shadow_side_, img.w, img.h, found);
+    }
+    for (uint32_t i = 0; i < found; ++i) {
+        auto& layer = *layers[i];
+        if (stack.revisions[i] == layer.revision) continue;
+        Transition(layer.img, kCopySource);
+        Transition(img, kCopyDest);
+        VkImageCopy copy{};
+        copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, i, 1};
+        copy.extent = {img.w, img.h, 1};
+        vkCmdCopyImage(Cmd(), layer.img.image, kCopySource, img.image, kCopyDest, 1, &copy);
+        stack.revisions[i] = layer.revision;
+    }
+    Transition(img, kReadOnly);
+    return &img;
+}
+
+// The view a fetch reads with its swizzle. Missing or incompatible resources read zero.
+VkImageView VulkanBackend::TextureView(const TextureBinding& b, const uint32_t fetch[6], xenos::TextureFetch t,
+                                       bool& authored_mips) {
     authored_mips = false;
-    xenos::TextureFetch t = xenos::DecodeTextureFetch(fetch);
     uint32_t swizzle = Swizzle(t);
-    if (Resolved* r = FindResolved(t, b)) {
+    const bool stacked = StackedFetch(b, t);
+    if (stacked) {
+        bool guest;
+        if (Image* img = StackedImage(t, guest)) return View(*img, VK_IMAGE_VIEW_TYPE_2D_ARRAY, swizzle);
+        if (!guest) return VK_NULL_HANDLE;
+        t.depth = t.stacked_layers;
+    } else if (Resolved* r = FindResolved(t, b)) {
         Transition(r->img, kReadOnly);
         return View(r->img, r->faces > 1 ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D, swizzle);
     }
     Texture* tex = FrameTexture(fetch, t);
     if (tex && tex->swap) tex = tex->swap;
     if (!tex || !tex->img.image) return VK_NULL_HANDLE;
+    authored_mips = tex->levels > 1;
+    if (stacked) return View(tex->img, VK_IMAGE_VIEW_TYPE_2D_ARRAY, swizzle);
     bool flat = FlatFetch(b, t);
     uint32_t dim = flat ? uint32_t(xenos::Dimension::D2) : b.dimension;
     bool fits = (dim != 3 || tex->cube) && (dim != 2 || tex->volume || flat);
@@ -2659,7 +2824,6 @@ VkImageView VulkanBackend::TextureView(const TextureBinding& b, const uint32_t f
         if (!std::exchange(logged, true)) LOGR("Vulkan: a volume read as 2D reads zero");
         return VK_NULL_HANDLE;
     }
-    authored_mips = tex->levels > 1;
     return View(tex->img, type, swizzle);
 }
 
@@ -2685,7 +2849,17 @@ Texture* VulkanBackend::EnsureTexture(const xenos::TextureFetch& t) {
         tex.checked = presents_;
         if (!Unwritten(tex)) CheckBytes(tex, t, levels);
     }
-    if (tex.pack_gen != texturedumper::Generation()) LatchPackKey(tex, t);
+    if (tex.pack_gen != texturedumper::Generation() || tex.hd_ui != hd_ui_) LatchPackKey(tex, t);
+    if (auto job = UiArt::Take(tex.ui_job); job && !job->result.levels.empty()) {
+        auto [it, added] = ui_art_.try_emplace(job->key);
+        if (added) {
+            CreatePackTexture(it->second, job->result);
+            if (it->second.img.image)
+                LOGR("Vulkan: HD UI texture %ux%u -> %ux%u (format %u, %zu levels)", t.width, t.height,
+                     job->result.width, job->result.height, unsigned(t.format), job->result.levels.size());
+        }
+        if (it->second.img.image) tex.swap = &it->second;
+    }
     if (tex.pack_key) LatchPackImage(tex);
     return &tex;
 }
@@ -2713,22 +2887,35 @@ bool VulkanBackend::MakeTexture(Texture& tex, const xenos::TextureFetch& t) {
 // after new bytes or a texture setting change: the name the pack and the dumps know the bytes by
 void VulkanBackend::LatchPackKey(Texture& tex, const xenos::TextureFetch& t) {
     tex.pack_gen = texturedumper::Generation();
+    tex.hd_ui = hd_ui_;
+    tex.ui_job.reset();
     tex.swap = nullptr;
     tex.pack_key = 0;
-    if (!texturedumper::Covers(t, tex.format)) return;
+    const bool ui = hd_ui_ && app::kGame.ui_candidate && app::kGame.ui_texture &&
+                    t.dimension == xenos::Dimension::D2 && t.depth == 1 && app::kGame.ui_candidate(t);
+    if (!ui && !texturedumper::Covers(t, tex.format)) return;
     std::vector<xenos::Level> levels = xenos::Levels(t);
     texturedumper::Image img{tex.format, t.width, t.height, std::vector<texturedumper::Level>(1)};
     xenos::LoadLevel(Guest(0), t, levels[0], 0, img.levels[0].px, img.levels[0].pitch);
     uint64_t key = texturedumper::Key(t, img.levels[0]);
-    if (texturedumper::WantsDump(key)) {
+    const bool dump = texturedumper::WantsDump(key);
+    if (texturedumper::HasReplacement(key)) {
+        tex.pack_key = key;
+    } else if (ui) {
+        if (auto it = ui_art_.find(key); it != ui_art_.end()) {
+            if (it->second.img.image) tex.swap = &it->second;
+        } else {
+            UiArt::Queue(tex.ui_job, key, dump ? img : std::move(img), app::kGame.ui_texture,
+                         [](auto job) { Post(std::move(job)); });
+        }
+    }
+    if (dump) {
         img.levels.resize(levels.size());
         for (size_t l = 1; l < levels.size(); l++) {
             xenos::LoadLevel(Guest(0), t, levels[l], 0, img.levels[l].px, img.levels[l].pitch);
         }
         texturedumper::Dump(key, std::move(img));
     }
-    // dumping alone keys the bytes too: the pack image is not drawn then
-    if (texturedumper::Replacing()) tex.pack_key = key;
 }
 
 // the pack image for the texture's bytes once it has loaded; textures with the same bytes share its GPU copy
@@ -2890,8 +3077,8 @@ void VulkanBackend::UploadLevel(Image& img, uint32_t layer, uint32_t level, cons
 }
 
 // the fetch constant's filters, overridden by the instruction's where it sets them
-VkSampler VulkanBackend::Sampler(const TextureBinding& b, const uint32_t fetch[6], int sharpness) {
-    xenos::TextureFetch t = xenos::DecodeTextureFetch(fetch);
+VkSampler VulkanBackend::Sampler(const TextureBinding& b, const uint32_t fetch[6], const xenos::TextureFetch& t,
+                                 int sharpness) {
     uint32_t mag = b.mag != kFilterFromFetch ? b.mag : t.mag_filter;
     uint32_t min = b.min != kFilterFromFetch ? b.min : t.min_filter;
     uint32_t mip = b.mip != kFilterFromFetch ? b.mip : t.mip_filter;
@@ -2938,18 +3125,15 @@ VkSampler VulkanBackend::Sampler(const TextureBinding& b, const uint32_t fetch[6
     return it->second ? it->second : point_;
 }
 
-// a stage's views and samplers as set 1 or 2: written anew only when they differ from the stage's last
+// Resolve the actual views first, even for repeated materials. A resolve can change its
+// backing resource and layout without any change to the guest fetch constants.
 VkDescriptorSet VulkanBackend::BindTextures(const State& s, const ShaderInfo& info, ShaderStage stage,
                                             uint32_t slots) {
-    const auto material = MaterialTextures(s, stage == ShaderStage::Pixel, TextureSharpness());
     uint32_t side = stage == ShaderStage::Vertex ? 0 : 1;
     uint32_t used = std::min<uint32_t>(uint32_t(info.textures.size()), slots);
-    VkImageView views[kPsTextures] = {};
-    VkSampler samplers[kPsTextures] = {};
-    for (uint32_t i = 0; i < slots; i++) {
-        views[i] = dummy_[0].view;
-        samplers[i] = point_;
-    }
+    const auto material = used ? MaterialTextures(s, side == 1, TextureSharpness()) : MaterialSampling{};
+    VkImageView views[kPsTextures];
+    VkSampler samplers[kPsTextures];
     for (uint32_t i = 0; i < used; i++) {
         const TextureBinding& b = info.textures[i];
         uint32_t fetch[6];
@@ -2957,22 +3141,32 @@ VkDescriptorSet VulkanBackend::BindTextures(const State& s, const ShaderInfo& in
         xenos::TextureFetch t = xenos::DecodeTextureFetch(fetch);
         uint32_t dim = FlatFetch(b, t) ? uint32_t(xenos::Dimension::D2) : b.dimension;
         bool authored_mips;
-        VkImageView view = TextureView(b, fetch, authored_mips);
-        if (!view) view = dim == 3 ? dummy_[2].view : (dim == 2 ? dummy_[1].view : dummy_[0].view);
+        VkImageView view = TextureView(b, fetch, t, authored_mips);
+        if (!view) view = dummy_[StackedFetch(b, t) ? 3 : dim == 3 ? 2 : dim == 2 ? 1 : 0].view;
         views[i] = view;
-        samplers[i] = Sampler(b, fetch, authored_mips ? material.For(b.fetch) : 0);
+        samplers[i] = Sampler(b, fetch, t, authored_mips ? material.For(b.fetch) : 0);
     }
-    StageSet& last = stage_sets_[side];
-    bool same = last.set && last.frame == frame_ && std::memcmp(last.views, views, sizeof(views)) == 0 &&
-                std::memcmp(last.samplers, samplers, sizeof(samplers)) == 0;
-    if (same) return last.set;
+    const size_t view_bytes = used * sizeof(views[0]);
+    const size_t sampler_bytes = used * sizeof(samplers[0]);
+    auto same = [&](const StageSet& old) {
+        return old.frame == frame_ && old.side == side && old.used == used &&
+               std::memcmp(old.views, views, view_bytes) == 0 && std::memcmp(old.samplers, samplers, sampler_bytes) == 0;
+    };
+    StageSet*& last = stage_sets_[side];
+    if (last && same(*last)) return last->set;
+    auto key = Hash64(views, view_bytes, Hash64(samplers, sampler_bytes, side));
+    auto& entry = texture_sets_[key % texture_sets_.size()];
+    if (same(entry)) {
+        last = &entry;
+        return entry.set;
+    }
     VkDescriptorSet set = NewSet(draw_layouts_[1 + side]);
     if (!set) return VK_NULL_HANDLE;
     VkDescriptorImageInfo images[kPsTextures];
     VkDescriptorImageInfo sampler_infos[kPsTextures];
     for (uint32_t i = 0; i < slots; i++) {
-        images[i] = {VK_NULL_HANDLE, views[i], kReadOnly};
-        sampler_infos[i] = {samplers[i], VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+        images[i] = {VK_NULL_HANDLE, i < used ? views[i] : dummy_[0].view, kReadOnly};
+        sampler_infos[i] = {i < used ? samplers[i] : point_, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
     }
     VkWriteDescriptorSet w[2] = {};
     for (VkWriteDescriptorSet& x : w) {
@@ -2987,10 +3181,13 @@ VkDescriptorSet VulkanBackend::BindTextures(const State& s, const ShaderInfo& in
     w[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
     w[1].pImageInfo = sampler_infos;
     vkUpdateDescriptorSets(device_, 2, w, 0, nullptr);
-    std::memcpy(last.views, views, sizeof(views));
-    std::memcpy(last.samplers, samplers, sizeof(samplers));
-    last.set = set;
-    last.frame = frame_;
+    std::memcpy(entry.views, views, view_bytes);
+    std::memcpy(entry.samplers, samplers, sampler_bytes);
+    entry.set = set;
+    entry.frame = frame_;
+    entry.side = side;
+    entry.used = used;
+    last = &entry;
     return set;
 }
 
@@ -3046,9 +3243,42 @@ bool VulkanBackend::BindTargets(const State& s, const ShaderInfo& ps, Bound& b) 
     return true;
 }
 
+// A strip cut is the all-ones value of the bound index type. Keep the existing
+// widened path for lists, converted primitives and draws without restart enabled.
+VkIndexType StripIndexType(const State& s, const DrawArgs& a) {
+    if (app::kGame.native_strip16 && a.indices && !a.index32 && (s.Reg(kPaSuScModeCntl) & (1u << 21)) &&
+        (a.prim == kPrimTriangleStrip || a.prim == kPrimLineStrip)) return VK_INDEX_TYPE_UINT16;
+    return VK_INDEX_TYPE_UINT32;
+}
+
+IndexRange CopyStrip16(const DrawArgs& a, bool swap, uint16_t* out) {
+    const auto* src = a.indices;
+    const auto count = a.count;
+    if (a.snapshot && !a.fenced && a.index_min16 <= a.index_max16 && a.index_max16 != 0xFFFF) {
+        // Bounds were computed on this immutable snapshot before applying the base vertex.
+        if (!swap) std::memcpy(out, src, size_t(count) * 2);
+        else for (uint32_t i = 0; i < count; ++i) {
+            uint16_t v;
+            std::memcpy(&v, src + i * 2, 2);
+            out[i] = __builtin_bswap16(v);
+        }
+        return {a.index_min16, a.index_max16};
+    }
+    uint16_t lo = 0xFFFF, hi = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint16_t v;
+        std::memcpy(&v, src + i * 2, 2);
+        out[i] = v = swap ? __builtin_bswap16(v) : v;
+        lo = std::min(lo, v);
+        hi = std::max(hi, uint16_t(v == 0xFFFF ? 0 : v));
+    }
+    return {lo, hi};
+}
+
 // the title's indices straight into the data chunk, byte order fixed
 bool VulkanBackend::UploadDirectIndices(const DrawArgs& a, uint32_t& min, uint32_t& max) {
-    uint32_t format = uint32_t(a.index32) | a.index_endian << 1;
+    const bool narrow = index_type_ == VK_INDEX_TYPE_UINT16;
+    uint32_t format = uint32_t(a.index32) | a.index_endian << 1 | uint32_t(narrow) << 8;
     KeptIndices& kept = kept_indices_[KeptSlot(a.indices, a.count, format)];
     bool same = kept.epoch == upload_epoch_ && kept.data == a.indices && kept.count == a.count &&
                 kept.format == format;
@@ -3058,19 +3288,22 @@ bool VulkanBackend::UploadDirectIndices(const DrawArgs& a, uint32_t& min, uint32
         index_offset_ = kept.offset;
         return true;
     }
-    Alloc ib = Take(CurrentFrame().data, a.count * 4, 4);
+    Alloc ib = Take(CurrentFrame().data, size_t(a.count) * (narrow ? 2 : 4), 4);
     if (!ib.cpu) return false;
     auto* out = reinterpret_cast<uint32_t*>(ib.cpu);
     xenos::Endian e = xenos::Endian(a.index_endian);
     bool swap16 = e == xenos::Endian::Swap8In16;  // of the swaps only 8 in 16 stays within a 16 bit index
-    IndexRange r = a.index32 ? CopyIndices32(a.indices, a.count, e, out)
+    IndexRange r = narrow ? CopyStrip16(a, swap16, reinterpret_cast<uint16_t*>(ib.cpu))
+                  : a.index32 ? CopyIndices32(a.indices, a.count, e, out)
                              : CopyIndices16(a.indices, a.count, swap16, out);
     if (r.min > r.max) return false;
     min = r.min;
     max = r.max;
     index_buffer_ = ib.buffer;
     index_offset_ = ib.offset;
-    if (a.fenced) kept = {a.indices, a.count, format, upload_epoch_, uint32_t(ib.offset), min, max};
+    auto& data = CurrentFrame().data;
+    if (a.fenced && !data.chunks.empty() && ib.buffer == data.chunks[data.at].buffer)
+        kept = {a.indices, a.count, format, upload_epoch_, uint32_t(ib.offset), min, max};
     return true;
 }
 
@@ -3157,7 +3390,10 @@ bool VulkanBackend::UploadIndices(const DrawArgs& a, VkPrimitiveTopology& topo, 
 // the vertices the draw reads, copied raw into the data chunk; the vertex shader decodes them
 void VulkanBackend::UploadStreams(const DrawArgs& a, const ShaderInfo& vs, uint32_t min, uint32_t max) {
     std::vector<VertexFetchConstant>& fetch = stream_consts_;
-    fetch.assign(std::max<size_t>(vs.fetches.size(), 1), {});
+    fetch.resize(std::max<size_t>(vs.fetches.size(), 1));
+    if (vs.fetches.empty()) fetch[0] = {};
+    const uint64_t parent = a.snapshot && !a.fenced && !vs.unknown && !vs.memexport && !vs.fetch_anywhere
+        ? a.vertex_parent : 0;
     auto& copied = stream_copies_;  // stream and stride to chunk offset of vertex 0
     copied.clear();
     for (size_t k = 0; k < vs.fetches.size(); k++) {
@@ -3174,15 +3410,32 @@ void VulkanBackend::UploadStreams(const DrawArgs& a, const ShaderInfo& vs, uint3
             uint64_t first = std::max<uint64_t>(uint64_t(low) * stride, sf.first);
             uint64_t end = std::min<uint64_t>(uint64_t(high) * stride, sf.size);
             uint64_t bytes = end > first ? end - first : 0;
-            KeptVertices& kept = kept_vertices_[KeptSlot(sf.data, first, end)];
-            bool same = kept.epoch == upload_epoch_ && kept.data == sf.data && kept.first == first &&
-                        kept.end == end;
-            if (a.fenced && same) {
-                copied.emplace_back(key, uint32_t(kept.offset - first));
+            // Compare the actual byte interval. Identical stream origins with
+            // different sf.first values need not point at the same subspan.
+            const auto* from = bytes && sf.data ? sf.data + (first - sf.first) : nullptr;
+            const auto* source = parent ? from : sf.data;
+            KeptVertices* kept = nullptr;
+            bool hit = false;
+            if (a.fenced || (parent && from)) {
+                // Don't evict a first-pass upload before the material pass.
+                // A full neighborhood falls back to a fresh copy.
+                const size_t slot = KeptSlot(source, first, end);
+                for (size_t i = 0; i < (parent ? 4u : 1u); ++i) {
+                    auto& e = kept_vertices_[(slot + i) & (kKeptUploads - 1)];
+                    const bool live = e.epoch == upload_epoch_ && e.parent == parent;
+                    hit = live && e.data == source && e.first == first && e.end == end;
+                    if (hit || !live || !parent) { kept = &e; break; }
+                }
+            }
+            if (hit) {
+                copied.emplace_back(key, uint32_t(kept->offset - first));
+                if (parent) g_perf.parent_vertices += bytes;
             } else {
-                Alloc v = Take(CurrentFrame().data, std::max<uint64_t>(bytes, 16), ssbo_align_);
-                if (a.fenced) kept = {sf.data, first, end, upload_epoch_, uint32_t(v.offset)};
-                if (bytes && v.cpu) std::memcpy(v.cpu, sf.data + (first - sf.first), size_t(bytes));
+                auto& data = CurrentFrame().data;
+                Alloc v = Take(data, std::max<uint64_t>(bytes, 16), ssbo_align_);
+                if (from && v.cpu) std::memcpy(v.cpu, from, size_t(bytes));
+                if (kept && v.cpu && !data.chunks.empty() && v.buffer == data.chunks[data.at].buffer)
+                    *kept = {source, first, end, upload_epoch_, uint32_t(v.offset), parent};
                 copied.emplace_back(key, uint32_t(v.offset - first));
             }
             it = copied.end() - 1;
@@ -3292,13 +3545,15 @@ VkDescriptorSet VulkanBackend::DrawSet() {
 
 // RB_DEPTHCONTROL: stencil 0, z 1, z write 2, z func 4, back stencil 7, stencil func, fail, pass, z fail from 8, the
 // back face's from 20. PA_SU_SC_MODE_CNTL: cull front 0, back 1, clockwise front 2, offsets 11 and 12
-void VulkanBackend::SetDynamicState(const State& s, const StateKey& k, const Bound& b, VkPrimitiveTopology topo) {
+void VulkanBackend::SetDynamicState(const State& s, const StateKey& k, const Bound& b, VkPrimitiveTopology topo,
+                                    const DrawArgs& a) {
     VkCommandBuffer cmd = Cmd();
     float vw = std::ceil(b.w * b.scale);
     float vh = std::ceil(b.h * b.scale);
     VkViewport vp{0, vh, vw, -vh, 0, 1};
-    if (Latch(binds_.viewport, vp)) vkCmdSetViewport(cmd, 0, 1, &vp);
     RECT sr = HostRect(GuestScissor(s, b.w, b.h), b.scale);
+    presentation_.PlaceDraw(s, a, b.w, b.h, vp.x, vp.width, sr);
+    if (Latch(binds_.viewport, vp)) vkCmdSetViewport(cmd, 0, 1, &vp);
     VkRect2D sc = Rect2D(sr);
     if (Latch(binds_.scissor, sc)) vkCmdSetScissor(cmd, 0, 1, &sc);
     float factor[4];
@@ -3392,6 +3647,7 @@ void VulkanBackend::Draw(const State& s, const DrawArgs& a) {
     uint32_t count = 0;
     uint32_t min = 0;
     uint32_t max = 0;
+    index_type_ = StripIndexType(s, a);
     if (!UploadIndices(a, topo, count, min, max)) return;
     UploadStreams(a, vs->info, min, max);
     // textures before the targets: their barriers end the instance the targets open
@@ -3408,6 +3664,8 @@ void VulkanBackend::Draw(const State& s, const DrawArgs& a) {
     }
     FillKeyStates(s, bound.scale, k);
     if (!bound.ds) k.depth_control = 0;
+    else if ((k.depth_control & 6) == 2 && app::kGame.force_depth_write && app::kGame.force_depth_write(s, a))
+        k.depth_control |= 4;
     DrawConstants c{};
     FillDrawConstants(s, bound.w, bound.h, bound.scale, c);
     c.base_vertex = a.base_vertex;
@@ -3426,13 +3684,24 @@ void VulkanBackend::Draw(const State& s, const DrawArgs& a) {
     pk.samples = bound.samples;
     pk.topology = uint32_t(TopologyClass(topo));
     pk.wireframe = wireframe_ && Bits(k.su_mode, 3, 2) && Bits(k.su_mode, 5, 3) == 1;
-    VkPipeline pipeline = EnsurePipeline(pk);
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (hd_ui_ && ps && !s.tile_target && app::kGame.ui_pair && app::kGame.ui_shader &&
+        app::kGame.ui_pair(s.vs->hash, s.ps->hash) && app::kGame.draw_placement &&
+        app::kGame.draw_placement(s, a, bound.w, bound.h) == app::DrawPlacement::Interface) {
+        if (auto* ui = UiVariant(ps, *s.ps, ps_opt)) {
+            auto enhanced = pk;
+            enhanced.ps = ui;
+            pipeline = EnsurePipeline(enhanced);
+            if (pipeline) ps = ui;
+        }
+    }
+    if (!pipeline) pipeline = EnsurePipeline(pk);
     if (!pipeline) return;
     g_perf.draws++;
 
     VkCommandBuffer cmd = Cmd();
     if (Latch(binds_.pipeline, pipeline)) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-    SetDynamicState(s, k, bound, topo);
+    SetDynamicState(s, k, bound, topo, a);
     VkDescriptorSet sets[3] = {draw_set, vs_set, ps_set};
     bool sets_changed = Latch(binds_.sets, sets);
     if (Latch(binds_.offsets, offsets_) || sets_changed) {
@@ -3440,8 +3709,9 @@ void VulkanBackend::Draw(const State& s, const DrawArgs& a) {
                                 offsets_);
     }
     bool buffer_changed = Latch(binds_.index_buffer, index_buffer_);
-    if (Latch(binds_.index_offset, index_offset_) || buffer_changed) {
-        vkCmdBindIndexBuffer(cmd, index_buffer_, index_offset_, VK_INDEX_TYPE_UINT32);
+    bool type_changed = Latch(binds_.index_type, index_type_);
+    if (Latch(binds_.index_offset, index_offset_) || buffer_changed || type_changed) {
+        vkCmdBindIndexBuffer(cmd, index_buffer_, index_offset_, index_type_);
     }
     uint32_t query = BeginCountedDraw();
     vkCmdDrawIndexed(cmd, count, 1, 0, 0, 0);
@@ -3498,6 +3768,19 @@ void VulkanBackend::Clear(const State& s, uint32_t flags, const float color[4], 
         if (flags >> i & 1) clear(ColorTarget(s, i, height), 1u << i);
     }
     if (flags & (kClearZ | kClearStencil)) clear(DepthTarget(s, height), flags & (kClearZ | kClearStencil));
+    // A title may reuse a zeroed color span as a smaller, single-sample depth surface.
+    if (flags == 1 && color[0] == 0 && color[1] == 0 && color[2] == 0 && color[3] == 0 && app::kGame.zero_depth_alias) {
+        Surface alias{};
+        uint32_t rows = 0;
+        if (app::kGame.zero_depth_alias(s, r, alias, rows)) {
+            Edram sf{alias.base, alias.format, alias.samples, alias.pitch};
+            if (Target* ds = EnsureTarget(sf, true, alias.pitch, rows)) {
+                RECT region = HostRect({0, 0, int32_t(alias.pitch), int32_t(rows)}, ds->scale);
+                ClearTarget(*ds, kClearZ | kClearStencil, color, 0, 0, &region);
+                if (cap_) std::fprintf(cap_, "     depth alias %u %ux%u z 0 stencil 0\n", alias.base, alias.pitch, rows);
+            }
+        }
+    }
 }
 
 // D3D Resolve: the target's rect to the texture at dst_base, held on the host and read in place of guest memory
@@ -3652,7 +3935,7 @@ void VulkanBackend::CopyResolved(Resolved& from, Resolved& to, const Rect& src, 
     RECT sc{0, 0, LONG(to.img.w), LONG(to.img.h)};
     Transition(from.img, kReadOnly);
     VkImageView source = View(from.img, VK_IMAGE_VIEW_TYPE_2D, kIdentitySwizzle);
-    RunPass(Pass::Blit, to.img, to.img.attach, to.img.format, source, c, vp, sc);
+    to.revision = RunPass(Pass::Blit, to.img, to.img.attach, to.img.format, source, c, vp, sc) ? ++revision_ : 0;
 }
 
 // a lock: resolves to the texture are read back from now on, when the host holds its texels as the guest's bytes
@@ -3730,7 +4013,7 @@ void VulkanBackend::CopyResolve(Target& src, Resolved& dst, const ResolveArgs& r
     Transition(src.img, kReadOnly);
     uint32_t face = std::min(r.dst_face, dst.faces - 1);
     VkImageView view = dst.img.layers.empty() ? dst.img.attach : dst.img.layers[face];
-    RunPass(pass, dst.img, view, dst.img.format, src.read_view, c, vp, sc);
+    dst.revision = RunPass(pass, dst.img, view, dst.img.format, src.read_view, c, vp, sc) ? ++revision_ : 0;
 }
 
 // Present
@@ -3764,18 +4047,15 @@ bool VulkanBackend::Acquire(uint32_t& index) {
     return r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
 }
 
-// the frame over the window at the console's aspect, bars around it
 void VulkanBackend::BlitToSwap(VkImageView src, uint32_t swizzle, uint32_t w, uint32_t h, uint32_t index) {
-    float aspect = app::Widescreen() ? 16.0f / 9.0f : 4.0f / 3.0f;
-    float vw = std::min(float(swap_w_), swap_h_ * aspect);
-    float vh = vw / aspect;
     PassConstants c;
     c.rect[2] = float(w);
     c.rect[3] = float(h);
     c.opts[0] = 1;
     c.swizzle[0] = swizzle;
-    VkViewport vp{(swap_w_ - vw) / 2, (swap_h_ - vh) / 2, vw, vh, 0, 1};
     RECT sc{0, 0, LONG(swap_w_), LONG(swap_h_)};
+    const auto frame = presentation_.Frame(float(swap_w_), float(swap_h_), sc);
+    VkViewport vp{frame.x, frame.y, frame.width, frame.height, 0, 1};
     Image& bb = swap_images_[index];
     RunPass(Pass::Display, bb, bb.attach, swap_format_, src, c, vp, sc);
 }
@@ -3934,12 +4214,22 @@ void VulkanBackend::Present(const uint32_t front[6]) {
 
 // a render scale or MSAA setting changed: every target made again
 void VulkanBackend::ApplySettings() {
+    presentation_.BeginFrame();
+    hd_ui_ = app::kGame.hd_ui && app::kGame.hd_ui();
+    const uint32_t side = app::kGame.shadow_resolution ? app::kGame.shadow_resolution() : 0;
     float scale = std::min(app::RenderScale(guest_h_), float(max_size_) / float(std::max(guest_w_, guest_h_)));
-    if (scale != scale_) {
+    if (scale != scale_ || side != shadow_side_) {
         DropTargets();
         scale_ = scale;
-        LOGR("Vulkan: render scale %.3f", scale_);
+        shadow_side_ = side;
+        LOGR("Vulkan: render scale %.3f, shadow map side %u (0=automatic)", scale_, shadow_side_);
     }
+    // City regions can move the cascade buffers. Avoid keeping an array for every past address.
+    std::erase_if(stacks_, [&](auto& entry) {
+        if (frame_ - entry.second.frame <= kFrames) return false;
+        Retire(entry.second.img);
+        return true;
+    });
     if (app::Get().msaa != msaa_set_) {
         DropTargets();
         msaa_set_ = app::Get().msaa;
@@ -4040,6 +4330,7 @@ void VulkanBackend::CapShader(const Shader* sh, const ShaderOptions& opt, const 
     if (!cap_shaders_.insert(v).second) return;
     ShaderInfo info;
     std::string hlsl = TranslateShader(sh->stage, sh->code.data(), sh->code.size(), opt, info, ShaderTarget::Spirv);
+    if (v->ui) app::kGame.ui_shader(sh->hash, hlsl);
     std::filesystem::path dir = cap_dir_ / "shaders";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);

@@ -14,7 +14,7 @@ DLC = MENU / "Scene_CommonDLC.xzp"
 TRAFFIC = Path("max-traffic/crowdConcat.ccf")
 FILES = [MENU / rel for rel in menus.SOURCES] + [DLC, TRAFFIC]
 # SHA-256 of the ordered SHA-256 digests of the known-good PC runtime files.
-EXPECTED = "3a6d25875ccc95c31995863e0ea769429fad461e210b828b9a988708d593063e"
+EXPECTED = "e9266ea07abe985b31c583a03071b250b77d23828ab47fd110912a836d1b40d8"
 
 
 def _target(root, relative):

@@ -14,6 +14,7 @@ from package_overlays import overlay_files, recipe_bytes
 
 OVERLAYS = ROOT / "out/build/release"
 LINUX = ROOT / "out/build/linux-native"
+CHECKSUMS = "support/SHA256SUMS"
 
 # Ubuntu 22.04 FAudio and stb, plus SDL 2.30.3 with runtime-loaded device
 # backends. The distro SDL2 build would require X11, Wayland and Pulse at load.
@@ -47,8 +48,15 @@ def payload(windows=False):
     yield "recomplauncher.json", (ROOT if windows else ROOT / "linux") / "recomplauncher.json"
     yield ("support/Read me.md" if windows else "RECOMPLAUNCHER.md"), ROOT / "docs/RECOMPLAUNCHER.md"
     yield "assets/SETUP.txt", ROOT / "launcher/SETUP.txt"
-    for name in ("game_files.py", "setup_backend.py", "disc_import.py", "check_updates.py", "build_game.py"):
+    for name in ("game_files.py", "setup_backend.py", "rar_reader.py", "disc_import.py", "check_updates.py", "build_game.py"):
         yield base + name, ROOT / "launcher" / name
+    yield "mods/Read me.txt", ROOT / "launcher/MODS.txt"
+    yield base + "mods.py", ROOT / "launcher/mods.py"
+    yield base + "dredd.py", ROOT / "launcher/dredd.py"
+    if windows:
+        yield base + "archive.dll", ROOT / "out/build/rar-windows/bin/Release/archive.dll"
+    else:
+        yield base + "libarchive.so", ROOT / "out/build/rar-linux/libarchive/libarchive.so.13.8.11"
     release = ROOT / "launcher/release.json"
     if release.is_file():
         from check_updates import release_info
@@ -78,6 +86,7 @@ def package_stream(name, file):
 
 
 def shared_notices():
+    yield "libarchive/LICENSE.txt", ROOT / "tools/licenses/libarchive-3.8.11/LICENSE.txt"
     yield "INTEGRATION_CREDITS.md", ROOT / "docs/CREDITS.md"
     yield "BLOODIER_EDITION_LICENSE.txt", ROOT / "docs/BLOODIER_EDITION_LICENSE.txt"
     yield "Xenia.txt", ROOT / "tools/licenses/Xenia.txt"
@@ -124,7 +133,7 @@ def inputs():
 def package(output):
     prefix = output.name.removesuffix(".tar.gz") + "/"
     files = list(inputs())
-    seen = {"sha256sums"}
+    seen = {"sha256sums", CHECKSUMS.casefold()}
     for name, file in files:
         if (name.casefold() in seen or ":" in name or "\\" in name or
                 any(part in ("", ".", "..") for part in name.split("/"))):
@@ -157,7 +166,7 @@ def package(output):
                     archive.addfile(entry, io.BytesIO(data))
                     lines.append(f"{digest}  {name}\n")
                 manifest = "".join(lines).encode()
-                entry = tarfile.TarInfo(prefix + "SHA256SUMS")
+                entry = tarfile.TarInfo(prefix + CHECKSUMS)
                 entry.size = len(manifest)
                 entry.mtime = 1609459200
                 archive.addfile(entry, io.BytesIO(manifest))

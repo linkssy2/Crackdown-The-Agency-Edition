@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -25,7 +26,8 @@ namespace PacificCity
         readonly bool portable;
         internal readonly Window Window;
         readonly Button play;
-        readonly CheckBox quiet, diagnostic, minimize;
+        readonly CheckBox quiet, diagnostic, minimize, intro;
+        bool? skipIntro;
         readonly DispatcherTimer watch = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         readonly DispatcherTimer controller = new DispatcherTimer();
         readonly ButtonBase[] actions;
@@ -35,7 +37,9 @@ namespace PacificCity
         long lastInput;
         string log;
         string current = "Home", problem;
-        bool running, playing, loading, started;
+        string modAction, modOperation;
+        bool running, playing, loading, started, checking, inputsReady;
+        bool NeedsInstall { get { return portable && problem != null; } }
         Button selection;
         static readonly SolidColorBrush Cyan = new SolidColorBrush(Color.FromRgb(117, 222, 255));
         static readonly SolidColorBrush Muted = new SolidColorBrush(Color.FromRgb(176, 204, 233));
@@ -47,7 +51,7 @@ namespace PacificCity
             root = basePath;
             game = Runtime.GameDirectory(root);
             portable = Runtime.Portable(root);
-            preferences = Path.Combine(root, portable ? "launcher" : @"out\launcher", "preferences.ini");
+            preferences = Runtime.PreferencesPath(root);
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("PacificCity.MainWindow"))
                 Window = (Window)XamlReader.Load(stream);
             var area = SystemParameters.WorkArea;
@@ -68,14 +72,17 @@ namespace PacificCity
             quiet = Find<CheckBox>("Quiet");
             diagnostic = Find<CheckBox>("Diagnostic");
             minimize = Find<CheckBox>("MinimizeOnPlay");
-            actions = new ButtonBase[] { play, Key("Files"), Key("Options"), Key("Back"),
-                quiet, minimize, diagnostic, Key("CheckUpdates"), Key("Prepare"), Key("Refresh"),
+            intro = Find<CheckBox>("SkipIntro");
+            actions = new ButtonBase[] { play, Key("Files"), Key("Options"), Key("Mods"), Key("Back"), Key("ModAction"),
+                quiet, minimize, intro, diagnostic, Key("CheckUpdates"), Key("Prepare"), Key("Refresh"),
                 Key("Folder"), Key("Log"), Key("Minimize"), Key("Close") };
             LoadPreferences();
             quiet.Click += delegate { UpdateMotion(); SavePreferences(); };
             minimize.Click += delegate { SavePreferences(); };
+            intro.Click += delegate { skipIntro = intro.IsChecked; SavePreferences(); };
             diagnostic.Click += delegate { ShowStatus(); };
-            play.Click += delegate { Launch(); };
+            play.Click += delegate { if (NeedsInstall) Navigate("Files"); else Launch(); };
+            if (!portable) Find<StackPanel>("Choices").Children.Remove(Key("Mods"));
             foreach (Button button in Find<StackPanel>("Choices").Children)
             {
                 var target = button;
@@ -87,11 +94,14 @@ namespace PacificCity
             Key("Refresh").Click += delegate { CheckFiles(); };
             if (portable)
             {
+                Find<TextBlock>("FileHeading").Text = "Installation status";
+                Find<TextBlock>("FileListHeading").Text = "Required files";
                 Key("Refresh").Width = 252;
                 Key("Prepare").Visibility = Visibility.Visible;
                 Key("Prepare").Click += delegate { PrepareFiles(); };
                 Key("CheckUpdates").Visibility = Visibility.Visible;
                 Key("CheckUpdates").Click += delegate { CheckUpdates(); };
+                Key("ModAction").Click += delegate { ManageMod(modAction); };
             }
             Key("Folder").Click += delegate { Open(FolderPath()); };
             Key("Log").Click += delegate { Open(log); };
@@ -130,6 +140,8 @@ namespace PacificCity
             {
                 if (!started) return;
                 Poll();
+                if (portable && current == "Files" && !inputsReady && !running && !loading && !checking) CheckFiles();
+                if (current == "Mods") ManageMod("status");
                 UpdateMotion();
             };
             Window.Deactivated += delegate { UpdateMotion(); };
@@ -253,10 +265,11 @@ namespace PacificCity
 
         void LoadPreferences()
         {
-            if (!File.Exists(preferences)) return;
             try
             {
-                var rows = File.ReadAllLines(preferences);
+                var rows = File.Exists(preferences) ? File.ReadAllLines(preferences) : new string[0];
+                skipIntro = Runtime.SkipIntroPreference(root, rows);
+                intro.IsChecked = skipIntro ?? Runtime.SkipIntroDefault(root);
                 quiet.IsChecked = rows.Contains("reduce_motion=1");
                 minimize.IsChecked = !rows.Contains("minimize=0");
             }
@@ -269,8 +282,10 @@ namespace PacificCity
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(preferences));
                 string temp = preferences + ".new";
-                File.WriteAllLines(temp, new[] { "reduce_motion=" + (quiet.IsChecked == true ? "1" : "0"),
-                                              "minimize=" + (minimize.IsChecked == true ? "1" : "0") });
+                var rows = new List<string> { "reduce_motion=" + (quiet.IsChecked == true ? "1" : "0"),
+                                              "minimize=" + (minimize.IsChecked == true ? "1" : "0") };
+                if (skipIntro.HasValue) rows.Add("skip_intro=" + (skipIntro.Value ? "1" : "0"));
+                File.WriteAllLines(temp, rows);
                 if (File.Exists(preferences)) File.Replace(temp, preferences, null);
                 else File.Move(temp, preferences);
             }
@@ -311,7 +326,7 @@ namespace PacificCity
             if (current != "Home" || !button.IsArrangeValid) return;
             selection = button;
             var marker = Find<WpfPath>("Marker");
-            double top = button.TranslatePoint(new Point(0, button.ActualHeight * .5), Find<Grid>("Home")).Y - 9;
+            double top = button.TranslatePoint(new Point(0, button.ActualHeight * .5), Find<Canvas>("Effects")).Y - 9;
             double last = Canvas.GetTop(marker);
             marker.BeginAnimation(Canvas.TopProperty, null);
             Canvas.SetTop(marker, top);
@@ -328,21 +343,22 @@ namespace PacificCity
             home.Visibility = main ? Visibility.Visible : Visibility.Collapsed;
             panel.Visibility = main ? Visibility.Collapsed : Visibility.Visible;
             play.IsDefault = main;
-            foreach (string key in new[] { "Options", "Files" })
+            foreach (string key in new[] { "Options", "Files", "Mods" })
                 Find<FrameworkElement>(key+"Page").Visibility = key == page ? Visibility.Visible : Visibility.Collapsed;
             var old = current;
             current = page;
             if (main)
             {
                 home.UpdateLayout();
-                var pick = old != "Home" ? Key(old) : play;
+                var pick = old == "Home" || (portable && old == "Files") ? play : Key(old);
                 if (pick.IsEnabled) pick.Focus();
                 Select(pick);
             }
             else
             {
                 Find<TextBlock>("Heading").Text = Key(page).Content.ToString();
-                if (page == "Files" && !loading) CheckFiles();
+                if (page == "Files" && !loading && !checking) CheckFiles();
+                if (page == "Mods") ManageMod("status");
                 Key("Back").Focus();
             }
             if (portable) ShowStatus();
@@ -352,60 +368,140 @@ namespace PacificCity
 
         void Poll()
         {
-            if (loading) return;
+            if (loading || checking || modOperation != null) return;
             bool active = Runtime.IsRunning();
             if (active == running) return;
             running = active;
             CheckFiles();
+            if (current == "Mods") ManageMod("status");
         }
 
         string FolderPath()
         {
-            return portable && current == "Files" ? Runtime.InputDirectory(root) : game;
+            if (portable && current == "Mods") return Path.Combine(root, "mods");
+            return portable && (current == "Files" || NeedsInstall) ? Path.Combine(root, "assets") : game;
         }
 
         void ShowStatus()
         {
             UpdateController();
-            string status = running ? "Game running" : loading ? "Preparing files" : problem != null ? "Check game files" :
+            string status = running ? "Game running" : modOperation != null ? modOperation :
+                            loading ? "Preparing files" : checking ? "Checking files" :
+                            NeedsInstall ? (inputsReady ? "Ready to install" : "Setup required") : problem != null ? "Check game files" :
                             diagnostic.IsChecked == true ? "Diagnostic run ready" : "Ready to play";
-            play.IsEnabled = problem == null && !running && !loading;
-            play.Content = running ? "Playing" : "Play";
-            play.Tag = running ? "\uE7FC" : "\uE768";
+            play.IsEnabled = !running && !loading && modOperation == null && (NeedsInstall || (!checking && problem == null));
+            play.Content = running ? "Playing" : NeedsInstall ? "Install" : "Play";
+            play.Tag = running ? "\uE7FC" : NeedsInstall ? "\uE896" : "\uE768";
+            Key("Files").Visibility = NeedsInstall && !running ? Visibility.Collapsed : Visibility.Visible;
+            Key("Files").IsEnabled = modOperation == null;
+            if (portable) Key("Mods").IsEnabled = !loading && !checking;
+            if (current == "Files") Find<TextBlock>("Heading").Text = NeedsInstall ? "Install game" : "Game files";
+            if (portable)
+                Find<TextBlock>("FileHelp").Text = NeedsInstall && !inputsReady ?
+                    "Put your ISO or extracted disc folder in assets. Add TU6 and both DLC packs as loose files, ZIPs or RARs, then refresh." :
+                    "Title Update 6 and both packs load automatically. The update may change existing saves.";
             Find<FrameworkElement>("Glint").Visibility = playing && play.IsEnabled ? Visibility.Visible : Visibility.Hidden;
             Find<TextBlock>("Status").Text = status;
-            Find<System.Windows.Shapes.Ellipse>("Signal").Fill = running ? Cyan : problem != null ? Brushes.Orange :
+            Find<System.Windows.Shapes.Ellipse>("Signal").Fill = running || checking || loading || modOperation != null ? Cyan : problem != null && !inputsReady ? Brushes.Orange :
                 new SolidColorBrush(Color.FromRgb(76, 249, 192));
             Key("Log").Visibility = File.Exists(log) ? Visibility.Visible : Visibility.Collapsed;
-            Key("Folder").IsEnabled = Directory.Exists(FolderPath());
-            Key("Refresh").IsEnabled = !loading;
-            Key("Prepare").IsEnabled = !running && !loading;
+            string folder = FolderPath();
+            Key("Folder").ToolTip = folder;
+            Key("Folder").IsEnabled = Directory.Exists(folder);
+            Key("Refresh").IsEnabled = !loading && !checking;
+            Key("Prepare").IsEnabled = inputsReady && !running && !loading && !checking;
         }
 
         void Package(string label, string state)
         {
             var row = new DockPanel { Margin = new Thickness(0, 0, 14, 9) };
-            var value = new TextBlock { Text = state, Foreground = state == "Verified" ? Cyan : Muted, FontSize = 15 };
+            var value = new TextBlock { Text = state, FontSize = 15,
+                Foreground = state == "Verified" || state == "Installed" ? Cyan :
+                    state == "Checking…" || state == "Not installed" ? Muted : Brushes.Orange };
             DockPanel.SetDock(value, Dock.Right);
             row.Children.Add(value);
             row.Children.Add(new TextBlock { Text = label, FontSize = 17 });
             Find<StackPanel>("Packages").Children.Add(row);
         }
 
-        void CheckFiles()
+        static readonly string[] InputKeys = { "game", "update", "dlc1", "dlc2" };
+        static readonly string[] InputNames = { "Game disc", "Title Update 6", "Free-For-All Pack", "Four-Play Pack" };
+
+        void ShowInputs(string[] states)
         {
             Find<StackPanel>("Packages").Children.Clear();
-            problem = Runtime.Verify(root, Package);
+            for (int i = 0; i < states.Length; ++i)
+                Package(InputNames[i], states[i] ?? "Checking…");
+        }
+
+        async void CheckFiles()
+        {
+            if (checking || loading || modOperation != null) return;
+            inputsReady = false;
+            Find<StackPanel>("Packages").Children.Clear();
+            bool canInstall;
+            problem = Runtime.Verify(root, portable ? null : (Action<string, string>)Package, out canInstall);
             running = Runtime.IsRunning();
             var label = Find<TextBlock>("GameState");
-            label.Text = problem ?? "Disc executable verified. Ready for profile 7.";
+            label.Text = problem ?? "Game files verified. Ready to play.";
             label.ToolTip = label.Text;
+            if (!portable || current != "Files")
+            {
+                ShowStatus();
+                return;
+            }
+            checking = true;
+            var states = new string[InputKeys.Length];
+            bool? built = null;
+            ShowInputs(states);
+            label.Text = "Checking files in assets…";
+            label.ToolTip = null;
             ShowStatus();
+            try
+            {
+                await Runtime.RunHelper(Runtime.ScanStart(root), text => label.Text = text, onAsset: line =>
+                {
+                    string[] fields = line.Split(' ');
+                    if (fields.Length != 3) return;
+                    if (fields[1] == "build") { built = fields[2] == "ready"; return; }
+                    int i = Array.IndexOf(InputKeys, fields[1]);
+                    if (i < 0) return;
+                    switch (fields[2])
+                    {
+                        case "ready": states[i] = "Verified"; break;
+                        case "installed": states[i] = "Installed"; break;
+                        case "missing": states[i] = "Missing"; break;
+                        case "multiple": states[i] = "Multiple found"; break;
+                        default: states[i] = "Invalid file"; break;
+                    }
+                    ShowInputs(states);
+                });
+                if (!built.HasValue || states.Contains(null)) throw new InvalidDataException("Incomplete file check.");
+                inputsReady = canInstall && states.All(state => state == "Verified" || state == "Installed");
+                if (canInstall && !inputsReady)
+                    problem = states.Contains("Multiple found") ? "Keep only one copy of each required file in assets, then refresh." :
+                        "Add or replace the marked files in assets, then refresh.";
+                else if (!built.Value && problem == null) problem = "Select Prepare files to rebuild the game.";
+                label.Text = inputsReady && NeedsInstall ? "Ready to install. Select Prepare files." :
+                    problem ?? "Game files verified. Ready to play.";
+            }
+            catch (Exception e)
+            {
+                ShowInputs(states.Select(state => state ?? "Unchecked").ToArray());
+                label.Text = problem = "Could not verify files. " + e.Message;
+            }
+            finally
+            {
+                label.ToolTip = label.Text;
+                checking = false;
+                running = Runtime.IsRunning();
+                ShowStatus();
+            }
         }
 
         async void PrepareFiles()
         {
-            if (loading) return;
+            if (!inputsReady || checking || loading || modOperation != null) return;
             if (Runtime.IsRunning()) { CheckFiles(); return; }
             loading = true;
             var label = Find<TextBlock>("GameState");
@@ -415,16 +511,89 @@ namespace PacificCity
             ShowStatus();
             label.Text = "Checking files in assets…";
             label.ToolTip = null;
+            bool finished = false;
             try
             {
                 await Runtime.RunHelper(Runtime.PrepareStart(root, trace), text => label.Text = text);
+                finished = true;
             }
             catch (Exception e) { Error("Could not prepare game files.", e); }
             finally
             {
                 if (trace) log = Path.Combine(root, @"launcher\logs\prepare.log");
                 loading = false;
+                if (finished && current == "Files") Navigate("Home");
                 CheckFiles();
+                if (finished && problem == null && current == "Home") play.Focus();
+            }
+        }
+
+        void ShowMod(string state, string message, string action = null,
+                     string caption = "Download and install", string icon = "\uE896")
+        {
+            modAction = action;
+            Find<TextBlock>("ModState").Text = state;
+            Find<TextBlock>("ModMessage").Text = message;
+            var button = Key("ModAction");
+            button.Content = caption;
+            button.Tag = icon;
+            button.IsEnabled = action != null && !running;
+        }
+
+        internal void ApplyModStatus(string result)
+        {
+            var parts = (result ?? "").Split(new[] { '|' }, 2);
+            if (parts.Length != 2 || String.IsNullOrWhiteSpace(parts[1]))
+                throw new InvalidDataException("The launcher received an incomplete mod status.");
+            switch (parts[0])
+            {
+                case "available": ShowMod("Ready to install", parts[1], "install"); break;
+                case "unavailable": ShowMod("Unavailable", parts[1]); break;
+                case "enabled": ShowMod("Enabled", parts[1], "disable", "Disable", "\uE711"); break;
+                case "disabled": ShowMod("Disabled", parts[1], "enable", "Enable", "\uE8FB"); break;
+                case "repair": ShowMod("Repair needed", parts[1], "install", "Reinstall"); break;
+                default: throw new InvalidDataException("The launcher received an unknown mod status.");
+            }
+        }
+
+        async void ManageMod(string action)
+        {
+            if (!portable || current != "Mods" || action == null || modOperation != null || loading || checking) return;
+            if (FocusManager.GetFocusedElement(Window) == Key("ModAction")) Key("Back").Focus();
+            running = Runtime.IsRunning();
+            if (running)
+            {
+                ShowMod("Game running", "Close Crackdown to manage this mod.");
+                ShowStatus();
+                return;
+            }
+            modOperation = action == "status" ? "Checking mods" : action == "install" ? "Installing Judge Dredd" :
+                           action == "disable" ? "Disabling Judge Dredd" : "Enabling Judge Dredd";
+            Find<TextBlock>("ModState").Text = action == "status" ? "Checking…" : "Updating…";
+            Key("ModAction").IsEnabled = false;
+            var label = Find<TextBlock>("ModMessage");
+            label.Text = modOperation + "…";
+            ShowStatus();
+            try
+            {
+                var command = Runtime.ModStart(root, action);
+                if (!File.Exists(command.FileName) || !File.Exists(Path.Combine(root, Runtime.ModScript)))
+                {
+                    ShowMod("Unavailable", "Restore the support folder from the launcher ZIP to manage mods.");
+                    return;
+                }
+                ApplyModStatus(await Runtime.RunHelper(command, text => label.Text = text));
+            }
+            catch (Exception error)
+            {
+                // An interrupted install may already have committed. Read the state before offering another action.
+                ShowMod("Check required", error.Message, "status", "Check again", "\uE72C");
+            }
+            finally
+            {
+                modOperation = null;
+                ShowStatus();
+                Poll();
             }
         }
 
@@ -461,7 +630,7 @@ namespace PacificCity
             loading = true;
             try
             {
-                var process = Runtime.Play(root, diagnostic.IsChecked == true);
+                var process = Runtime.Play(root, diagnostic.IsChecked == true, skipIntro: skipIntro);
                 if (process == null) throw new InvalidOperationException("Windows did not return a game process.");
                 log = diagnostic.IsChecked == true ? Path.Combine(game, @"logs\crackdown-7.log") : null;
                 diagnostic.IsChecked = false;
@@ -480,7 +649,7 @@ namespace PacificCity
                 process.EnableRaisingEvents = true;
                 if (hide) Window.WindowState = WindowState.Minimized;
             }
-            catch (Exception e) { CheckFiles(); Error("Could not start Crackdown.", e); }
+            catch (Exception e) { loading = false; CheckFiles(); Error("Could not start Crackdown.", e); }
             finally { loading = false; ShowStatus(); }
         }
 

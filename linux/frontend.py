@@ -1,5 +1,6 @@
 """GTK 3 launcher. Keep GUI imports out of headless checks."""
 import ctypes
+from copy import copy
 import json
 import os
 import subprocess
@@ -12,6 +13,14 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from launcher import RENDERERS, manage_mod, native_skip_intro, proton_status  # noqa: E402
+import setup_backend  # noqa: E402
+
+RENDERER_NAMES = {"vulkan": "Vulkan (native)", "d3d12": "Direct3D 12 (Proton)", "d3d11": "Direct3D 11 (Proton)"}
+ASSETS = {"game": "Game disc", "update": "Title Update 6", "dlc1": "Free-For-All Pack",
+          "dlc2": "Four-Play Pack", "build": "Game build"}
+INPUT_STATUS = {"ready": "Verified", "installed": "Installed and verified", "missing": "Missing",
+                "invalid": "Invalid", "multiple": "Multiple matches"}
 
 
 def gamepad(library, window, stack, navigate):
@@ -165,7 +174,9 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     main.set_halign(Gtk.Align.START)
     main.set_valign(Gtk.Align.CENTER)
     scroll.add(main)
-    home, settings, files = box(), box(), box()
+    home, settings, files, mods = box(), box(), box(), box()
+    if compact:
+        settings.set_spacing(2)
     # On short screens the Settings and Installation headings replace the masthead.
     heading = home if compact else main
     heading.add(label("CRACKDOWN", "title"))
@@ -184,7 +195,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     version.set_margin_bottom(4 if compact else 12)
     footer.pack_start(version, True, True, 12)
     footer.pack_end(label("LINUX    /    TU6"), False, False, 20)
-    for page, key in ((home, "home"), (settings, "settings"), (files, "files")):
+    for page, key in ((home, "home"), (settings, "settings"), (files, "files"), (mods, "mods")):
         stack.add_named(page, key)
     status = label("", "ready")
     status.set_max_width_chars(38)
@@ -195,18 +206,36 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     profile = Gtk.SpinButton.new_with_range(1, 8, 1)
     profile.set_value(options.instance)
     row = box(False)
-    title = Gtk.Label.new_with_mnemonic("_Profile   ← →")
+    title = Gtk.Label.new_with_mnemonic("Sa_ve slot   ← →")
     title.set_mnemonic_widget(profile)
     row.add(title)
     row.pack_end(profile, False, False, 0)
     settings.add(row)
     minimize = Gtk.CheckButton.new_with_mnemonic("_Minimize on play")
     minimize.set_active(saved.get("minimize", True) is True)
+    skip_intro = Gtk.CheckButton.new_with_mnemonic("Skip _intro")
+    skip_intro.set_tooltip_text("Go straight to the main menu when the game starts.")
+    committed_skip = saved.get("skip_intro")
+    if committed_skip is None:
+        committed_skip = native_skip_intro(root)
+    skip_intro.set_active(committed_skip)
     diagnostic = Gtk.CheckButton.new_with_mnemonic("_Save logs for next setup or game only")
     diagnostic.set_active(options.diagnostic)
-    settings.add(minimize)
+    behavior = box(False, 16)
+    behavior.add(minimize)
+    behavior.add(skip_intro)
+    settings.add(behavior)
     settings.add(diagnostic)
-    settings.add(label("Graphics and audio are in the game menu.", "detail"))
+    selected = getattr(options, "renderer", "vulkan")
+
+    def change_renderer(step):
+        nonlocal selected
+        selected = RENDERERS[(RENDERERS.index(selected) + step) % len(RENDERERS)]
+        renderer_button.set_label(f"_Renderer   {RENDERER_NAMES[selected]}   ← →")
+
+    renderer_button = button("", lambda *_: change_renderer(1))
+    change_renderer(0)
+    settings.add(renderer_button)
     files.add(label("Installation", "edition"))
     report = label("", "detail")
     report.set_line_wrap(True)
@@ -218,31 +247,120 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
         status.set_name("ready" if ok else "warning")
         status.set_text(message)
 
-    def refresh(*_):
-        version.set_text(f"Vulkan    /    Profile {options.instance}")
-        try:
-            prepare(root, options)
-        except (OSError, ValueError) as error:
-            report.set_text(str(error))
-            notify("Setup required. Check Game files.", False)
-            play.set_sensitive(False)
-        else:
-            report.set_text("Verified game files\n\nTitle Update 6\nFree-For-All Pack\nFour-Play Pack")
-            notify("Game files verified", True)
-            play.set_sensitive(True)
+    backend = root / "payload/setup_backend.py"
+    installed = scanning = files_from_play = False
+    revision = 0
+
+    def refresh(*_, inspect_assets=False, game_error=None):
+        nonlocal revision, installed, scanning
+        run_options = copy(options)
+        renderer = getattr(run_options, "renderer", "vulkan")
+        native = renderer == "vulkan"
+        if inspect_assets and scanning:
+            return
+        revision += 1
+        current = revision
+        scanning = inspect_assets and native and prepare_button is not None
+        full_scan = scanning
+        version.set_text(RENDERER_NAMES[renderer])
+        installed = False
+        play.set_label("_Install" if native and prepare_button else "_Play")
+        play.set_sensitive(native and prepare_button is not None)
+        notify("Checking installation…", True)
+        if prepare_button:
+            prepare_button.set_sensitive(False)
+        refresh_button.set_sensitive(not scanning)
+        rows = {}
+
+        def report_rows(key=None, state=None):
+            if current != revision:
+                return
+            if key:
+                rows[key] = state
+            lines = [f"{name} — {INPUT_STATUS[rows[k]] if k in rows else 'Checking…'}"
+                     for k, name in ASSETS.items()]
+            report.set_text("\n".join(lines))
+
+        if full_scan:
+            report_rows()
+
+        def checked(ready, detail, inputs):
+            nonlocal installed, scanning
+            if current != revision:
+                return
+            installed = ready
+            scanning = False
+            refresh_button.set_sensitive(True)
+            play.set_label("_Play" if ready or not native or not prepare_button else "_Install")
+            play.set_sensitive(ready or (native and prepare_button is not None))
+            if native:
+                message = "Game files verified" if ready else "Installation required."
+                notify(message, ready)
+                if inputs:
+                    rows.update(inputs)
+                    report_rows()
+                    valid = all(inputs[k] in ("ready", "installed") for k in ASSETS if k != "build")
+                    prepare_button.set_sensitive(valid)
+                    if not valid:
+                        detail = "Put your disc and one copy of each package in assets, then refresh. TU6 and DLC can be loose files, ZIPs or RARs."
+                    if detail:
+                        report.set_text(report.get_text() + "\n" + detail)
+                else:
+                    report.set_text(detail or message)
+            else:
+                report.set_text(detail)
+                notify("Proton uses Windows saves and settings." if ready else "Check the Windows companion in Game files.", ready)
+            if game_error:
+                notify(game_error, False)
+
+        def check():
+            inputs = None
+            ready = False
+            detail = ""
+            try:
+                if full_scan:
+                    inputs = setup_backend.scan_assets(root, lambda k, s: GLib.idle_add(report_rows, k, s))
+                    built = all(value in ("ready", "installed") for value in inputs.values())
+                else:
+                    built = not native or not backend.is_file() or setup_backend.prepared_build(root)
+                if built:
+                    result = prepare(root, run_options)
+                    ready = True
+                    if not native:
+                        detail = proton_status(result[0])
+            except (OSError, ValueError) as error:
+                detail = str(error)
+            GLib.idle_add(checked, ready, detail, inputs)
+
+        Thread(target=check, daemon=True).start()
+
+    def open_files(origin):
+        nonlocal files_from_play
+        if stack.get_visible_child() != files:
+            files_from_play = origin == play
+        stack.set_visible_child(files)
+        refresh(inspect_assets=True)
 
     def back(*_):
+        nonlocal selected
         page = stack.get_visible_child()
         stack.set_visible_child(home)
         if page == settings:
+            selected = getattr(options, "renderer", "vulkan")
+            skip_intro.set_active(committed_skip)
+            change_renderer(0)
             settings_button.grab_focus()
-        elif page == files or not play.get_sensitive():
+        elif page == mods:
+            mods_button.grab_focus()
+        elif (page == files and not files_from_play) or not play.get_sensitive():
             files_button.grab_focus()
         else:
             play.grab_focus()
 
     def apply(*_):
-        data = dict(instance=profile.get_value_as_int(), minimize=minimize.get_active())
+        nonlocal committed_skip
+        data = dict(instance=profile.get_value_as_int(), minimize=minimize.get_active(),
+                    skip_intro=skip_intro.get_active(), renderer=selected)
         path = None
         try:
             with tempfile.NamedTemporaryFile(dir=root, mode="w", delete=False) as file:
@@ -259,6 +377,8 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
             notify(str(error), False)
             return
         options.instance = data["instance"]
+        options.skip_intro = committed_skip = data["skip_intro"]
+        options.renderer = data["renderer"]
         options.diagnostic = diagnostic.get_active()
         refresh()
         back()
@@ -266,10 +386,8 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     def finish(error):
         stack.set_sensitive(True)
         window.deiconify()
-        refresh()
+        refresh(game_error=error)
         back()
-        if error:
-            notify(error, False)
 
     def run():
         try:
@@ -281,6 +399,10 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
         GLib.idle_add(finish, error)
 
     def start(*_):
+        if not installed:
+            if getattr(options, "renderer", "vulkan") == "vulkan":
+                open_files(play)
+            return
         diagnostic.set_active(False)
         notify("Playing", True)
         stack.set_sensitive(False)
@@ -288,12 +410,69 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
             window.iconify()
         Thread(target=run, daemon=True).start()
 
+    mod_actions = {"available": ("_Download and install", "install"), "repair": ("_Reinstall", "install"),
+                   "enabled": ("_Disable", "disable"), "disabled": ("_Enable", "enable")}
+    mod_action = None
+    mod_busy = False
+
+    def mod_finished(state, detail):
+        nonlocal mod_busy, mod_action
+        mod_busy = False
+        text, mod_action = mod_actions.get(state, ("_Retry", "status"))
+        mod_button.set_label(text)
+        mod_button.set_visible(state != "unavailable")
+        mod_status.set_name("warning" if state in ("error", "unavailable") else "ready")
+        mod_status.set_text(detail)
+        stack.set_sensitive(True)
+        (mod_button if mod_button.get_visible() else mod_back).grab_focus()
+
+    def change_mod(action):
+        nonlocal mod_busy
+        if mod_busy or not stack.is_sensitive():
+            return
+        mod_busy = True
+        stack.set_visible_child(mods)
+        stack.set_sensitive(False)
+        mod_status.set_name("detail")
+        mod_status.set_text("Checking Judge Dredd…")
+
+        def progress(value, message):
+            GLib.idle_add(mod_status.set_text, f"{value:.0%}  {message}")
+
+        def work():
+            try:
+                result = manage_mod(root, options, action, progress)
+                state, detail = result.split("|", 1)
+            except ValueError as error:
+                state, detail = "error", str(error)
+            except (ImportError, OSError, RuntimeError):
+                state, detail = "error", "Check your connection, disk space and installation files."
+            GLib.idle_add(mod_finished, state, detail)
+
+        Thread(target=work, daemon=True).start()
+
+    window.connect("delete-event", lambda *_: mod_busy)
+    mods.add(label("Mods", "edition"))
+    mods.add(label("Judge Dredd"))
+    mods.add(label("Campaign  /  Five Agent stages", "detail"))
+    mod_status = label("", "detail")
+    mod_status.set_max_width_chars(38)
+    mod_status.set_line_wrap(True)
+    mod_status.set_line_wrap_mode(2)
+    mods.add(mod_status)
+    mod_button = button("_Download and install", lambda *_: change_mod(mod_action))
+    mods.add(mod_button)
+    mod_back = button("_Main menu", back)
+    mods.add(mod_back)
+
     play = button("_Play", start)
     play.set_name("start")
     home.add(play)
-    files_button = button("_Game files", lambda *_: stack.set_visible_child(files))
+    files_button = button("_Game files", open_files)
+    mods_button = button("_Mods", lambda *_: change_mod("status"))
     settings_button = button("_Settings", lambda *_: stack.set_visible_child(settings))
     home.add(files_button)
+    home.add(mods_button)
     home.add(settings_button)
     home.add(button("_Quit", lambda *_: window.destroy()))
     checker = root / "payload/check_updates.py"
@@ -333,14 +512,17 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
         settings.add(updates)
         settings.add(update_status)
     settings.add(button("_Apply and return", apply))
-    backend = root / "payload/setup_backend.py"
+    prepare_button = None
     if backend.is_file():
         def prepared(error):
             stack.set_sensitive(True)
-            refresh()
             if error:
                 report.set_text(error)
-            files.child_focus(Gtk.DirectionType.TAB_FORWARD)
+                prepare_button.set_sensitive(False)
+                refresh_button.grab_focus()
+            else:
+                refresh()
+                back()
 
         def setup(trace):
             try:
@@ -360,6 +542,8 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
                 GLib.idle_add(prepared, str(error))
 
         def start_setup(*_):
+            if not prepare_button.is_sensitive() or getattr(options, "renderer", "vulkan") != "vulkan":
+                return
             stack.set_sensitive(False)
             report.set_text("Checking your disc and packages in assets…")
             trace = options.diagnostic
@@ -367,8 +551,10 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
             diagnostic.set_active(False)
             Thread(target=setup, args=(trace,), daemon=True).start()
 
-        files.add(button("_Prepare from assets", start_setup))
-    files.add(button("_Refresh", refresh))
+        prepare_button = button("_Prepare from assets", start_setup)
+        files.add(prepare_button)
+    refresh_button = button("_Refresh", open_files)
+    files.add(refresh_button)
     files.add(button("_Back", back))
     stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
     stack.set_transition_duration(170)
@@ -397,13 +583,15 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
                 back()
         elif focus == profile and key in (Gdk.KEY_Left, Gdk.KEY_Right):
             profile.set_value(profile.get_value() + (1 if key == Gdk.KEY_Right else -1))
+        elif focus == renderer_button and key in (Gdk.KEY_Left, Gdk.KEY_Right):
+            change_renderer(1 if key == Gdk.KEY_Right else -1)
         elif key == Gdk.KEY_Return and isinstance(focus, Gtk.Button) and focus.is_sensitive():
             focus.clicked()
         else:
             # Skip disabled actions and selectable status text. The viewport follows focus.
             controls = [item for item in page.get_children() if isinstance(item, Gtk.Button) and item.is_sensitive()]
             if page == settings:
-                controls.insert(0, profile)
+                controls[:0] = [profile, minimize, skip_intro]
             step = -1 if key in (Gdk.KEY_Up, Gdk.KEY_Left) else 1
             index = controls.index(focus) + step if focus in controls else 0
             controls[index % len(controls)].grab_focus()

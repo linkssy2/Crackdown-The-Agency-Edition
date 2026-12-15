@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -22,12 +24,15 @@ struct DrawConstants;
 struct StreamFetch;
 struct VertexStreamBounds;
 struct WorldLayout;
+class VariantWarmup;
 }
 
 // the host side: window, settings
 namespace app {
 
 enum class DisplayMode : uint32_t { Fullscreen, Borderless, Windowed };
+enum class AspectRatio : uint32_t { Original, Display, Ratio21x9, Ratio32x9 };
+enum class DrawPlacement { World, Interface, FullscreenVideo };
 enum class Renderer : uint32_t { D3D11, D3D12, Vulkan };
 inline const char* RendererName(Renderer r) {
     if (r == Renderer::D3D11) return "Direct3D 11";
@@ -51,6 +56,8 @@ struct Port {
 struct Settings {
     DisplayMode display_mode = DisplayMode::Borderless;
     uint32_t width = 0, height = 0;  // 0 is the desktop mode
+    AspectRatio aspect_ratio = AspectRatio::Original;
+    uint32_t fov_percent = 100;
     uint32_t render_percent = 100;   // of the output height
     uint32_t fps_cap = kFpsCapRefresh;  // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
     bool vsync = true;
@@ -72,7 +79,10 @@ struct Settings {
 
 Settings& Get();
 void Load();
-bool Save(std::string* error = nullptr);
+#ifdef _WIN32
+void ApplyLaunchRenderer(const wchar_t* command_line);
+#endif
+bool Save(std::string* error = nullptr, bool keep_renderer = false);
 // During a display preview, Save queues a request without writing tentative settings.
 // Ending deferral returns whether a queued request needs saving after keep or rollback.
 bool SetSaveDeferred(bool deferred);
@@ -86,12 +96,30 @@ Mode Desktop();
 Mode Output();
 Mode CachedOutput();  // Output for every frame: looked up again only when the setting or the window's monitor changes
 float RenderScale(uint32_t guest_height);
+#ifdef _WIN32
+float D3D12RenderScale(uint32_t guest_height, Mode swap);
+#endif
 // the Language a language setting gives: one GameInfo::languages has, else English
 uint32_t ResolveLanguage(uint32_t setting);
 // the language setting as this run started, resolved: the console's language, which titles read at boot
 uint32_t BootLanguage();
-// the output is 3:2 or wider: the console reports a widescreen TV and the frame is shown 16:9, else 4:3 as on a 4:3 TV
+// The title retains its 720p TV mode and canvas when the world view widens.
 bool Widescreen();
+inline constexpr float kOriginalAspect = 16.f / 9;
+float RefreshPresentationAspect();  // Renderer only, once at the frame boundary.
+float PresentationAspect();         // Camera, overlay and pointer share that snapshot.
+struct Viewport { float x, y, width, height; };
+inline Viewport FitAspect(float width, float height, float aspect) {
+    if (!(width > 0 && height > 0 && aspect > 0) ||
+        !std::isfinite(width) || !std::isfinite(height) || !std::isfinite(aspect)) return {};
+    const float w = (std::min)(width, height * aspect), h = w / aspect;
+    return {(width - w) * .5f, (height - h) * .5f, w, h};
+}
+inline Viewport GuestViewport(float width, float height) {
+    const auto frame = FitAspect(width, height, PresentationAspect());
+    const float w = frame.height * kOriginalAspect;
+    return {(width - w) * .5f, frame.y, w, frame.height};
+}
 
 std::filesystem::path ExeDir();
 // the game in assets (game_files.cpp): its folder and this executable's xex, from the extracted files or a disc
@@ -191,29 +219,31 @@ struct GameInfo {
     uint32_t (*frame_limit)(uint32_t cap) = nullptr;  // optional title limit after resolving display refresh; zero means unlimited
     // After the native lock: false skips only host CPU feedback registration, never the lock or its outputs.
     bool (*texture_readback)(uint32_t caller, uint32_t texture, uint32_t level, uint32_t flags) = nullptr;
-    bool reuse_tiled_vertices = false;  // title-tested default for owned D3D12 capture and vertex uploads
+    bool reuse_tiled_vertices = false;  // title-tested default for owned capture and parent-scoped vertex uploads
     std::vector<const char*> preload_files;  // read-only guest assets to warm through the mounted filesystem, in order
     bool prepare_worker_uploads = false; // prepare a bounded supply of D3D12 worker upload buffers
     // Guest resolve destination format, and whether the title also resolves a multisampled source to it.
     std::vector<std::pair<uint8_t, bool>> prewarm_resolve_formats;
     // Enumerate shipped shader microcode in host word order for the renderer's learned variants.
     void (*prewarm_shader_archives)(const std::function<void(bool vertex, const uint32_t*, size_t)>&) = nullptr;
+    // Optional title-specific draw options for a fresh renderer cache.
+    void (*seed_shader_variants)(gpu::VariantWarmup&) = nullptr;
     // Identifies a title's verified depth/normal shaders, attachments and tile layout.
     bool (*shared_depth_normal)(const gpu::State&, std::span<const gpu::Rect, 2>) = nullptr;
     const gpu::WorldLayout* world_layout = nullptr;
     bool (*packed_vertex_key)(uint64_t) = nullptr;
     bool (*outside_rigid_tile)(const gpu::State&, const gpu::DrawArgs&, const gpu::DrawConstants&,
                                uint32_t min, uint32_t max) = nullptr;
-    // Opt a verified depth-tested draw into depth writes in its D3D12 pipeline only.
+    // Opt a verified depth-tested draw into depth writes in the host pipeline.
     bool (*force_depth_write)(const gpu::State&, const gpu::DrawArgs&) = nullptr;
     SelectVertexCapture vertex_capture = nullptr;  // title defaults for the renderer that actually started
-    bool native_strip16 = false;  // preserve 16-bit indices for D3D12 restart-enabled strips
+    bool native_strip16 = false;  // preserve 16-bit indices for restart-enabled strips
     uint32_t (*shadow_resolution)() = nullptr;  // physical side requested at a frame boundary (0 = automatic)
     uint32_t (*shadow_map_side)(const gpu::State&) = nullptr;  // guest side of a verified shadow producer/resolve
     bool (*native_color_target)(const gpu::State&) = nullptr;  // RT0 is a fixed-size data grid, including its resolve
     // A title may reinterpret a verified all-zero color clear as depth/stencil at a different EDRAM layout.
     bool (*zero_depth_alias)(const gpu::State&, const gpu::Rect&, gpu::Surface&, uint32_t& height) = nullptr;
-    // Optional D3D12 UI pass. The title owns the verified shader pairs and texture signatures.
+    // Optional UI pass. The title owns the verified shader pairs and texture signatures.
     bool (*hd_ui)() = nullptr;
     bool (*ui_pair)(uint64_t, uint64_t) = nullptr;
     bool (*ui_shader)(uint64_t, std::string&) = nullptr;
@@ -222,6 +252,8 @@ struct GameInfo {
     void (*shutdown)() = nullptr;
     // Guest may replace these texture bytes between present and the next bind.
     bool (*defer_texture_hash)(const xenos::TextureFetch&) = nullptr;
+    // Title-verified interface and video draws on the final composition target.
+    DrawPlacement (*draw_placement)(const gpu::State&, const gpu::DrawArgs&, uint32_t width, uint32_t height) = nullptr;
 };
 extern const GameInfo kGame;
 

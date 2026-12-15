@@ -21,6 +21,9 @@
 
 namespace gpu {
 
+struct Shader;
+struct StreamFetch;
+
 // Only a continuous write watch from before this parent began can establish that
 // a fresh read would match the parent's immutable copy. Never borrow guest bytes.
 struct CaptureWriteWatch {
@@ -61,6 +64,32 @@ struct StaticMeshStorage {
     uint32_t audits = 0;
 };
 
+// CPU copies only. The device owns the lookup and the last eight append-only
+// blocks. Each replay parent pins the blocks it reads, including after eviction.
+struct StaticIndexStorage {
+    struct Span {
+        const uint8_t* source = nullptr;
+        uint8_t* owned = nullptr;
+        uint32_t bytes = 0, endian = 0;
+        uint16_t lo = 0, hi = 0;
+        uint8_t hits = 0;
+        bool requested = false;
+    };
+    struct Entry : Span {
+        uint64_t epoch = 0, serial = 0;
+        uint8_t until_audit = 0xff;
+    };
+    struct Block : CaptureMapping {
+        std::unique_ptr<uint8_t[]> storage{new uint8_t[CaptureArena::kBlockBytes]};
+        size_t used = 0;
+        uint64_t serial = 0;
+        explicit Block(uint64_t id) : serial(id) { data = storage.get(); capacity = CaptureArena::kBlockBytes; }
+    };
+    std::array<Entry, 8192> table{};
+    std::array<std::shared_ptr<Block>, 8> blocks;
+    uint64_t serial = 0, audits = 0;
+};
+
 // Producer-only lookup metadata for one pending parent. The existing arena owns
 // every returned byte through all child readers; End closes lookups, not ownership.
 class CaptureSpanCache {
@@ -70,7 +99,7 @@ public:
     // Dense world passes can reference over 265 MiB of vertex data. Each
     // reuse charges both operands. Only already-protected spans can use
     // this second allowance, with no new page watches or comparison reads.
-    static constexpr uint64_t kProvenWork = 288ull << 20;
+    static constexpr uint64_t kProvenWork = 416ull << 20;
     struct Key {
         const uint8_t* base = nullptr;
         uint32_t stride = 0, first = 0, end = 0;
@@ -134,23 +163,145 @@ public:
     void SetStaticMeshes(bool enabled) noexcept { static_meshes_ = enabled; }
     bool StaticMeshesActive() const noexcept { return static_meshes_ && watch_ && !watch_->mismatches; }
 
-    // Immutable strip bytes and their pre-base bounds live in one replay arena.
-    // A separate watch check is required on each hit, including after a write.
-    struct IndexSpan {
-        const uint8_t* source = nullptr;
-        uint8_t* owned = nullptr;
-        uint32_t bytes = 0, endian = 0;
-        uint16_t lo = 0, hi = 0;
-        uint8_t hits = 0;
-        bool requested = false;
+    using IndexSpan = StaticIndexStorage::Span;
+    // A hit needs continuous protection from the original read. Only a fresh
+    // capture may use a newer epoch. Never return borrowed indices or bounds.
+    StaticIndexStorage::Entry* CityIndices(const uint8_t* source, uint32_t bytes, uint32_t endian) noexcept {
+        if (!arena_ || !parent_epoch_ || !StaticMeshesActive() || !arena_->Source() ||
+            !arena_->Source()->allow_static || !arena_->Source()->full_static_pool ||
+            !Trusted() || watch_->verify_all || byte_limit_ != SIZE_MAX || remaining_credit_ ||
+            !source || bytes < 512 || bytes > 32768 || endian > 1 ||
+            bytes > UINTPTR_MAX - uintptr_t(source) || bytes * 2 > kIndexWork - index_work_) return nullptr;
+        try {
+            auto& cache = arena_->Source()->city_indices;
+            if (!cache) cache = std::make_shared<StaticIndexStorage>();
+            const uint64_t hash = (uintptr_t(source) >> 1) * 2654435761u ^ uint64_t(bytes) * 3711935;
+            auto& entry = cache->table[(hash >> 16) % cache->table.size()];
+            auto& block = cache->blocks[entry.serial % cache->blocks.size()];
+            uint32_t no_arm = 0;
+            if (block && block->serial == entry.serial && entry.owned && entry.source == source &&
+                entry.bytes == bytes && entry.endian == endian && entry.epoch <= parent_epoch_ &&
+                watch_->unchanged(source, bytes, entry.epoch, no_arm)) {
+                index_work_ += bytes * 2;
+                if (entry.until_audit == 0xff || !entry.until_audit) {
+                    if (std::memcmp(source, entry.owned, bytes)) {
+                        RejectProof();
+                        return nullptr;
+                    }
+                    entry.until_audit = entry.until_audit == 0xff ? uint8_t(64 - (cache->audits++ & 63)) : 64;
+                }
+                --entry.until_audit;
+                arena_->Retain(block, block->used, bytes);
+                totals.index_reused_bytes += bytes;
+                return &entry;
+            }
+            if (bytes > city_seed_bytes_) return nullptr;
+            const auto limit = std::min(city_pages_, watch_->arm_pages);
+            auto left = limit;
+            const bool protected_now = watch_->unchanged(source, bytes, parent_epoch_, left);
+            watch_->arm_pages -= limit - left;
+            city_pages_ -= limit - left;
+            if (!protected_now) return nullptr;
+            entry = {{source, nullptr, bytes, endian}, parent_epoch_};
+            return &entry;
+        } catch (const std::bad_alloc&) { return nullptr; }
+          catch (const std::length_error&) { return nullptr; }
+    }
+    void SaveCityIndices(StaticIndexStorage::Entry& entry, const uint8_t* checked, uint16_t lo, uint16_t hi) noexcept {
+        if (!checked || entry.owned || lo > hi || hi == UINT16_MAX || entry.bytes > city_seed_bytes_) return;
+        auto& cache = *arena_->Source()->city_indices;
+        auto* block = cache.blocks[cache.serial % cache.blocks.size()].get();
+        if (!block || !block->Fits(block->used, entry.bytes)) {
+            if (cache.serial == UINT64_MAX) return;
+            try {
+                auto next = std::make_shared<StaticIndexStorage::Block>(cache.serial + 1);
+                block = next.get();
+                cache.blocks[++cache.serial % cache.blocks.size()] = std::move(next);
+            } catch (const std::bad_alloc&) { return; }
+        }
+        auto* copy = block->AppendPadded(block->used, entry.bytes);
+        std::memcpy(copy, checked, entry.bytes);
+        entry.owned = copy;
+        entry.lo = lo;
+        entry.hi = hi;
+        entry.serial = block->serial;
+        city_seed_bytes_ -= entry.bytes;
+    }
+
+    // One direct vertex hint per existing actor index slot. No city table or
+    // command pointer. The descriptor view always belongs to a committed peer.
+    struct ActorSlot : IndexSpan {
+        const StreamFetch* descriptors = nullptr;
+        const Shader* shader = nullptr;
+        uint32_t size = 0;
+        int32_t base_vertex = 0;
+        uint16_t entry = 0;
+        uint8_t attributes = 0;
     };
+    static_assert(kEntries <= UINT16_MAX);
+
+    ActorSlot& ActorSlotFor(const uint8_t* source, uint32_t bytes) noexcept {
+        return indices_[(Bucket(source, bytes) / kWays) % indices_.size()];
+    }
+    bool LocateActor(ActorSlot& slot, Key key, const uint8_t* vertex) noexcept {
+        // The title supplies zero-based interleaved input. The held descriptor
+        // can start later than zero after the original bounded index scan.
+        if (!key.base || key.stride != 24 || key.end <= key.first ||
+            key.end > UINTPTR_MAX - uintptr_t(key.base)) return false;
+        const auto* src = key.base + key.first;
+        const size_t bucket = Bucket(src, key.end - key.first);
+        for (size_t i = 0; i < kWays; ++i) {
+            const auto& e = entries_[bucket + i];
+            if (e.generation != generation_ || e.owned != vertex || e.source != src || !(e.key == key)) continue;
+            slot.entry = uint16_t(bucket + i);
+            return true;
+        }
+        return false;
+    }
+    bool ProveActor(ActorSlot& slot, Key key, const uint8_t* vertex) noexcept {
+        if (slot.entry >= kEntries || !key.base || key.stride != 24 || key.end <= key.first ||
+            key.end > UINTPTR_MAX - uintptr_t(key.base)) return false;
+        const auto& e = entries_[slot.entry];
+        // One attribute view per index slot. A collision, a replaced vertex entry,
+        // or an audit always returns to CopyDraw without consuming a work charge.
+        if (!arena_ || !parent_epoch_ || !StaticMeshesActive() || !arena_->Source() ||
+            !arena_->Source()->allow_static || !arena_->Source()->full_static_pool ||
+            !Trusted() || watch_->verify_all || byte_limit_ != SIZE_MAX || remaining_credit_ ||
+            (containment_ && !containment_->reuse) || !TryIndices() || !(slot.hits & 63) ||
+            (watch_->checks & 63) == 63 || !slot.owned || !slot.source ||
+            slot.bytes > (kIndexWork - index_work_) / 2 ||
+            e.generation != generation_ || e.owned != vertex || !(e.key == key) ||
+            e.source != key.base + key.first || e.bytes != key.end - key.first || e.bytes < kContainmentMinimum ||
+            !arena_->Contains(slot.owned, slot.bytes) || !arena_->Contains(e.owned, e.bytes)) return false;
+        uint32_t no_arm = 0;
+        if (!watch_->unchanged(slot.source, slot.bytes, parent_epoch_, no_arm)) return false;
+        if (e.bytes <= (kMaxWork - work_) / 2) {
+            if (!watch_->unchanged(e.source, e.bytes, parent_epoch_, no_arm)) return false;
+            const auto work = 2 * e.bytes;
+            ++watch_->checks;
+            work_ += work;
+            totals.work_bytes += work;
+            watch_->exact += work;
+            RecordSkipped(work, false);
+        } else if (!ProvenOverflow(e.source, e.bytes, false)) return false;
+        ++index_attempts_;
+        ++index_hits_;
+        ++slot.hits;
+        index_work_ += 2 * slot.bytes;
+        totals.index_reused_bytes += slot.bytes;
+        ++totals.hits;
+        Commit(e.bytes);
+        return true;
+    }
+
+    // Actor strips use the existing one-parent table and the same work limit.
     bool TryIndices() const noexcept { return index_attempts_ < 32 || index_hits_ >= 4; }
     IndexSpan* FindIndices(const uint8_t* source, uint32_t bytes, uint32_t endian) noexcept {
         ++index_attempts_;
         if (!arena_ || !parent_epoch_ || !StaticMeshesActive() || !Trusted() || watch_->verify_all ||
             byte_limit_ != SIZE_MAX || !source || bytes < 2048 || bytes > 16384 || endian > 1 ||
             bytes > UINTPTR_MAX - uintptr_t(source)) return nullptr;
-        auto& slot = indices_[(Bucket(source, bytes) / kWays) % indices_.size()];
+        auto& slot = ActorSlotFor(source, bytes);
         uint32_t no_arm = 0;
         if (!slot.source) {
             if (bytes > kIndexStorage - index_storage_) return nullptr;
@@ -201,6 +352,8 @@ public:
         if (index_attempts_) indices_.fill({});
         index_attempts_ = index_hits_ = index_work_ = index_storage_ = 0;
         index_pages_ = 4;
+        city_seed_bytes_ = 512u << 10;
+        city_pages_ = 8;
         // Skip a run of ineligible sources next time. An exhausted page
         // budget keeps the position so the next parent can finish the span.
         if (late_pages_) late_start_ = late_probes_ ? 0 : late_seen_;
@@ -208,9 +361,11 @@ public:
         late_pages_ = 4;
         late_probes_ = 16;
         proven_work_ = 0;
-        movable_ = 0;
+        movable_ = contained_movable_ = 0;
         // Fence parents and bounded arenas keep their original accounting.
-        reserve_ = use_containing && !max_work_credit && byte_limit == SIZE_MAX ? 24ull << 20 : 0;
+        reserve_ = use_containing && !max_work_credit && byte_limit == SIZE_MAX ? 2 * kTransfer : 0;
+        mesh_pages_ = reserve_ ? 48 : 0;
+        mesh_probes_ = 16;
         byte_limit_ = byte_limit;
         work_ = 0;
         remaining_credit_ = max_work_credit;
@@ -222,6 +377,11 @@ public:
     }
     void End() noexcept {
         if (containment_) containment_->End();
+        // Close descriptor references before any parent can retire.
+        if (index_attempts_) {
+            indices_.fill({});
+            index_attempts_ = 0;
+        }
         arena_ = nullptr;
     }
     bool ActiveFor(const CaptureArena* arena) const noexcept { return arena && arena_ == arena; }
@@ -260,15 +420,7 @@ public:
                     ++totals.hits;
                     return {owned, true};
                 }
-                if (unprotected && bytes <= (512u << 10) && bytes <= movable_ / 2) {
-                    // Bill a previously skipped exact hit to the protected allowance.
-                    // This exact comparison replaces it in the ordinary allowance.
-                    const uint64_t work = 2 * bytes;
-                    movable_ -= work;
-                    proven_work_ += work;
-                    totals.work_bytes += work;
-                    watch_->extra_exact += work;
-                    totals.transferred_bytes += bytes;
+                if (unprotected && Transfer(movable_, bytes)) {
                     if (EqualBytes(source, owned, bytes, wide_)) {
                         // Late repeats can miss the ordinary watch. Request protection for
                         // later parents only, using at most four pages of the current budget.
@@ -360,7 +512,7 @@ private:
         if (arena_->Source()) arena_->Source()->proof_failed.store(true, std::memory_order_relaxed);
     }
     // A hit needs protection continuously since the saved copy, not just this frame.
-    // Never arm a page on this path. Re-arming after a write cannot revive an older entry.
+    // Re-arming after a write cannot revive an older entry.
     const uint8_t* StaticMesh(Key key, const uint8_t* source, size_t bytes, size_t bucket, bool& reused) {
         auto& pool = *arena_->Source();
         if (!pool.meshes) pool.meshes = std::make_shared<StaticMeshStorage>(pool.full_static_pool);
@@ -396,6 +548,19 @@ private:
         uint32_t no_arm = 0;
         if (!watch_->unchanged(source, bytes, parent_epoch_, no_arm)) {
             meshes.rejected += bytes;
+            // Many city strips occur only once per parent and miss the usual
+            // repeat check. Rotate through buckets and leave 32 pages for it.
+            // Even a successful request helps only subsequent parents.
+            if (key.stride == 28 && bytes >= (8u << 10) && watch_->arm_pages > 32 &&
+                mesh_pages_ && mesh_probes_ && ((bucket / kWays + generation_) & 3) == 0 &&
+                !watch_->verify_all && watch_->allow_proven_overflow && pool.full_static_pool) {
+                --mesh_probes_;
+                const auto limit = std::min(mesh_pages_, watch_->arm_pages - 32);
+                auto left = limit;
+                watch_->unchanged(source, bytes, parent_epoch_, left);
+                mesh_pages_ -= limit - left;
+                watch_->arm_pages -= limit - left;
+            }
             return nullptr;
         }
         auto* block = &store.blocks[store.Slot(store.serial)];
@@ -417,8 +582,22 @@ private:
         return dst;
     }
 
+    // Only after ProvenOverflow reports an unprotected span and confirms
+    // the protected allowance has room. Move a skipped exact charge there,
+    // replacing it with a real two-operand comparison in the ordinary limit.
+    bool Transfer(uint64_t& movable, size_t bytes) noexcept {
+        if (bytes > (512u << 10) || bytes > movable / 2) return false;
+        const uint64_t work = 2 * bytes;
+        movable -= work;
+        proven_work_ += work;
+        totals.work_bytes += work;
+        watch_->extra_exact += work;
+        totals.transferred_bytes += bytes;
+        return true;
+    }
+
     // Only continuous protection can skip the comparison. Report an unprotected
-    // exact span to the caller only if a previously skipped charge can fit here.
+    // span to the caller only if a previously skipped charge can fit here.
     // Never arm a page or transfer a scheduled audit.
     bool ProvenOverflow(const uint8_t* source, size_t bytes, bool contained, bool* unprotected = nullptr) noexcept {
         if (!parent_epoch_ || !watch_->allow_proven_overflow || watch_->verify_all || !Trusted() ||
@@ -453,13 +632,21 @@ private:
             if (!equal) RejectProof();
             return equal;
         }
+        RecordSkipped(work, contained);
+        return true;
+    }
+
+    void RecordSkipped(uint64_t work, bool contained) noexcept {
         watch_->skipped += work;
         if (!contained && reserve_ && watch_->allow_proven_overflow) {
             const auto charge = std::min(reserve_, work);
+            // Spend each skipped charge at most once. Preserve the original
+            // exact allocation before funding any contained comparisons.
+            const auto exact = reserve_ > kTransfer ? std::min(charge, reserve_ - kTransfer) : 0;
+            movable_ += exact;
+            contained_movable_ += charge - exact;
             reserve_ -= charge;
-            movable_ += charge;
         }
-        return true;
     }
 
 #if defined(PF_AVX512F_INSTRUCTIONS_AVAILABLE) && defined(__clang__) && defined(__x86_64__)
@@ -551,25 +738,32 @@ private:
             const Entry& entry = entries[match.first + match.containing];
             if (!arena->Contains(entry.owned, entry.key.end - entry.key.first)) return nullptr;
             ++totals.candidates; totals.candidate_bytes += bytes;
-            if (bytes > (kContainmentWork - work) / 2 || bytes > available / 2) {
-                if (cache && cache->ProvenOverflow(current, bytes, true)) {
+            const bool over = bytes > (kContainmentWork - work) / 2 || bytes > available / 2;
+            if (over) {
+                bool unprotected = false;
+                if (cache && cache->ProvenOverflow(current, bytes, true, &unprotected)) {
                     ++totals.equal;
                     totals.equal_bytes += bytes;
                     totals.work_bytes += 2 * bytes;
                     return entry.owned + (key.first - entry.key.first);
                 }
-                ++totals.budget_skips; totals.budget_bytes += bytes;
-                return nullptr;
+                if (!unprotected || !cache->Transfer(cache->contained_movable_, bytes)) {
+                    ++totals.budget_skips; totals.budget_bytes += bytes;
+                    return nullptr;
+                }
+            } else {
+                work += 2 * bytes;
             }
-            work += 2 * bytes; totals.work_bytes += 2 * bytes;
+            totals.work_bytes += 2 * bytes;
             const uint8_t* candidate = entry.owned + (key.first - entry.key.first);
             // The measurement-only probe passes two owned pointers, never guest memory.
-            const bool equal = cache ? cache->Matches(current, candidate, bytes, true)
-                                     : EqualBytes(current, candidate, bytes, wide);
+            const bool equal = cache && !over ? cache->Matches(current, candidate, bytes, true)
+                                              : EqualBytes(current, candidate, bytes, wide);
             if (!equal) {
                 ++totals.different;
                 return nullptr;
             }
+            if (over) cache->totals.transferred_hits_bytes += bytes;
             ++totals.equal; totals.equal_bytes += bytes;
             return candidate;
         }
@@ -609,7 +803,8 @@ private:
     CaptureWriteWatch* watch_ = nullptr;
     uint64_t parent_epoch_ = 0;
     uint64_t proven_work_ = 0;
-    uint64_t movable_ = 0, reserve_ = 0;
+    static constexpr uint64_t kTransfer = 24ull << 20;
+    uint64_t movable_ = 0, contained_movable_ = 0, reserve_ = 0;
     bool wide_ = false;
     bool static_meshes_ = false;
     uint16_t late_start_ = 0, late_seen_ = 0;
@@ -617,8 +812,10 @@ private:
     uint64_t generation_ = 0, work_ = 0, remaining_credit_ = 0;
     std::unique_ptr<ContainmentProbe> containment_;
     static constexpr uint32_t kIndexStorage = 256u << 10, kIndexWork = 32u << 20;
-    std::array<IndexSpan, 128> indices_{};
+    std::array<ActorSlot, 128> indices_{};
     uint32_t index_attempts_ = 0, index_hits_ = 0, index_work_ = 0, index_storage_ = 0, index_pages_ = 0;
+    uint32_t city_seed_bytes_ = 0, city_pages_ = 0;
+    uint32_t mesh_pages_ = 0, mesh_probes_ = 0;
     uint8_t late_pages_ = 0, late_probes_ = 0;
 };
 

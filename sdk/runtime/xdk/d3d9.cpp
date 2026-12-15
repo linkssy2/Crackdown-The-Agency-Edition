@@ -30,6 +30,7 @@
 #include "app/app.h"
 #include "core/diag.h"
 #include "gpu/backend.h"
+#include "gpu/state_equal.h"
 #include "core/hitch_timing.h"
 #include "kernel/memory.h"
 #include "xdk/hle.h"
@@ -432,7 +433,7 @@ void ReadRegisters(uint32_t dev, gpu::State& s, uint32_t* raw = nullptr, bool ti
         // Compare the same padded blocks as the loop. Only changed banks
         // need the per-block comparison and register conversion.
         if (raw && blocks > 1 &&
-            std::memcmp(raw + b * kBankRegs, HostPtr(dev + kDevBanks[b]), blocks * kBlockRegs * 4) == 0) continue;
+            gpu::state_equal::Registers(raw + b * kBankRegs, HostPtr(dev + kDevBanks[b]), blocks * kBlockRegs * 4)) continue;
         for (uint32_t i = 0; i < count; i += kBlockRegs) {
             uint32_t at = b * kBankRegs + i;
             uint64_t bit = 1ull << (at / kBlockRegs % 64);
@@ -494,7 +495,7 @@ bool SameDecl(const ShaderEntry& vs, uint32_t decl) {
     const void* count = HostPtr(decl + XDK_VertexDeclaration_Count);
     const void* elements = HostPtr(decl + XDK_VertexDeclaration_Elements);
     return std::memcmp(vs.decl_bytes.data(), count, 4) == 0 &&
-           std::memcmp(vs.decl_bytes.data() + 4, elements, vs.decl_bytes.size() - 4) == 0;
+           gpu::state_equal::Declaration(vs.decl_bytes.data() + 4, elements, vs.decl_bytes.size() - 4);
 }
 
 gpu::VertexFetchConstant FetchFromElement(const DeclElement& el) {
@@ -608,7 +609,16 @@ void LoadLiterals(uint32_t dev, uint32_t shader, uint32_t block_at, uint32_t bas
         uint32_t first = R16(e);
         uint32_t dwords = R16(e + 2);
         if (!dwords || first * 4 + dwords > kConstDwords) break;
-        std::memcpy(HostPtr(dev + kDevConsts + first * 16), HostPtr(base + R32(e + 4)), dwords * 4);
+        // Keep the entry order, but inline the common one-to-four float4 copies.
+        auto* dst = HostPtr(dev + kDevConsts + first * 16);
+        const auto* src = HostPtr(base + R32(e + 4));
+        switch (dwords) {
+            case 4: std::memcpy(dst, src, 16); break;
+            case 8: std::memcpy(dst, src, 32); break;
+            case 12: std::memcpy(dst, src, 48); break;
+            case 16: std::memcpy(dst, src, 64); break;
+            default: std::memcpy(dst, src, dwords * 4); break;
+        }
     }
 }
 

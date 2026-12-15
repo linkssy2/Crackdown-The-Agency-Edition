@@ -22,6 +22,7 @@ thread_local bool syncing = false;
 uint32_t watched_object = 0, watched_handle = 0;
 int watched_category = -1;
 uint32_t ready_object = 0;
+uint32_t fov_label = 0, fov_slider = 0;
 uint64_t requested_session = 0;
 struct NavLink { uint32_t handle, offset; unsigned target; int source; };
 std::vector<NavLink> nav_links;
@@ -202,12 +203,20 @@ bool HandlePress(PPCContext& ctx) {
     if (syncing || !receiver || !Readable(message, 20) || !Calls::Valid(ctx)) return false;
     uint32_t handle = receiver;
     const bool notification = R32(message + 4) == 14;
+    const bool navigation = R32(message + 4) == 2022;
+    const uint32_t payload = R32(message + 16);
     if (notification) {
         // A realized ListItem reports Press to List, which reports its own
         // handle to the parent (826F2CFC -> 826EC3A8 -> 826FAE18).
-        const uint32_t payload = R32(message + 16);
         if (!Readable(payload, 16) || R32(payload) != 1) return false;
         handle = R32(payload + 4);
+    } else if (navigation) {
+        // XM_NAVIGATE (826FAB40) carries direction, source, target and a flag
+        // that keeps focus in place. Let native navigation own every other key.
+        if (!ready_object || !fov_slider || R32(message + 8) || !Readable(payload, 16) ||
+            (R32(payload) != 2 && R32(payload) != 3)) return false;
+        handle = R32(payload + 4);
+        if (handle != fov_slider && handle != fov_label) return false;
     } else if (R32(message + 4) != 2021) return false;
     const Scene scene = TopScene();
     const int category = Category(scene.id);
@@ -217,6 +226,15 @@ bool HandlePress(PPCContext& ctx) {
     const std::string id = call.Id(handle);
     const Scene current = TopScene();
     if (current.object != scene.object || current.handle != scene.handle || current.id != scene.id) return false;
+    if (navigation) {
+        const auto state = crackdown::ReadPcOptions();
+        if (category != 0 || ready_object != scene.object || state.session != requested_session ||
+            !state.active || !state.fov_percent || !state.controls[3].enabled ||
+            crackdown::PcSettingsInputCaptured() || !call.Invoke(0x826E0418, {handle})) return false;
+        crackdown::QueuePcFov(R32(payload) == 2 ? -1 : 1, true);
+        W32(payload + 8, handle); W32(payload + 12, 1);
+        W32(message + 8, 1); ctx.r[3] = 0; return true;
+    }
     if (category == 2 && id == "pcControlsList") {
         const auto state = crackdown::ReadPcOptions();
         const int selected = int32_t(call.Invoke(0x826FA8C8, {handle, 0}));
@@ -300,6 +318,10 @@ PPC_FUNC(sub_8269C3C0) {
     if (!native_options::HandlePress(ctx)) __imp__sub_8269C3C0(ctx, base);
 }
 
+bool IsNativeFovSlider(uint32_t handle) {
+    return native_options::ready_object && handle && handle == native_options::fov_slider;
+}
+
 void CloseNativePcOptions(PPCContext& ctx, uint8_t*) {
     if (!crackdown::NativeMenuAssetsReady()) return;
     const uint32_t object = uint32_t(ctx.r[3]);
@@ -307,7 +329,11 @@ void CloseNativePcOptions(PPCContext& ctx, uint8_t*) {
     if (object >= 0x88 && object - 0x88 == native_options::watched_object &&
         native_options::Readable(object - 8, 4)) {
         const int category = native_options::Category(kernel::R32(object - 8));
-        if (category >= 0) { native_options::ready_object = 0; crackdown::ClosePcSettings(category); }
+        if (category >= 0) {
+            native_options::ready_object = 0;
+            crackdown::visible_fov_percent = 0;
+            crackdown::ClosePcSettings(category);
+        }
     }
 }
 
@@ -321,6 +347,7 @@ void SyncNativePcOptions(PPCContext& ctx, uint8_t*) {
     if (category < 0 || !scene.handle) {
         if (watched_object) crackdown::ClosePcSettings(watched_category);
         watched_object = watched_handle = ready_object = 0; watched_category = -1;
+        crackdown::visible_fov_percent = 0;
         last_revision = UINT64_MAX; restore_focus = -1;
         requested_session = 0;
         nav_links.clear(); nav_scanned = false;
@@ -331,6 +358,7 @@ void SyncNativePcOptions(PPCContext& ctx, uint8_t*) {
     const bool new_scene = scene.object != watched_object || scene.handle != watched_handle || category != watched_category;
     if (new_scene) {
         requested_session = crackdown::OpenPcSettings(category);
+        crackdown::visible_fov_percent = 0;
         restore_focus = -1; ready_object = 0;
         watched_object = scene.object; watched_handle = scene.handle; watched_category = category;
         last_revision = UINT64_MAX;
@@ -348,6 +376,7 @@ void SyncNativePcOptions(PPCContext& ctx, uint8_t*) {
         return;
     }
     ready_object = 0;
+    fov_label = fov_slider = 0;
     Calls call(ctx);
     struct Suppress { Suppress() { syncing = true; } ~Suppress() { syncing = false; } } suppress;
     if (category == 2) {
@@ -371,6 +400,10 @@ void SyncNativePcOptions(PPCContext& ctx, uint8_t*) {
                 int32_t(call.Invoke(0x826FA9E0, {handles[i], state.controls[i + 1].enabled && !captured})) < 0) return;
         }
         if (!SyncNavigation(call, scene, state)) return;
+        if (category == 0 && state.fov_percent && state.controls[3].enabled && !captured) {
+            fov_label = handles[1];
+            fov_slider = handles[2];
+        }
         if (!captured && restore_focus >= 0) {
             int focus = restore_focus;
             if (focus < 0 || !state.controls[size_t(focus) + 1].enabled) {
@@ -395,5 +428,6 @@ void SyncNativePcOptions(PPCContext& ctx, uint8_t*) {
             static_cast<unsigned long long>(requested_session));
     }
     ready_object = scene.object;
+    crackdown::visible_fov_percent = state.fov_percent;
     last_revision = state.revision; last_captured = captured;
 }

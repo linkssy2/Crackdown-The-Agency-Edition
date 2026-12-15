@@ -4,7 +4,7 @@ import hashlib
 from pathlib import Path
 import zipfile
 
-from package_linux import OVERLAYS, ROOT, compiler_inputs, package_stream, payload, shared_notices
+from package_linux import CHECKSUMS, OVERLAYS, ROOT, compiler_inputs, package_stream, payload, shared_notices
 
 
 PROGRAMS = Path("C:/Program Files (x86)")
@@ -74,7 +74,7 @@ def inputs():
 
 
 def checked_inputs():
-    seen = {"sha256sums"}
+    seen = {"sha256sums", CHECKSUMS.casefold()}
     for name, file in inputs():
         if (name.casefold() in seen or ":" in name or "\\" in name or
                 any(part in ("", ".", "..") for part in name.split("/"))):
@@ -111,7 +111,7 @@ def package(output):
                         digest.update(chunk)
                         dest.write(chunk)
                 lines.append(f"{digest.hexdigest()}  {name}\n")
-            archive.writestr(zipfile.ZipInfo(prefix + "SHA256SUMS"), "".join(lines))
+            archive.writestr(zipfile.ZipInfo(prefix + CHECKSUMS), "".join(lines))
     except BaseException:
         output.unlink()
         raise

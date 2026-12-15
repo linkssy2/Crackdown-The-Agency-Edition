@@ -18,6 +18,7 @@
 #include <vector>
 #include "pc_settings.h"
 #include "input_bindings.h"
+#include "pc_prompts.h"
 #include "frame_rate.h"
 #include "graphics_quality.h"
 #include "app/app.h"
@@ -59,7 +60,7 @@ bool host_input_held = false;
 uint64_t PreviewTicks() { return app::HostTicks(); }
 void StopDisplayTimer() {}  // The SDL event loop sends a periodic recovery tick.
 #endif
-struct Request { enum Kind { Open, Close, Action, ControlRow } kind; int value; uint64_t session = 0; };
+struct Request { enum Kind { Open, Close, Action, ControlRow, FovTick, FovStep } kind; int value; uint64_t session = 0; };
 std::mutex mailbox;
 std::deque<Request> requests;
 PcOptionsSnapshot snapshot;
@@ -67,7 +68,8 @@ bool force_publication = false;
 uint64_t next_session = 0, current_session = 0;
 
 bool DisplayChanged(const app::Settings& a, const app::Settings& b) {
-    return a.display_mode != b.display_mode || a.width != b.width || a.height != b.height;
+    return a.display_mode != b.display_mode || a.width != b.width || a.height != b.height ||
+           a.aspect_ratio != b.aspect_ratio;
 }
 #ifdef _WIN32
 app::Renderer SelectedRenderer() {
@@ -91,6 +93,9 @@ void WriteSettings(const app::Settings& value, const InputPreferences& input, bo
     auto& current = app::Get();
     current.display_mode = value.display_mode;
     current.width = value.width; current.height = value.height;
+    current.aspect_ratio = value.aspect_ratio;
+    current.fov_percent = value.fov_percent;
+    active_fov_percent.store(current.fov_percent, std::memory_order_relaxed);
     current.render_percent = value.render_percent;
     current.aniso = value.aniso; current.msaa = value.msaa;
     current.vsync = value.vsync; current.fps_cap = value.fps_cap;
@@ -135,7 +140,7 @@ void Persist() {
     preview = false; StopDisplayTimer();
     const bool pending = app::SetSaveDeferred(false);
     std::string error;
-    if (app::Save(&error)) {
+    if (app::Save(&error, renderer_edited)) {
         renderer_edited = false;
         status = "Settings saved.";
         LOGR("PC settings: saved");
@@ -189,8 +194,12 @@ void EnumerateResolutions() {
 #else
     for (const auto mode : app::HostDisplayModes()) resolutions.push_back(mode);
 #endif
-    if (draft.width && draft.height && std::none_of(resolutions.begin(), resolutions.end(), [](auto r) {
-            return r.width == draft.width && r.height == draft.height; })) resolutions.push_back({draft.width, draft.height});
+    // Windowed sizes need not be physical monitor modes. Keep custom sizes selectable.
+    for (auto size : {app::Mode{1280,720}, app::Mode{1600,900}, app::Mode{1920,1080},
+                      app::Mode{2560,1440}, app::Mode{3840,2160}, app::Mode{draft.width,draft.height}}) {
+        if (size.width && size.height && std::none_of(resolutions.begin(), resolutions.end(), [size](auto r) {
+                return r.width == size.width && r.height == size.height; })) resolutions.push_back(size);
+    }
     std::sort(resolutions.begin()+1, resolutions.end(), [](auto a, auto b) {
         return a.width == b.width ? a.height < b.height : a.width < b.width;
     });
@@ -208,7 +217,8 @@ void Open(int selected) {
 #endif
     EnumerateResolutions();
 }
-int Pages() { return page == 0 ? 4 : 1; }
+int Pages() { return page == 0 ? 5 : 1; }
+bool ViewPage() { return opened && page == 0 && subpage == 4; }
 template<class T, size_t N> void Cycle(T& value, const T (&values)[N]) {
     auto found = std::find(std::begin(values), std::end(values), value);
     value = found == std::end(values) || ++found == std::end(values) ? values[0] : *found;
@@ -234,18 +244,26 @@ std::string RowText(int row) {
         case 7: return "Show frame rate: " + OnOff(draft_fps);
         case 8: return "Pause on focus loss: " + OnOff(draft.pause_on_focus_loss);
         case 9: return "Custom textures: " + OnOff(draft.custom_textures);
-        case 10: return SelectedRenderer() == app::Renderer::D3D12 ?
-            "HD UI: " + OnOff(draft_quality.hd_ui) : "HD UI: D3D12 only";
+        case 10: return "HD UI: " + OnOff(draft_quality.hd_ui);
         case 11: return std::string("Renderer: ") + app::RendererName(SelectedRenderer());
         case 12: return std::string("Distant LOD: ") +
             (draft_quality.distant_lod == 2 ? "Max" : draft_quality.distant_lod == 1 ? "Extended" : "Original");
         case 13: return std::string("View distance: ") +
             (draft_quality.view_distance == 2 ? "Max" : draft_quality.view_distance == 1 ? "1.5x" : "Original");
-        case 14: return SelectedRenderer() != app::Renderer::D3D12 ? "Shadow resolution: D3D12 only" :
-            "Shadow resolution: " + (draft_quality.shadow_resolution ?
+        case 14: return "Shadow resolution: " + (draft_quality.shadow_resolution ?
                 std::to_string(draft_quality.shadow_resolution) : std::string("Automatic"));
         case 15: return std::string("Texture sharpness: ") + (draft_quality.texture_sharpness == 1 ?
             "Sharper" : draft_quality.texture_sharpness == 2 ? "Softer" : "Original");
+        case 16:
+            switch (draft.aspect_ratio) {
+            case app::AspectRatio::Display: return "Aspect ratio: Match display";
+            case app::AspectRatio::Ratio21x9: return "Aspect ratio: 21:9";
+            case app::AspectRatio::Ratio32x9: return "Aspect ratio: 32:9";
+            default: return "Aspect ratio: Original 16:9";
+            }
+        case 17: return "Field of view: " + std::to_string(draft.fov_percent) + "%";
+        case 18: return " "; // The host draws the ticks and thumb inside this native focus target.
+        case 19: return "Reset field of view";
         }
     } else if (page == 1 && row == 0) {
         constexpr const char* outputs[] = {"Automatic","Stereo","5.1 surround","Mono","7.1 surround"};
@@ -299,7 +317,6 @@ void ChangeRow(int row) {
         case 8: draft.pause_on_focus_loss = !draft.pause_on_focus_loss; break;
         case 9: draft.custom_textures = !draft.custom_textures; break;
         case 10:
-            if (SelectedRenderer() != app::Renderer::D3D12) return;
             draft_quality.hd_ui = !draft_quality.hd_ui; break;
         case 11: {
 #ifdef _WIN32
@@ -316,10 +333,19 @@ void ChangeRow(int row) {
         case 12: Cycle(draft_quality.distant_lod,{0u,1u,2u}); break;
         case 13: Cycle(draft_quality.view_distance,{0u,1u,2u}); break;
         case 14:
-            if (SelectedRenderer() != app::Renderer::D3D12) return;
             Cycle(draft_quality.shadow_resolution,{0u,512u,1024u,2048u,4096u});
             break;
         case 15: Cycle(draft_quality.texture_sharpness,{0u,1u,2u}); break;
+        case 16:
+            Cycle(draft.aspect_ratio, {app::AspectRatio::Original, app::AspectRatio::Display,
+                                       app::AspectRatio::Ratio21x9, app::AspectRatio::Ratio32x9});
+            status = "Apply to preview the aspect ratio for 15 seconds.";
+            return;
+        case 17: case 18:
+            draft.fov_percent = draft.fov_percent >= kFovMin + kFovStep * kFovSteps ?
+                kFovMin : draft.fov_percent + kFovStep;
+            break;
+        case 19: draft.fov_percent = app::Settings{}.fov_percent; break;
         }
     } else if (page == 1 && row == 0) {
         Cycle(draft.audio_output,{audio::kOutputAuto, audio::kOutputStereo, audio::kOutputSurround,
@@ -336,6 +362,7 @@ void ResetCategory() {
         draft.renderer = Available(defaults.renderer) ? defaults.renderer : app::Get().renderer;
         renderer_edited = draft.renderer != app::Get().renderer;
         draft.display_mode = defaults.display_mode; draft.width = defaults.width; draft.height = defaults.height;
+        draft.aspect_ratio = defaults.aspect_ratio; draft.fov_percent = defaults.fov_percent;
         draft.render_percent = defaults.render_percent; draft.aniso = defaults.aniso; draft.msaa = defaults.msaa;
         draft.vsync = defaults.vsync; draft.fps_cap = defaults.fps_cap; draft_fps = false;
         draft.pause_on_focus_loss = defaults.pause_on_focus_loss; draft.custom_textures = defaults.custom_textures;
@@ -373,13 +400,14 @@ void Publish() {
     next.active = opened;
     next.session = current_session;
     next.category = opened ? page : -1;
+    if (ViewPage()) next.fov_percent = draft.fov_percent;
     next.controls[0] = {page == 0 ? "Page " + std::to_string(subpage+1) + " of " + std::to_string(Pages()) :
         page == 2 ? "Mouse and keyboard" : "",false};
     if (page == 0 && show_page_buttons)
         next.controls[0].text = "LB Previous    " + next.controls[0].text + "    RB Next";
     for (int row = 0; row < 4; ++row) {
         auto text = RowText(row);
-        bool supported = page != 0 || subpage < 2 || row != 2 || SelectedRenderer() == app::Renderer::D3D12;
+        bool supported = true;
 #ifndef _WIN32
         if (page == 0 && subpage == 2 && row == 3) supported = false;  // Vulkan is fixed.
 #endif
@@ -398,8 +426,9 @@ void Publish() {
         const auto now = PreviewTicks();
         next.status = "Keep display changes? Reverting in " + std::to_string(now < preview_deadline ? (preview_deadline-now+999)/1000 : 0) + " seconds.";
     } else if (next.status.empty()) {
-        if (page == 0 && subpage == 2) next.status = "HD UI and custom shadow resolution require Direct3D 12.";
+        if (page == 0 && subpage == 2) next.status = "HD UI sharpens menus, text and the map at higher resolutions.";
         else if (page == 0 && subpage == 3) next.status = "Max LOD uses the finest available model. Apply changes in game.";
+        else if (ViewPage()) next.status = "Drag the slider or use Left and Right. 100% keeps the original gameplay view.";
         else if (page == 0) next.status = "Display refresh follows the monitor showing the game.";
         else if (page == 1) {
             if (draft.audio_output == audio::kOutputAuto)
@@ -413,7 +442,8 @@ void Publish() {
     }
     std::lock_guard lock(mailbox);
     if (force_publication || snapshot.session != next.session || snapshot.category != next.category ||
-        snapshot.active != next.active || snapshot.controls != next.controls || snapshot.input_rows != next.input_rows ||
+        snapshot.active != next.active || snapshot.fov_percent != next.fov_percent ||
+        snapshot.controls != next.controls || snapshot.input_rows != next.input_rows ||
         snapshot.status != next.status) {
         next.revision = snapshot.revision+1; snapshot = std::move(next);
     }
@@ -443,6 +473,10 @@ void CancelBinding() {
 uint64_t OpenPcSettings(int category) { return category >= 0 && category < 3 ? Enqueue({Request::Open,category}) : 0; }
 void ClosePcSettings(int category) { Enqueue({Request::Close,category}); }
 void QueuePcOption(PcOptionCommand command) { if (int(command)>=0 && int(command)<10) Enqueue({Request::Action,int(command)}); }
+void QueuePcFov(int tick, bool relative) {
+    if (relative ? tick == -1 || tick == 1 : tick >= 0 && tick <= kFovSteps)
+        Enqueue({relative ? Request::FovStep : Request::FovTick, tick});
+}
 void QueuePcControlRow(int row) {
     if (row >= 0 && row < int(std::tuple_size_v<decltype(PcOptionsSnapshot::input_rows)>)) Enqueue({Request::ControlRow,row});
 }
@@ -461,6 +495,13 @@ void UpdatePcSettings() {
         if (request.kind == Request::Open) { Open(request.value); current_session = request.session; force_publication = true; }
         else if (request.kind == Request::Close) { if (opened) Close(); force_publication = true; }
         else if (request.kind == Request::ControlRow) ChangeInputRow(request.value);
+        else if (request.kind == Request::FovTick || request.kind == Request::FovStep) {
+            if (!ViewPage() || preview || PcSettingsInputCaptured()) continue;
+            int tick = request.value;
+            if (request.kind == Request::FovStep) tick += (int(draft.fov_percent) - kFovMin) / kFovStep;
+            draft.fov_percent = kFovMin + kFovStep * std::clamp(tick, 0, kFovSteps);
+            status = "Select Apply to save changes.";
+        }
         else Act(PcOptionCommand(request.value));
     }
     if (preview && wait_for_apply_release && !(input::PollPhysical(0).buttons & input::kA))
@@ -471,7 +512,9 @@ void UpdatePcSettings() {
     if (opened && page == 0 && window_focused && !preview && !PcSettingsInputCaptured()) {
         const auto pad = input::PollPhysical(0);
         const auto shoulders = pad.buttons & (input::kLeftShoulder | input::kRightShoulder);
-        show_page_buttons = pad.connected;
+        // Follow the HUD's active device without disabling physical page controls.
+        show_page_buttons = pad.connected &&
+            (!pc_prompts.load(std::memory_order_relaxed) || input::KeyboardPort() < 0);
         if (pad.connected && paging_armed && pending.empty()) {
             if (shoulders == input::kLeftShoulder) Act(PcOptionCommand::Previous);
             if (shoulders == input::kRightShoulder) Act(PcOptionCommand::Next);

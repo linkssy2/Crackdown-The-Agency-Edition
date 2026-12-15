@@ -81,8 +81,10 @@ void TextureOptions(const State& s, const ShaderInfo& info, ShaderOptions& opt) 
     for (uint32_t i = 0; i < info.textures.size() && i < 32; i++) {
         uint32_t fetch[6];
         ReadFetch(s, info.textures[i].fetch, fetch);
-        const auto t = xenos::DecodeTextureFetch(fetch);
+        const auto t = xenos::DecodeTextureSampling(fetch);
         opt.flat[i] = FlatFetch(info.textures[i], t);
+        opt.stacked[i] = StackedFetch(info.textures[i], t);
+        opt.stack_filter[i] = uint8_t(t.vol_mag_filter | t.vol_min_filter << 1);
         opt.tex_bias[i] = xenos::SwizzledBiasedMask(t);
     }
 }

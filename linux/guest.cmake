@@ -5,7 +5,7 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES 
 endif()
 get_filename_component(crackdown_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(CRACKDOWN_DISC_SOURCE "${crackdown_root}/generated/game" CACHE PATH "Disc guest source")
-set(CRACKDOWN_TU6_SOURCE "${crackdown_root}/out/tests/tu6-map/guest" CACHE PATH "TU6 guest source")
+set(CRACKDOWN_TU6_SOURCE "${crackdown_root}/generated/tu6" CACHE PATH "TU6 guest source")
 set(CRACKDOWN_GUEST_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}" CACHE PATH "ELF guest output directory")
 
 function(crackdown_guest target name source entry update)
