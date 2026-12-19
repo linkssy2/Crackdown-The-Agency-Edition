@@ -85,6 +85,11 @@ bool SnapshotSpanUnchanged(const uint8_t* source, size_t bytes, uint64_t parent_
 uint64_t SnapshotFaults() noexcept;
 uint64_t SnapshotArmedPages() noexcept;
 
+// Opt in complete, single-view pages of a validated large-heap allocation.
+// Registration alone never certifies a snapshot. Clear before guest teardown.
+void RegisterSnapshotRange(uint32_t va, uint32_t bytes) noexcept;
+void ClearSnapshotRanges() noexcept;
+
 // Prevent a cache watch from re-protecting an OS output buffer before completion.
 class ScopedGuestWrite {
 public:
@@ -93,6 +98,7 @@ public:
     ScopedGuestWrite(const ScopedGuestWrite&) = delete;
     ScopedGuestWrite& operator=(const ScopedGuestWrite&) = delete;
     static bool Overlaps(uint32_t first_page, uint32_t end_page) noexcept; // under the watch lock
+    static bool OverlapsVirtual(uint32_t first, uint32_t end) noexcept; // guest byte addresses, same lock
 private:
     static ScopedGuestWrite* active_;
     ScopedGuestWrite* next_ = nullptr;

@@ -92,7 +92,7 @@ bool ResidentPart(uint32_t mesh) {
 
 void ChooseMesh(PPCContext& ctx, uint8_t* base, uint32_t model) {
     const uint32_t tier = uint32_t(ctx.r[7]);
-    if (!tier || tier > 4 || crackdown::DistantLodLevel() != 2 || !base || !VerifiedCharacters()) return;
+    if (!tier || tier > 4 || crackdown::DistantNpcLevel() != 2 || !base || !VerifiedCharacters()) return;
     const uint32_t skin = CharacterSkin(model);
     if (!skin || skin != uint32_t(ctx.r[25])) return;
 
@@ -156,12 +156,12 @@ void ChooseCharacterMeshAlternate(PPCContext& ctx, uint8_t* base) {
 void ChooseCharacterAnimation(PPCContext& ctx, uint8_t* base) {
     // Tiers 3 and 4 share clip advancement and root-motion flags. Tier 3
     // also samples the secondary pose and blends it with the primary.
-    if (uint32_t(ctx.r[4]) == 4 && crackdown::DistantLodLevel() == 2 && base && VerifiedCharacters() &&
+    if (uint32_t(ctx.r[4]) == 4 && crackdown::DistantNpcLevel() == 2 && base && VerifiedCharacters() &&
         ActiveCharacter(uint32_t(ctx.r[31]), 4)) ctx.r[4] = 3;
 }
 
 void FinishCharacterPose(PPCContext& ctx, uint8_t* base) {
-    if (crackdown::DistantLodLevel() != 2 || !base || !VerifiedCharacters()) return;
+    if (crackdown::DistantNpcLevel() != 2 || !base || !VerifiedCharacters()) return;
     const auto anim = uint32_t(ctx.r[31]), sp = uint32_t(ctx.r[1]);
     const auto offset = ImageValue(0x19A0, 0x11D0), tierOffset = ImageValue(0x234B, 0x1B9D) - offset;
     if (anim < offset || !Backed(anim, tierOffset + 1)) return;

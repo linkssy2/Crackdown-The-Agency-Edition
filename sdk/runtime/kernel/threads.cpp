@@ -38,6 +38,7 @@ constexpr uint32_t kPcrCurrentThread = 0x100;
 constexpr uint32_t kPcrProcessor = 0x10C;
 constexpr uint32_t kKthreadSize = 0x400;
 constexpr uint32_t kKthreadId = 0x14C;
+constexpr uint32_t kKthreadIrpList = 0x154;
 constexpr uint8_t kThreadObject = 6;
 
 constexpr uint32_t kMinStack = 0x10000;
@@ -66,6 +67,11 @@ void SetupGuestBlocks(Thread& t, uint32_t stack_size) {
     W8(t.pcr + kPcrProcessor, t.processor);
     W8(t.kthread, kThreadObject);
     W32(t.kthread + kKthreadId, t.id);
+    // The guest polls this LIST_ENTRY during thread shutdown. An empty
+    // pending-I/O list points back to its head in both directions.
+    const uint32_t head = t.kthread + kKthreadIrpList;
+    W32(head, head);
+    W32(head + 4, head);
 }
 
 void InitContext(Thread& t, PPCContext& ctx) {

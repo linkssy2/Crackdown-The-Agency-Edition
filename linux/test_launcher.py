@@ -40,6 +40,12 @@ class LaunchTests(unittest.TestCase):
         guard.start()
         self.addCleanup(guard.stop)
 
+    def test_incremental_update_blocks_stale_game_build(self):
+        (self.root / "support").mkdir()
+        (self.root / "support/.prepare-required").touch()
+        with self.assertRaisesRegex(ValueError, "Prepare from assets"):
+            launcher.prepare(self.root, self.opts)
+
     def test_native_mod_dispatch(self):
         import mods
         with patch.object(mods, "perform", return_value="enabled|ready") as action:

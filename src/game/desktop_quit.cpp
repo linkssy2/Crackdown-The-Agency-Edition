@@ -1,4 +1,7 @@
 #include "../common/title_update.h"
+#include "../common/native_menu_assets.h"
+#include "../common/cheats.h"
+#include "native_options.h"
 #include "kernel/kernel.h"
 #include <bit>
 
@@ -60,6 +63,10 @@ bool ConstructorFrame(const PPCContext& ctx) {
     return Readable(sp - 1024, 1028) && R32(sp) == sp + size;
 }
 
+bool MenuScene(uint32_t scene) {
+    return Readable(scene, 364) && R32(scene) == ImageValue(0x820E691C, 0x820F10F4);
+}
+
 uint32_t ActiveScene() {
     const uint32_t slot = crackdown::SceneManagerSlot();
     if (!Readable(slot, 4)) return 0;
@@ -70,7 +77,7 @@ uint32_t ActiveScene() {
         !Readable(end - 4, 4)) return 0;
     const uint32_t scene = R32(end - 4);
     // 82677B2C (TU6 826F3FE4) stores the second tab's controller at scene + 172.
-    return Readable(scene, 364) && R32(scene) == ImageValue(0x820E691C, 0x820F10F4) ? scene : 0;
+    return MenuScene(scene) ? scene : 0;
 }
 
 template<size_t N>
@@ -101,7 +108,9 @@ void EnableDesktopQuit(PPCContext& ctx, uint8_t* base) {
 void HideFrontDownloads(PPCContext& ctx, uint8_t* base) {
     // The same tab is constructed at the front end and during pause.
     // Only the desktop quit hooks depend on the absence of a running game.
-    if (!MenuContext(base) || !ConstructorFrame(ctx)) return;
+    const uint32_t state = MenuContext(base);
+    if (!state || !ConstructorFrame(ctx)) return;
+    if (!R32(state + 12)) crackdown::new_campaign = true;
     if (tu6) {
         if (R32(0x826F4EAC) != 0x917F0028 || R32(0x826F4FB4) != 0x817F0028 ||
             R32(0x826F4FBC) != 0x4802E14D || R32(0x826F50B0) != 0x38A0036D ||
@@ -115,6 +124,26 @@ void HideFrontDownloads(PPCContext& ctx, uint8_t* base) {
     const uint32_t campaign = ButtonHandle(page, 24), trials = ButtonHandle(page, 28);
     const uint32_t dlc = ButtonHandle(page, ImageValue(32, 40));
     if (!campaign || !trials || !dlc || ctx.r[3] != dlc) return;
+    // This row already has authored navigation, hit testing and focus hints in
+    // both menus. The same asset guard enables interception of its press.
+    if (crackdown::NativeMenuAssetsReady() &&
+        R32(ImageValue(0x82678C40, 0x826F5728)) == 0x7D8802A6 &&
+        R32(ImageValue(0x82678C68, 0x826F5750)) == ImageValue(0x38800043, 0x38800048) &&
+        R32(ImageValue(0x82678C6C, 0x826F5754)) == ImageValue(0x4BFAFCAD, 0x4BFA666D) &&
+        kernel::LoadedImage().Contains(ImageValue(0x826EF040, 0x827782A8), 4) &&
+        R32(ImageValue(0x826EEFF0, 0x82778258)) == 0xFFE00890 &&
+        R32(ImageValue(0x826EEFF8, 0x82778260)) == 0xFFC01090 &&
+        R32(ImageValue(0x826EF000, 0x82778268)) == 0x807E0000 &&
+        R32(ImageValue(0x826EF040, 0x827782A8)) == ImageValue(0x4BFE2121, 0x4BFE2311)) {
+        PPCContext call = ctx;
+        call.r[1] = sp - 160;
+        kernel::W32(sp - 160, sp);
+        PutText(sp - 64, u"Cheats");
+        if (int32_t(kernel::CallGuest(call, ImageValue(0x8269BA98, 0x827232D8), {dlc, sp - 64})) >= 0) {
+            ctx.r[4] = 1;
+            return;
+        }
+    }
     // Bottom to top. TU6 optionally inserts CheatMode and StreetRacing.
     // Move the controls themselves so XUI hit testing follows the buttons.
     uint32_t rows[5] = {dlc};
@@ -159,6 +188,11 @@ void HideFrontDownloads(PPCContext& ctx, uint8_t* base) {
     ctx.r[4] = 0; // Keep SetEnable. Native navigation skips hidden rows at 826DFB74.
 }
 
+bool IsCheatButton(uint32_t scene, uint32_t handle) {
+    return scene && handle && scene == ActiveScene() &&
+        handle == ButtonHandle(R32(scene + 172), ImageValue(32, 40)) && MenuContext(kernel::g_base);
+}
+
 bool ActivateDesktopQuit(PPCContext& ctx, uint8_t* base) {
     if (!FrontEnd(base)) return false;
     const uint32_t scene = ActiveScene();
@@ -172,15 +206,21 @@ bool DesktopQuitHint(PPCContext& ctx, uint8_t* base) {
     // TU6 passes the string table in r3 and the hint ID in r4. The alternate
     // Quit hint (2064) uses the same control and branch at 826F4FE4.
     const auto id = ctx.r[tu6 ? 4 : 3];
-    if ((id != 878 && !(tu6 && id == 2064)) || !ctx.r[29] || !FrontEnd(base) ||
+    const bool cheats = id == 877 && crackdown::NativeMenuAssetsReady();
+    if (cheats ? !MenuContext(base) : ((id != 878 && !(tu6 && id == 2064)) || !FrontEnd(base))) return false;
+    if (!ctx.r[29] ||
         R32(ImageValue(0x8265DBF8, 0x826D7A68)) != ImageValue(0x4BD24331, 0x4BCEA1F9) ||
         ctx.r[1] < mem::kStackBase || ctx.r[1] > mem::kStackEnd - 304 || (ctx.r[1] & 15)) return false;
-    const uint32_t scene = ActiveScene(), sp = uint32_t(ctx.r[1]);
-    if (!scene || ctx.r[28] != scene + 272 || ctx.r[29] != ButtonHandle(R32(scene + 172), 16) ||
+    // On Back, XUI restores the parent hint before removing the child scene.
+    // Validate the hint owner directly. Presses still require the active scene.
+    const uint32_t scene = cheats ? uint32_t(ctx.r[28]) - 272 : ActiveScene(), sp = uint32_t(ctx.r[1]);
+    if (!MenuScene(scene) || ctx.r[28] != scene + 272 ||
+        ctx.r[29] != ButtonHandle(R32(scene + 172), cheats ? ImageValue(32, 40) : 16) ||
         !Readable(sp, 304) || R32(sp) != sp + 304) return false;
     // This branch constructs its string at +176. The two other branches'
     // temporaries at +112 and +144 are dead here, up to the copy at 8265DC04.
-    PutText(sp + 112, u"Exit Crackdown to the desktop");
+    if (cheats) PutText(sp + 112, u"Toggle offline Agent powers");
+    else PutText(sp + 112, u"Exit Crackdown to the desktop");
     ctx.r[3] = sp + 112;
     return true;
 }

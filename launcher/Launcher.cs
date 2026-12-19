@@ -37,7 +37,8 @@ namespace PacificCity
         long lastInput;
         string log;
         string current = "Home", problem;
-        string modAction, modOperation;
+        string modAction, modOperation, updateTag;
+        bool updating;
         bool running, playing, loading, started, checking, inputsReady;
         bool NeedsInstall { get { return portable && problem != null; } }
         Button selection;
@@ -145,6 +146,7 @@ namespace PacificCity
                 UpdateMotion();
             };
             Window.Deactivated += delegate { UpdateMotion(); };
+            Window.Closing += (sender, e) => { if (updating) e.Cancel = true; };
             SystemParameters.StaticPropertyChanged += EnvironmentChanged;
             Window.Closed += delegate
             {
@@ -337,6 +339,7 @@ namespace PacificCity
 
         internal void Navigate(string page)
         {
+            if (updating) return;
             bool main = page == "Home";
             var home = Find<Grid>("Home");
             var panel = Find<Grid>("Panel");
@@ -385,7 +388,7 @@ namespace PacificCity
         void ShowStatus()
         {
             UpdateController();
-            string status = running ? "Game running" : modOperation != null ? modOperation :
+            string status = updating ? "Updating Crackdown" : running ? "Game running" : modOperation != null ? modOperation :
                             loading ? "Preparing files" : checking ? "Checking files" :
                             NeedsInstall ? (inputsReady ? "Ready to install" : "Setup required") : problem != null ? "Check game files" :
                             diagnostic.IsChecked == true ? "Diagnostic run ready" : "Ready to play";
@@ -600,22 +603,59 @@ namespace PacificCity
         async void CheckUpdates()
         {
             var button = Key("CheckUpdates");
+            if (!button.IsEnabled) return;
             var result = Find<TextBox>("UpdateResult");
             button.IsEnabled = false;
             result.Visibility = Visibility.Visible;
             result.Foreground = Cyan;
-            result.Text = "Checking for updates…";
+            bool restart = false;
             try
             {
-                result.Text = await Runtime.RunHelper(Runtime.UpdateStart(root), timeout: 20000)
-                    ?? "No update information received. Try again.";
+                if (updateTag == null)
+                {
+                    result.Text = "Checking for updates…";
+                    string message = await Runtime.RunHelper(Runtime.UpdateStart(root), timeout: 20000)
+                        ?? "No update information received. Try again.";
+                    if (message.StartsWith("update|", StringComparison.Ordinal))
+                    {
+                        updateTag = message.Substring(7);
+                        message = "Close the game first. Reuses unchanged files and removes obsolete package files. Keeps saves, settings, mods and assets. Run Prepare files if prompted.";
+                    }
+                    result.Text = message;
+                    return;
+                }
+                if (loading || checking || modOperation != null || Runtime.IsRunning())
+                    throw new InvalidOperationException("Close Crackdown and wait for other launcher tasks to finish before updating.");
+                string tag = updateTag;
+                updateTag = null;
+                loading = updating = true;
+                Window.IsEnabled = false;
+                ShowStatus();
+                result.Text = "Checking installed files…";
+                string action = await Runtime.RunHelper(Runtime.InstallUpdateStart(root, tag), text => result.Text = text);
+                if (action != "restart") throw new InvalidDataException("The updater did not confirm the restart. Please try again.");
+                restart = true;
             }
             catch (Exception error)
             {
                 result.Foreground = Brushes.Orange;
                 result.Text = error.Message;
             }
-            finally { button.IsEnabled = true; }
+            finally
+            {
+                if (updating)
+                {
+                    loading = updating = false;
+                    Window.IsEnabled = true;
+                    ShowStatus();
+                }
+                var caption = updateTag == null ? "Check for updates" : "Install " + updateTag + " and restart launcher";
+                Find<TextBlock>("UpdateCaption").Text = caption;
+                System.Windows.Automation.AutomationProperties.SetName(button, caption);
+                button.ToolTip = updateTag == null ? "Check GitHub for a newer version of The Agency Edition" : caption;
+                button.IsEnabled = true;
+            }
+            if (restart) Window.Close();
         }
 
         void Open(string path)

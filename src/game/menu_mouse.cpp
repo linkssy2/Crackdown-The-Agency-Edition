@@ -210,6 +210,14 @@ struct NativeUi {
         }
         return -1;
     }
+    bool SelectOnClick(uint32_t handle) {
+        // Contrast and Small Speaker Mode commit on focus. Other radio groups
+        // (including subtitles) use the same child IDs, so match their parent.
+        constexpr std::array<std::u16string_view, 2> groups = {u"preset", u"speakerChoices"};
+        if (!action_classes[2] || !Invoke(0x826DDE80, {handle, action_classes[2]})) return false;
+        const uint32_t parent = Link(handle, 0x826E18B8);
+        return parent && IdIndex(parent, groups) >= 0;
+    }
     uint32_t ActiveTabPage(uint32_t parent) {
         const uint32_t tab = Invoke(0x826DDE80, {parent, R32(crackdown::ImageValue(0x835AABAC, 0x835D235C))});
         if (!Readable(tab, 0x14) || (R32(tab + 4) & 4) ||
@@ -611,6 +619,17 @@ void UpdateNativeMenuMouse(PPCContext& ctx, uint8_t* base) {
                     pressed = 0; break;
                 }
             }
+        }
+        if (!list.list && ui.SelectOnClick(hit.handle)) {
+            using Action = crackdown::MenuMouseAction;
+            if (event.action == Action::Down) {
+                pressed = hit.handle;
+                pressed_list = 0;
+                pressed_index = -1;
+            }
+            // Only a complete click on the same button may reach SetFocus and Press.
+            if (event.action != Action::Up) continue;
+            if (pressed != hit.handle) { pressed = 0; continue; }
         }
         // Native SetFocus replays loss/gain notifications even for the same handle.
         if (!ui.Invoke(0x826E0418, {hit.handle})) ui.Invoke(0x826DF800, {hit.handle, 0});

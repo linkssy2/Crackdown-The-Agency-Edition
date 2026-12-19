@@ -83,6 +83,21 @@ class PortableTests(unittest.TestCase):
     def prepare(self):
         backend.install(self.root, self.args, self.messages.append)
 
+    def test_update_requires_successful_prepare_before_launch(self):
+        pending = self.root / backend.PENDING
+        pending.parent.mkdir(exist_ok=True)
+        pending.write_bytes(b"Prepare game files after updating.\n")
+        self.assertFalse(backend.prepared_build(self.root))
+        with self.assertRaisesRegex(ValueError, "finish updating"):
+            backend.launch(self.root, True, ())
+        self.runtime.side_effect = ValueError("build failed")
+        with self.assertRaisesRegex(ValueError, "build failed"):
+            self.prepare()
+        self.assertTrue(pending.exists())
+        self.runtime.side_effect = None
+        self.prepare()
+        self.assertFalse(pending.exists())
+
     def write_zip(self, path, entries, compression=zipfile.ZIP_DEFLATED):
         with zipfile.ZipFile(path, "w", compression=compression) as archive:
             for name, data in entries.items():

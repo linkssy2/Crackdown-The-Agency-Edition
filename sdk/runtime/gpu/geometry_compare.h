@@ -122,7 +122,7 @@ public:
         }
     }
     bool Early() const { return early_; }
-    void Present(CaptureSpanCache& cache, bool supported) {
+    void Present(CaptureSpanCache& cache, bool supported, bool mapped_city = false) {
         if (!request_ && !active_) return;
         if (!supported || watch_.mismatches) {
             SetMode(cache, false);
@@ -133,7 +133,7 @@ public:
             return;
         }
         // Bound protection work even in the first frame after a large streaming change.
-        watch_.arm_pages = 128;
+        watch_.arm_pages = mapped_city && static_on_ && !request_ ? 1024 : 128;
         if (bypass_static_ || static_stats_) {
             const bool next = !bypass_static_ || WaitForSingleObject(bypass_static_, 0) == WAIT_TIMEOUT;
             if (++static_frames_ == 300 || static_on_ != next) {

@@ -1,4 +1,7 @@
 #include "../common/title_update.h"
+#include "../common/cheats.h"
+#include "../common/rexliveless.h"
+#include "distant_layout.h"
 #include "cpu/ppc_context.h"
 #include "cpu/ppc_ops.h"
 #include "kernel/memory.h"
@@ -78,6 +81,36 @@ uint32_t ActiveCharacter(const uint8_t* base, uint32_t player) {
     return character;
 }
 
+void UpdateAgentCheats(uint8_t* base, uint32_t character) {
+    using namespace crackdown;
+    static AgentCheats agent;
+    const auto requested = cheat_choices.load(std::memory_order_relaxed);
+    if (!requested && !agent.granted) return;
+    if (new_campaign.exchange(false)) agent = {};
+    // Native SetGodMode / SetInfiniteAmmo and the damage and ammo consumers.
+    static const bool supported = DistantLayoutMatches({
+        {0x8213EE08, 0x8214F3C0, 0x8943234E, 0x89431BA0},
+        {0x8213EE10, 0x8214F3C8, 0x516A2EB4},
+        {0x8213EE14, 0x8214F3CC, 0x9943234E, 0x99431BA0},
+        {0x8213EE28, 0x8214F3E0, 0x516A26F6},
+        {0x8213EE2C, 0x8214F3E4, 0x9943234E, 0x99431BA0},
+        {0x822A38EC, 0x822CC524, 0x897A234E, 0x897B1BA0},
+        {0x822A38F0, 0x822CC528, 0x556B06B4},
+        {0x82310530, 0x82343534, 0x894A234E, 0x894A1BA0},
+        {0x82310534, 0x82343538, 0x554A06F6}});
+    const uint32_t offset = ImageValue(0x234E, 0x1BA0);
+    const uint32_t coop = ImageValue(0x82DE3EA8, 0x82E7B344), replay = ImageValue(0x82DE3F90, 0x82E7B43C);
+    if (!supported || character > UINT32_MAX - offset || !Readable(character + offset, 1)) return;
+    const bool solo = Readable(coop, 4) && !Word(base, coop) && Readable(replay, 4) &&
+        Word(base, replay) != 2 && Word(base, replay) != 4 && OfflineProfile();
+    auto& flags = base[character + offset];
+    const auto next = agent.Update(character, flags, solo ? requested : 0);
+    if (flags != next) {
+        flags = next;
+        LOGR("Agent cheats: offline=%d requested=%02X granted=%02X", solo, requested, agent.granted);
+    }
+}
+
 // Final native angles, after controller acceleration and camera-mode calculations.
 // Positive native turn is left; positive pitch is up. Raw mouse X/Y are right/down.
 // Keep the original tuning limits and the final native yaw setter / pitch-inhibit branch.
@@ -130,6 +163,7 @@ void UpdateGameplayInputContext(PPCContext& ctx, uint8_t* base) {
         if (uint32_t(ctx.r[27]) == mouse_camera::vehicle_filter.key.player) mouse_camera::vehicle_filter = {};
         return;
     }
+    mouse_camera::UpdateAgentCheats(base, character);
     // The original update selects the vehicle path with bit0x10. Its input routine824F7B58
     // requires bit0x08 as well before reading accelerate/brake; passengers are not drivers.
     const bool driving = (base[character + ImageValue(0x1551, 0xD91)] & 0x18) == 0x18;

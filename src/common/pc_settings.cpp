@@ -143,6 +143,10 @@ void Persist() {
     if (app::Save(&error, renderer_edited)) {
         renderer_edited = false;
         status = "Settings saved.";
+        // The saloon and van meshes come from an archive mounted only at startup.
+        const auto max_traffic = [](const GraphicsQuality& q) { return q.distant_cars == 2 && q.view_distance == 2; };
+        if (!CityDetailExperiment() && max_traffic(previous_quality) != max_traffic(saved_quality))
+            status += " Restart to update distant saloons and vans.";
         LOGR("PC settings: saved");
     } else {
         RestorePrevious();
@@ -217,13 +221,17 @@ void Open(int selected) {
 #endif
     EnumerateResolutions();
 }
-int Pages() { return page == 0 ? 5 : 1; }
-bool ViewPage() { return opened && page == 0 && subpage == 4; }
+int Pages() { return page == 0 ? 6 : 1; }
+bool ViewPage() { return opened && page == 0 && subpage == 5; }
 template<class T, size_t N> void Cycle(T& value, const T (&values)[N]) {
     auto found = std::find(std::begin(values), std::end(values), value);
     value = found == std::end(values) || ++found == std::end(values) ? values[0] : *found;
 }
 std::string OnOff(bool value) { return value ? "On" : "Off"; }
+std::string DistantDetail(uint32_t level) {
+    if (CityDetailExperiment()) return "City test";
+    return level == 2 ? "Max" : level == 1 ? "Extended" : "Original";
+}
 std::string Resolution(app::Mode mode) {
     return mode.width ? std::to_string(mode.width) + " x " + std::to_string(mode.height) : "Desktop";
 }
@@ -246,24 +254,27 @@ std::string RowText(int row) {
         case 9: return "Custom textures: " + OnOff(draft.custom_textures);
         case 10: return "HD UI: " + OnOff(draft_quality.hd_ui);
         case 11: return std::string("Renderer: ") + app::RendererName(SelectedRenderer());
-        case 12: return std::string("Distant LOD: ") +
-            (draft_quality.distant_lod == 2 ? "Max" : draft_quality.distant_lod == 1 ? "Extended" : "Original");
-        case 13: return std::string("View distance: ") +
+        case 12: return "Distant Terrain: " + DistantDetail(draft_quality.distant_terrain);
+        case 13: return "Distant Cars: " + DistantDetail(draft_quality.distant_cars);
+        case 14: return "Distant NPCs: " + DistantDetail(draft_quality.distant_npcs);
+        case 15:
+            if (CityDetailExperiment()) return "View distance: City test";
+            return std::string("View distance: ") +
             (draft_quality.view_distance == 2 ? "Max" : draft_quality.view_distance == 1 ? "1.5x" : "Original");
-        case 14: return "Shadow resolution: " + (draft_quality.shadow_resolution ?
+        case 16: return "Shadow resolution: " + (draft_quality.shadow_resolution ?
                 std::to_string(draft_quality.shadow_resolution) : std::string("Automatic"));
-        case 15: return std::string("Texture sharpness: ") + (draft_quality.texture_sharpness == 1 ?
+        case 17: return std::string("Texture sharpness: ") + (draft_quality.texture_sharpness == 1 ?
             "Sharper" : draft_quality.texture_sharpness == 2 ? "Softer" : "Original");
-        case 16:
+        case 20:
             switch (draft.aspect_ratio) {
             case app::AspectRatio::Display: return "Aspect ratio: Match display";
             case app::AspectRatio::Ratio21x9: return "Aspect ratio: 21:9";
             case app::AspectRatio::Ratio32x9: return "Aspect ratio: 32:9";
             default: return "Aspect ratio: Original 16:9";
             }
-        case 17: return "Field of view: " + std::to_string(draft.fov_percent) + "%";
-        case 18: return " "; // The host draws the ticks and thumb inside this native focus target.
-        case 19: return "Reset field of view";
+        case 21: return "Field of view: " + std::to_string(draft.fov_percent) + "%";
+        case 22: return " "; // The host draws the ticks and thumb inside this native focus target.
+        case 23: return "Reset field of view";
         }
     } else if (page == 1 && row == 0) {
         constexpr const char* outputs[] = {"Automatic","Stereo","5.1 surround","Mono","7.1 surround"};
@@ -330,22 +341,24 @@ void ChangeRow(int row) {
 #endif
             return;
         }
-        case 12: Cycle(draft_quality.distant_lod,{0u,1u,2u}); break;
-        case 13: Cycle(draft_quality.view_distance,{0u,1u,2u}); break;
-        case 14:
+        case 12: if (!CityDetailExperiment()) Cycle(draft_quality.distant_terrain,{0u,1u,2u}); break;
+        case 13: if (!CityDetailExperiment()) Cycle(draft_quality.distant_cars,{0u,2u}); break;
+        case 14: if (!CityDetailExperiment()) Cycle(draft_quality.distant_npcs,{0u,2u}); break;
+        case 15: if (!CityDetailExperiment()) Cycle(draft_quality.view_distance,{0u,1u,2u}); break;
+        case 16:
             Cycle(draft_quality.shadow_resolution,{0u,512u,1024u,2048u,4096u});
             break;
-        case 15: Cycle(draft_quality.texture_sharpness,{0u,1u,2u}); break;
-        case 16:
+        case 17: Cycle(draft_quality.texture_sharpness,{0u,1u,2u}); break;
+        case 20:
             Cycle(draft.aspect_ratio, {app::AspectRatio::Original, app::AspectRatio::Display,
                                        app::AspectRatio::Ratio21x9, app::AspectRatio::Ratio32x9});
             status = "Apply to preview the aspect ratio for 15 seconds.";
             return;
-        case 17: case 18:
+        case 21: case 22:
             draft.fov_percent = draft.fov_percent >= kFovMin + kFovStep * kFovSteps ?
                 kFovMin : draft.fov_percent + kFovStep;
             break;
-        case 19: draft.fov_percent = app::Settings{}.fov_percent; break;
+        case 23: draft.fov_percent = app::Settings{}.fov_percent; break;
         }
     } else if (page == 1 && row == 0) {
         Cycle(draft.audio_output,{audio::kOutputAuto, audio::kOutputStereo, audio::kOutputSurround,
@@ -427,7 +440,8 @@ void Publish() {
         next.status = "Keep display changes? Reverting in " + std::to_string(now < preview_deadline ? (preview_deadline-now+999)/1000 : 0) + " seconds.";
     } else if (next.status.empty()) {
         if (page == 0 && subpage == 2) next.status = "HD UI sharpens menus, text and the map at higher resolutions.";
-        else if (page == 0 && subpage == 3) next.status = "Max LOD uses the finest available model. Apply changes in game.";
+        else if (page == 0 && subpage == 3) next.status = "Set distant detail separately for scenery, cars and people.";
+        else if (page == 0 && subpage == 4) next.status = "Higher shadow resolutions use more video memory.";
         else if (ViewPage()) next.status = "Drag the slider or use Left and Right. 100% keeps the original gameplay view.";
         else if (page == 0) next.status = "Display refresh follows the monitor showing the game.";
         else if (page == 1) {

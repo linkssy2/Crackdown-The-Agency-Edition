@@ -12,6 +12,13 @@ at = 0x826A78D8
 call = "SkipPacedNativeDelay"
 regs = ["r3"]
 
+# TU6 825C9D6C. Enter the game's own collection branch while city work can overlap.
+[[hook]]
+at = 0x8255F6AC
+call = "CollectLuaAtFrameBoundary"
+regs = ["r3", "r10", "r11"]
+on_true = 0x8255F6B4
+
 # Before both the stack copy and main update call; query hook is only its locked path.
 [[hook]]
 at = 0x826A7768

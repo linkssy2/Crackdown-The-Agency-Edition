@@ -10,6 +10,9 @@
 
 namespace kernel::preload {
 
+// Optional title preparation after mounts are live and before guest threads.
+inline void (*on_mounted)(uint64_t available) = nullptr;
+
 constexpr uint64_t kMiB = 1024 * 1024;
 constexpr size_t kScratchSize = kMiB;
 constexpr uint64_t kReserve = 512 * kMiB;

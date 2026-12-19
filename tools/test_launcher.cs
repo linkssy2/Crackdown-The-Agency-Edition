@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace PacificCity
 {
@@ -27,6 +28,65 @@ namespace PacificCity
             var png = new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(frame));
             using (var output = File.Create(file)) png.Save(output);
+        }
+
+        static void UpdateFixture(Launcher ui, string root)
+        {
+            var helper = Runtime.UpdateStart(root).FileName;
+            var button = ui.Find<Button>("CheckUpdates");
+            var label = ui.Find<TextBlock>("UpdateCaption");
+            var result = ui.Find<TextBox>("UpdateResult");
+            var window = ui.Window;
+            Directory.CreateDirectory(Path.GetDirectoryName(helper));
+            try
+            {
+                File.Copy(typeof(LauncherTests).Assembly.Location, helper);
+                ui.Navigate("Options");
+                foreach (string bad in new[] { "", "v1.2 --wait-pid 3", "0.1.4\n", "1/2" })
+                {
+                    bool rejected = false;
+                    try { Runtime.InstallUpdateStart(root, bad); }
+                    catch (InvalidDataException) { rejected = true; }
+                    Check(rejected, "unexpected update tag accepted");
+                }
+                Action click = () =>
+                {
+                    window.Dispatcher.Invoke(DispatcherPriority.Background, new Action(() =>
+                    {
+                        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if (window.IsEnabled) return;
+                        ui.Navigate("Home");
+                        window.Close();
+                        Check(window.IsVisible && button.IsVisible, "update allowed navigation or premature close");
+                    }));
+                    var timeout = DateTime.UtcNow.AddSeconds(10);
+                    while (window.IsVisible && !button.IsEnabled)
+                    {
+                        Check(DateTime.UtcNow < timeout, "update helper timed out");
+                        window.Dispatcher.Invoke(DispatcherPriority.Background, new Action(() => { }));
+                        System.Threading.Thread.Sleep(5);
+                    }
+                };
+                click();
+                window.UpdateLayout();
+                Check(window.IsVisible && label.Text == "Install v0.1.4 and restart launcher" &&
+                    result.Text.Contains("saves, settings, mods and assets"), "update check started an install or omitted confirmation");
+                Check(result.ExtentHeight <= result.ViewportHeight, "update confirmation clipped");
+                click();
+                Check(window.IsVisible && window.IsEnabled && result.Text == "Download failed" &&
+                    label.Text == "Check for updates", "failed update did not return to Settings");
+                File.WriteAllText(Path.Combine(root, "allow-restart"), "");
+                click();
+                click();
+                Check(!window.IsVisible, "launcher did not close after successful update handoff");
+            }
+            finally
+            {
+                File.Delete(Path.Combine(root, "allow-restart"));
+                File.Delete(helper);
+                foreach (string sub in new[] { @"support\payload\python", @"support\payload", "support" })
+                    Directory.Delete(Path.Combine(root, sub));
+            }
         }
 
         static int ControllerFixture()
@@ -153,12 +213,13 @@ namespace PacificCity
                     ui.DuplicateInput(Key.Return, false, true) && !ui.DuplicateInput(Key.Return, false),
                     "keyboard-first activation");
                 Check(!Directory.EnumerateFileSystemEntries(Path.Combine(root, "game")).Any(), "unexpected game data");
-                Console.WriteLine("PASS isolated launcher navigation, Mods, keyboard focus, neutral and hold, toggles, Back, inactive actions and duplicate input.");
+                UpdateFixture(ui, root);
+                Console.WriteLine("PASS isolated launcher navigation, Mods, keyboard focus, neutral and hold, toggles, Back, inactive actions, duplicate input, update confirmation, retry and restart.");
                 return 0;
             }
             finally
             {
-                ui.Window.Close();
+                if (ui.Window.IsVisible) ui.Window.Close();
                 app.Shutdown();
                 if (Directory.Exists(Path.Combine(root, "launcher")))
                 {
@@ -224,6 +285,22 @@ namespace PacificCity
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length >= 2 && args[0] == "-B")
+            {
+                if (args[1] == @"support\payload\check_updates.py")
+                {
+                    Console.WriteLine("update|v0.1.4");
+                    return 0;
+                }
+                int pid;
+                if (args.Length != 6 || args[1] != @"support\payload\incremental.py" || args[2] != "--install" ||
+                    args[3] != "v0.1.4" || args[4] != "--wait-pid" || !Int32.TryParse(args[5], out pid) || pid <= 0)
+                    return 2;
+                Console.WriteLine("progress 0.5 Installing update");
+                if (!File.Exists("allow-restart")) { Console.Error.WriteLine("Download failed"); return 1; }
+                Console.WriteLine("restart");
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--fixture-scan")
             {
                 Console.WriteLine("asset update ready\nasset dlc1 missing\nasset dlc2 invalid\nasset game multiple\nasset build missing");

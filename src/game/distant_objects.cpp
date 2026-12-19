@@ -121,7 +121,7 @@ void ScaleTreeFadeEnd(PPCContext& ctx, uint8_t*) {
 }
 
 void ChooseDistantTreeLod(PPCContext& ctx, uint8_t* base) {
-    const unsigned quality = crackdown::DistantLodLevel();
+    const unsigned quality = crackdown::DistantTerrainLevel();
     const double native = ctx.f[1];
     if (!quality || !(native > 0.0 && native < 1.0) || !base || !ObjectLayoutMatches()) return;
     const auto tree = static_cast<uint32_t>(ctx.r[31]);
@@ -150,7 +150,7 @@ void Promote(uint64_t& selected, unsigned resident, unsigned quality) {
 }
 
 void ChooseDistantObjectLod(PPCContext& ctx, uint8_t* base) {
-    const unsigned quality = crackdown::DistantLodLevel();
+    const unsigned quality = crackdown::DistantTerrainLevel();
     if (!quality || !ObjectLayoutMatches() || !base) return;
     const auto slot = static_cast<uint32_t>(ctx.r[30]);
     if (!slot || slot > UINT32_MAX - 802 || !mem::IsCommitted(slot + 802)) return;

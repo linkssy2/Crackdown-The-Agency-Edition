@@ -1,0 +1,450 @@
+"""Apply a verified standalone release without downloading the whole package."""
+import argparse
+from contextlib import contextmanager
+from hashlib import sha256
+from http.client import HTTPException, HTTPSConnection
+import json
+import os
+from pathlib import Path, PureWindowsPath
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+import zlib
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from check_updates import latest_release, release_info, update_index, version
+
+REPO = "linkssy2/Crackdown-The-Agency-Edition"
+PLATFORM = "Windows" if os.name == "nt" else "Linux"
+PAYLOAD = "support/payload/" if os.name == "nt" else "payload/"
+ROOT = HERE.parent.parent if HERE.parent.name == "support" and HERE.name == "payload" else HERE.parent
+SUMS = "support/SHA256SUMS"
+PREPARE = "support/.prepare-required"
+EXECUTABLES = {"Crackdown", "Crackdown.sh", "linux/recomplauncher.sh",
+               "compiler/xex_recomp", "compiler/clang++", "compiler/ld.lld"}
+LIMIT = 1 << 20
+
+
+class RollbackError(RuntimeError):
+    """The staged backups are still needed for recovery."""
+
+
+def require(ok, message="Invalid update metadata. Check for updates again."):
+    if not ok:
+        raise ValueError(message)
+
+
+def progress(value, message):
+    print(f"progress {value:.3f} {message}", flush=True)
+
+
+@contextmanager
+def download(path, size, span=None):
+    """Accept only the requested bytes, including after the release storage redirect."""
+    host = "github.com"
+    headers = {"User-Agent": "AgencyEdition", "Accept-Encoding": "identity"}
+    if span:
+        first, count = span
+        last = first + count - 1
+        headers["Range"] = f"bytes={first}-{last}"
+    for attempt in range(2):
+        client = HTTPSConnection(host, timeout=20)
+        try:
+            client.request("GET", path, headers=headers)
+            response = client.getresponse()
+            if not attempt and response.status in (301, 302, 303, 307, 308):
+                target = urlsplit(response.getheader("Location", ""))
+                require(target.scheme == "https" and target.netloc in (
+                    "release-assets.githubusercontent.com", "objects.githubusercontent.com"),
+                    "Unexpected update download location.")
+                host = target.netloc
+                path = target.path + ("?" + target.query if target.query else "")
+                continue
+            if span:
+                require(response.status == 206 and
+                        response.getheader("Content-Range") == f"bytes {first}-{last}/{size}",
+                        "The server did not return the requested range. No full download attempted.")
+            else:
+                require(response.status == 200, "Could not download the release index.")
+            require(response.length in (None, count if span else size), "Unexpected update size.")
+            yield response
+            return
+        finally:
+            client.close()
+
+
+def asset(release, name):
+    assets = release.get("assets")
+    require(isinstance(assets, list))
+    matches = [a for a in assets if isinstance(a, dict) and a.get("name") == name
+               and a.get("state") == "uploaded"]
+    require(len(matches) == 1, f"Release file {name} unavailable. Check for updates again.")
+    item = matches[0]
+    require(type(item.get("size")) is int and item["size"] > 0)
+    return item
+
+
+def package_path(name, platform):
+    # Only distribution files can be owned. Even a stale local checksum list must
+    # never confer ownership of a save, settings, installed mod or disc directory.
+    if not isinstance(name, str) or not name.isascii() or any(
+            not part or part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved()
+            or re.search(r'[\\:*?"<>|~\x00-\x1f\x7f]', part) for part in name.split("/")):
+        return False
+    if name in {"assets/SETUP.txt", "mods/Read me.txt", "recomplauncher.json"}:
+        return True
+    if platform == "Windows":
+        return (name in {"Crackdown Launcher.exe", "Play Crackdown.exe", "support/Read me.md", "game/Crackdown.exe"}
+                or name.startswith(("game/compiler/", "support/licenses/", "support/payload/"))
+                or bool(re.fullmatch(r"game/(avcodec-\d+|avutil-\d+|swresample-\d+|dxcompiler|dxil|"
+                                     r"msvcp\d+(_atomic_wait)?|vcruntime\d+(_1)?)\.dll", name)))
+    return name in EXECUTABLES or name in {"LINUX-LAUNCHER.md", "RECOMPLAUNCHER.md"} or name.startswith(
+        ("linux/", "lib/", "compiler/", "licenses/", "payload/"))
+
+
+def check_name(name, digest, seen, platform):
+    require(package_path(name, platform) and name.casefold() not in seen and
+            isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest),
+            "Unexpected, duplicate or protected path in the package inventory.")
+    seen.add(name.casefold())
+
+
+def read_index(data, tag, platform):
+    index = json.loads(data)
+    require(isinstance(index, dict) and index.get("format") == 1 and index.get("repo") == REPO
+            and index.get("platform") == platform and version(index.get("version")) == version(tag)
+            and version(tag) and isinstance(index.get("asset"), str)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", index["asset"])
+            and type(index.get("size")) is int and 0 < index["size"] <= 2 << 30
+            and isinstance(index.get("files"), list) and 0 < len(index["files"]) <= 4096)
+    files, seen = {}, set()
+    total = 0
+    for row in index["files"]:
+        require(isinstance(row, list) and len(row) == 5)
+        name, digest, size, offset, packed = row
+        check_name(name, digest, seen, platform)
+        require(all(type(n) is int for n in (size, offset, packed)) and
+                0 <= size <= 512 << 20 and offset >= 0 and 0 < packed <= size + LIMIT)
+        total += size
+        require(offset + packed <= index["size"] and total <= 2 << 30)
+        files[name] = digest, size, offset, packed
+    end = 0
+    for _, _, offset, packed in sorted(files.values(), key=lambda row: row[2]):
+        require(offset >= end)
+        end = offset + packed
+    prefix = "support/payload/" if platform == "Windows" else "payload/"
+    required = {"recomplauncher.json", prefix + "release.json", prefix + "setup_backend.py",
+                prefix + "check_updates.py", "assets/SETUP.txt"}
+    required |= {"Crackdown Launcher.exe", "Play Crackdown.exe", "game/Crackdown.exe",
+                 prefix + "python/python.exe"} if platform == "Windows" else EXECUTABLES
+    require(required <= files.keys(), "Incomplete update package.")
+    return index["asset"], index["size"], files
+
+
+def fetch_index(release, tag, platform):
+    base = f"/{REPO}/releases/download/{tag}/"
+    name = update_index(platform)
+    item = asset(release, name)
+    require(item["size"] <= LIMIT)
+    with download(base + name, item["size"]) as response:
+        data = response.read(item["size"] + 1)
+    require(len(data) == item["size"] and item.get("digest") == "sha256:" + sha256(data).hexdigest(),
+            "Release index failed SHA-256 verification.")
+    filename, size, files = read_index(data, tag, platform)
+    require(asset(release, filename)["size"] == size)
+    return base + filename, size, files
+
+
+def local(root, name):
+    path = root / name
+    require(path.resolve() == path and not path.is_symlink() and
+            not getattr(path, "is_junction", lambda: False)(), f"Refusing redirected path {name}.")
+    return path
+
+
+def digest(path):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    require(stat.S_ISREG(info.st_mode), f"Expected a regular file at {path}.")
+    with path.open("rb") as stream:
+        value = sha256()
+        for chunk in iter(lambda: stream.read(LIMIT), b""):
+            value.update(chunk)
+        return value.hexdigest()
+
+
+def inventory(root, platform):
+    source = SUMS if local(root, SUMS).exists() else "SHA256SUMS"
+    with local(root, source).open("rb") as stream:
+        data = stream.read(LIMIT + 1)
+    require(0 < len(data) <= LIMIT)
+    old, seen = {}, set()
+    for line in data.decode("utf-8").splitlines():
+        value, _, name = line.partition("  ")
+        check_name(name, value, seen, platform)
+        old[name] = value
+    identity = ("support/" if platform == "Windows" else "") + "payload/release.json"
+    require(identity in old and digest(local(root, identity)) == old[identity],
+            "Installed release identity does not match its checksum list.")
+    return old, (source, sha256(data).hexdigest())
+
+
+def plan(root, files, platform):
+    old, previous = inventory(root, platform)
+    writes, obsolete = {}, {}
+    old_names = {name.casefold(): name for name in old}
+    for name, (wanted, *_) in files.items():
+        require(package_path(name, platform))
+        require(old_names.get(name.casefold(), name) == name, f"Conflicting filename case for {name}.")
+        current = digest(local(root, name))
+        if current == wanted:
+            continue
+        require(current is None or current == old.get(name),
+                f"Local changes at {name}. Move the file aside before updating.")
+        writes[name] = current
+    for name in old.keys() - files.keys():
+        if digest(local(root, name)) == old[name]:
+            obsolete[name] = old[name]
+    return writes, obsolete, previous
+
+
+def unpack(response, target, row, report):
+    expected, size, _, packed = row
+    target.parent.mkdir(parents=True, exist_ok=True)
+    inflater = zlib.decompressobj(-15)
+    value = sha256()
+    received = written = 0
+    with target.open("xb") as output:
+        while received < packed:
+            block = response.read(min(128 << 10, packed - received))
+            require(block, "Incomplete download. Try again.")
+            received += len(block)
+            while block:
+                raw = inflater.decompress(block, min(LIMIT, size - written + 1))
+                written += len(raw)
+                require(written <= size and not inflater.unused_data, "Invalid compressed file.")
+                value.update(raw)
+                output.write(raw)
+                block = inflater.unconsumed_tail
+            report(received)
+        require(not response.read(1) and inflater.eof and written == size and value.hexdigest() == expected,
+                f"Download verification failed for {target.name}.")
+
+
+def stage_files(stage, files, writes, url, length, platform):
+    total = sum(files[name][3] for name in writes)
+    done = 0
+    for name in writes:
+        row = files[name]
+        target = stage / "new" / name
+        def report(received):
+            progress(.1 + .8 * (done + received) / total, "Downloading " + name)
+        with download(url, length, row[2:]) as response:
+            unpack(response, target, row, report)
+        if platform == "Linux":
+            target.chmod(0o755 if name in EXECUTABLES else 0o644)
+        done += row[3]
+    return done
+
+
+def needs_prepare(names):
+    return any(name in {"Crackdown", "game/Crackdown.exe"} or
+               name.startswith(("compiler/", "game/compiler/")) or
+               name.removeprefix("support/").startswith((
+                   "payload/build_", "payload/overlays.py", "payload/prepare_traffic_lod.py",
+                   "payload/native_menu_sources.json", "payload/xui_format/")) for name in names)
+
+
+def commit(root, stage, platform, files, changes):
+    writes, obsolete, (source, previous) = changes
+    require(plan(root, files, platform) == changes, "Installed files changed. Check for updates again.")
+    new = stage / "new"
+    release = ("support/" if platform == "Windows" else "") + "payload/release.json"
+    for name in writes:
+        require(digest(local(new, name)) == files[name][0], f"Staged file changed at {name}.")
+    # Publish the version and inventory last. Keep every replaced file until both succeed.
+    updates = dict(writes)
+    if needs_prepare(writes.keys() | obsolete.keys()) and not local(root, PREPARE).exists():
+        (new / PREPARE).parent.mkdir(parents=True, exist_ok=True)
+        (new / PREPARE).write_bytes(b"Prepare game files after updating.\n")
+        updates[PREPARE] = None
+    if release in updates:
+        updates[release] = updates.pop(release)
+    (new / SUMS).parent.mkdir(parents=True, exist_ok=True)
+    (new / SUMS).write_bytes("".join(f"{row[0]}  {name}\n" for name, row in files.items()).encode())
+    updates[SUMS] = previous if source == SUMS else None
+    removals = dict(obsolete)
+    if source != SUMS:
+        removals[source] = previous
+    journal = []
+    try:
+        for name, before in (removals | updates).items():
+            target = local(root, name)
+            require(digest(target) == before, f"Local file changed during update at {name}.")
+            backup = stage / "old" / name
+            if before is not None:
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                if name in removals:
+                    os.replace(target, backup)
+                    journal.append((target, backup))
+                    continue
+                shutil.copy2(target, backup)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(new / name, target)
+            journal.append((target, backup if before else None))
+    except BaseException:
+        errors = []
+        for target, backup in reversed(journal):
+            try:
+                if backup is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    os.replace(backup, target)
+            except OSError as error:
+                errors.append(error)
+        if errors:
+            raise RollbackError(f"Rollback needs attention. Backups retained at {stage / 'old'}. {errors[0]}")
+        raise
+
+
+def wait_for_exit(pid):
+    import ctypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(kernel.OpenProcess(0x00100000, False, pid))  # SYNCHRONIZE
+    if not handle:
+        if ctypes.get_last_error() == 87:  # The launcher already exited.
+            return
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        require(kernel.WaitForSingleObject(handle, 60000) == 0, "Close the launcher and retry the update.")
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def handoff(root, stage, pid, files, changes):
+    # The active launcher and the embedded interpreter can both be in the diff.
+    # Run out of a private interpreter copy only when the interpreter itself changes.
+    python = Path(sys.executable)
+    prefix = PAYLOAD + "python/"
+    writes, obsolete, _ = changes
+    if any(name.startswith(prefix) for name in writes.keys() | obsolete.keys()):
+        old, _ = inventory(root, "Windows")
+        for name in old:
+            if name.startswith(prefix):
+                src = local(root, name)
+                require(digest(src) == old[name], f"Repair the bundled interpreter at {name} first.")
+                dest = stage / "runner" / name[len(prefix):]
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dest)
+        python = stage / "runner/python.exe"
+    worker = subprocess.Popen([str(python), "-I", "-B", str(Path(__file__).resolve()), "--finish"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              cwd=root, creationflags=subprocess.CREATE_NO_WINDOW)
+    with worker.stdout:
+        with worker.stdin:
+            worker.stdin.write(json.dumps([stage.name, pid, os.getpid(), files, changes]).encode())
+        require(worker.stdout.readline().strip() == b"ready", "Could not start the update helper.")
+
+
+def finish(root, exclusive):
+    import ctypes
+    name, pid, helper, files, changes = json.load(sys.stdin)
+    require(re.fullmatch(r"\.agency-update-[a-z0-9_]{8}", name))
+    stage = local(root, name)
+    writes, obsolete, inventory_id = changes
+    keep = False
+    closed = False
+    print("ready", flush=True)
+    try:
+        wait_for_exit(helper)
+        if pid:
+            wait_for_exit(pid)
+        closed = True
+        with exclusive(root):
+            commit(root, stage, PLATFORM, files, (writes, obsolete, tuple(inventory_id)))
+        if not pid:
+            ctypes.windll.user32.MessageBoxW(None, "Update complete. Reopen the launcher.", "Crackdown", 0x40)
+    except Exception as error:
+        keep = isinstance(error, RollbackError)
+        ctypes.windll.user32.MessageBoxW(None, str(error), "Crackdown update failed", 0x10)
+    finally:
+        if not keep:
+            if (stage / "runner").is_dir():
+                # The running copy still has its DLLs open until we exit.
+                subprocess.Popen([str(root / PAYLOAD / "python/python.exe"), "-I", "-B", "-c",
+                                  "import shutil,sys,time; time.sleep(2); shutil.rmtree(sys.argv[1])", str(stage)],
+                                 cwd=root, creationflags=subprocess.CREATE_NO_WINDOW)
+            else:
+                shutil.rmtree(stage, ignore_errors=True)
+    if pid and closed and not keep:
+        subprocess.Popen([str(root / "Crackdown Launcher.exe")], cwd=root)
+
+
+def install(root, tag, wait_pid=0):
+    progress(.01, "Checking release")
+    repo, _, installed = release_info(local(root, PAYLOAD + "release.json"))
+    require(repo == REPO, "Unrecognized standalone release.")
+    release = latest_release(repo)
+    require(release and (tag == "latest" or tag == release["tag_name"]) and
+            version(release["tag_name"]) > installed, "No matching newer release. Check for updates again.")
+    tag = release["tag_name"]
+    url, length, files = fetch_index(release, tag, PLATFORM)
+    progress(.05, "Verifying installed files")
+    changes = plan(root, files, PLATFORM)
+    writes, obsolete, _ = changes
+    stage = Path(tempfile.mkdtemp(prefix=".agency-update-", dir=root))
+    keep = False
+    try:
+        done = stage_files(stage, files, writes, url, length, PLATFORM)
+        identity = PAYLOAD + "release.json"
+        new_release = (stage / "new" if identity in writes else root) / identity
+        repo, _, target = release_info(new_release)
+        require(repo == REPO and target == version(tag), "Wrong version in downloaded files.")
+        progress(.95, f"Verified {len(writes)} downloads, {done:,} bytes. Retiring {len(obsolete)} files.")
+        runtime = any(n.startswith(PAYLOAD + "python/") for n in writes.keys() | obsolete.keys())
+        if os.name == "nt" and (wait_pid or runtime):
+            handoff(root, stage, wait_pid, files, changes)
+            keep = True
+            return "restart" if wait_pid else "Finishing the update in a separate process."
+        commit(root, stage, PLATFORM, files, changes)
+        return f"Installed {tag}. Reopen the launcher and prepare game files if prompted."
+    except RollbackError:
+        keep = True
+        raise
+    finally:
+        if not keep:
+            shutil.rmtree(stage, ignore_errors=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_mutually_exclusive_group(required=True)
+    actions.add_argument("--install", metavar="TAG")
+    actions.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--wait-pid", type=int, default=0)
+    args = parser.parse_args()
+    require(os.environ.get("RECOMPLAUNCHER") != "1", "RecompLauncher manages updates for this installation.")
+    require(HERE.name in ("payload", "Crackdown-Update"), "Run this in an extracted standalone package.")
+    sys.path.insert(0, str(local(ROOT, PAYLOAD)))
+    from setup_backend import exclusive
+    if args.finish:
+        finish(ROOT, exclusive)
+    else:
+        with exclusive(ROOT):
+            print(install(ROOT, args.install, args.wait_pid), flush=True)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, HTTPException, RecursionError, zlib.error) as error:
+        sys.exit(str(error) or "Could not verify the update. Check your installation and try again.")

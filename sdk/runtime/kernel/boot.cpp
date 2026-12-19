@@ -184,6 +184,7 @@ bool Boot(const std::vector<uint8_t>& xex, const std::vector<uint8_t>& update, c
         if (content_error) *content_error = error;
         return false;
     }
+    if (preload::on_mounted) preload::on_mounted(AvailablePreloadMemory());
     StartResourcePreload();
     SetTlsTemplate(img.tls.raw_data, img.tls.raw_size, img.tls.data_size);
 

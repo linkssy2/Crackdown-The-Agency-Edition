@@ -5,10 +5,13 @@
 #include "kernel/memory.h"
 #include "core/log.h"
 #include "../common/pc_settings.h"
+#include "../common/cheats.h"
+#include "../common/rexliveless.h"
 #include "../common/native_menu_assets.h"
 
 #include <array>
 #include <algorithm>
+#include <bit>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -30,6 +33,8 @@ bool nav_scanned = false;
 int restore_list_selection = -1, restore_list_top = -1;
 enum class ControlsFocus { None, List, Apply, Defaults };
 ControlsFocus restore_controls = ControlsFocus::None;
+uint32_t cheat_parent = 0, cheat_page = 0, cheat_background = 0, cheat_buttons[2]{};
+int cheat_display = -1;
 int Category(uint32_t id) {
     if (id == crackdown::ImageValue(0x42, 0x47)) return 0;
     if (id == crackdown::ImageValue(0x44, 0x49)) return 1;
@@ -197,6 +202,69 @@ bool SyncNavigation(Calls& call, const Scene& scene, const crackdown::PcOptionsS
     return finished.object == scene.object && finished.handle == scene.handle && finished.id == scene.id;
 }
 
+// Push a fresh native controllerOptions scene. Only the instance reached
+// from Cheats uses these two buttons. The game owns transitions and Back.
+void SyncCheats(Calls& call, const Scene& scene) {
+    auto place = [&](uint32_t handle, float x, float y) {
+        W32(call.scratch, std::bit_cast<uint32_t>(x));
+        W32(call.scratch + 4, std::bit_cast<uint32_t>(y));
+        W32(call.scratch + 8, 0);
+        return int32_t(call.Invoke(0x826E1B20, {handle, call.scratch})) >= 0;
+    };
+    auto resize = [&](uint32_t handle, float width, float height) {
+        // Native size setter takes a handle wrapper and floats in f1/f2.
+        W32(call.scratch, handle);
+        call.ctx.f[1] = width;
+        call.ctx.f[2] = height;
+        return int32_t(call.Invoke(0x826EEFD0, {call.scratch})) >= 0;
+    };
+    // The transition writes Background height and position after construction.
+    // Keep its own opacity and scale animation. The setter skips identical sizes.
+    if (cheat_display < 0) cheat_background = call.Child(scene.handle, "Background");
+    if (!cheat_background || !resize(cheat_background, 480.f, 218.f) || !place(cheat_background, 400.f, 216.f)) return;
+    const bool offline = crackdown::OfflineProfile();
+    const int display = crackdown::cheat_choices.load() | (offline ? 0 : 256);
+    if (cheat_display == display) return;
+    auto text = [&](uint32_t handle, const char* value) {
+        return handle && int32_t(call.Invoke(0x8269BA98, {handle, call.Text(value)})) >= 0;
+    };
+    if (cheat_display < 0) {
+        const auto list = call.Child(scene.handle, "pcControlsList");
+        const auto title = call.Child(scene.handle, "pageTitle");
+        const auto status = call.Child(scene.handle, "pcStatus");
+        const auto god = call.Child(scene.handle, "pcApply"), ammo = call.Child(scene.handle, "pcReset");
+        if (!list || !title || !status || !god || !ammo || TopScene().object != scene.object) return;
+        auto redirect = [&](uint32_t button, const char* other) {
+            const auto control = call.Invoke(0x826DDE80, {button, R32(crackdown::ImageValue(0x835AAB54, 0x835D2304))});
+            if (!Readable(control, 0x24)) return false;
+            for (unsigned offset = 0x14; offset <= 0x20; offset += 4) {
+                if (Calls::String(R32(control + offset)) != "pcControlsList") continue;
+                call.Invoke(0x826D9D08, {control + offset, call.Text(other)});
+                if (Calls::String(R32(control + offset)) != other) return false;
+            }
+            return true;
+        };
+        // The navbutton face runs from local X 13 to 371, inside a 440-wide control.
+        if (!text(title, "Cheats") || !redirect(god, "pcReset") || !redirect(ammo, "pcApply") ||
+            !resize(title, 110.f, 100.f) || !place(title, 406.f, 222.f) ||
+            !resize(status, 404.f, 56.f) || !place(status, 440.f, 374.f) ||
+            !place(god, 448.f, 260.f) || !place(ammo, 448.f, 309.f) ||
+            int32_t(call.Invoke(0x826FA9E0, {list, 0})) < 0 || int32_t(call.Invoke(0x8269B820, {list, 0})) < 0) return;
+        if (const auto footer = call.Child(scene.handle, "footer")) redirect(footer, "pcApply");
+        cheat_buttons[0] = god;
+        cheat_buttons[1] = ammo;
+        call.Invoke(0x826DF800, {god, 0});
+    }
+    if (TopScene().object != scene.object ||
+        !text(cheat_buttons[0], display & crackdown::kGodMode ? "God Mode     ON" : "God Mode     OFF") ||
+        !text(cheat_buttons[1], display & crackdown::kInfiniteAmmo ? "Infinite Ammo     ON" : "Infinite Ammo     OFF") ||
+        !text(call.Child(scene.handle, "pcStatus"), offline ?
+              "Offline solo only. Resets on exit." :
+              "Cheats unavailable in online play.")) return;
+    cheat_display = display;
+    LOGR("Native Cheats ready: scene=%02X choices=%02X offline=%d", scene.id, display & 255, offline);
+}
+
 bool HandlePress(PPCContext& ctx) {
     if (!crackdown::NativeMenuAssetsReady()) return false;
     const uint32_t message = uint32_t(ctx.r[4]), receiver = uint32_t(ctx.r[3]);
@@ -220,12 +288,30 @@ bool HandlePress(PPCContext& ctx) {
     } else if (R32(message + 4) != 2021) return false;
     const Scene scene = TopScene();
     const int category = Category(scene.id);
+    if (scene.handle && !navigation && IsCheatButton(scene.object, handle)) {
+        if (!cheat_parent && !crackdown::PcSettingsInputCaptured()) {
+            Calls call(ctx);
+            cheat_parent = scene.object;
+            const auto result = call.Invoke(0x82678C40, {});
+            if (result != 1) {
+                LOGE("Native Cheats: page request failed (%08X)", result);
+                cheat_parent = 0;
+            }
+        }
+        W32(message + 8, 1); ctx.r[3] = 0; return true;
+    }
     if (!scene.handle || category < 0) return false;
     Calls call(ctx);
     if (!call.BelongsTo(receiver, scene.handle) || !call.BelongsTo(handle, scene.handle)) return false;
     const std::string id = call.Id(handle);
     const Scene current = TopScene();
     if (current.object != scene.object || current.handle != scene.handle || current.id != scene.id) return false;
+    if (scene.object == cheat_page && (id == "pcApply" || id == "pcReset")) {
+        if (!notification && cheat_display >= 0 && handle == cheat_buttons[id == "pcReset"] &&
+            !crackdown::PcSettingsInputCaptured() && crackdown::OfflineProfile())
+            crackdown::cheat_choices.fetch_xor(id == "pcApply" ? crackdown::kGodMode : crackdown::kInfiniteAmmo);
+        W32(message + 8, 1); ctx.r[3] = 0; return true;
+    }
     if (navigation) {
         const auto state = crackdown::ReadPcOptions();
         if (category != 0 || ready_object != scene.object || state.session != requested_session ||
@@ -325,6 +411,8 @@ bool IsNativeFovSlider(uint32_t handle) {
 void CloseNativePcOptions(PPCContext& ctx, uint8_t*) {
     if (!crackdown::NativeMenuAssetsReady()) return;
     const uint32_t object = uint32_t(ctx.r[3]);
+    if (object >= 0x88 && object - 0x88 == native_options::cheat_parent) native_options::cheat_parent = 0;
+    if (object >= 0x88 && object - 0x88 == native_options::cheat_page) native_options::cheat_page = 0;
     // Base destructor receives screen+88; the native constructor stores id+80.
     if (object >= 0x88 && object - 0x88 == native_options::watched_object &&
         native_options::Readable(object - 8, 4)) {
@@ -344,6 +432,19 @@ void SyncNativePcOptions(PPCContext& ctx, uint8_t*) {
     static int restore_focus = -1;
     const Scene scene = crackdown::NativeMenuAssetsReady() ? TopScene() : Scene{};
     const int category = Category(scene.id);
+    if (cheat_parent && scene.object && scene.object != cheat_parent) {
+        if (category == 2) {
+            cheat_page = scene.object;
+            cheat_display = -1;
+        }
+        cheat_parent = 0;
+    }
+    if (cheat_page && scene.object == cheat_page && category == 2) {
+        if (syncing || !Calls::Valid(ctx)) return;
+        Calls call(ctx);
+        SyncCheats(call, scene);
+        return;
+    }
     if (category < 0 || !scene.handle) {
         if (watched_object) crackdown::ClosePcSettings(watched_category);
         watched_object = watched_handle = ready_object = 0; watched_category = -1;

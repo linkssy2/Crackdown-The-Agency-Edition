@@ -17,7 +17,11 @@ def version(tag):
 
 
 def release_info(path):
-    info = json.loads(path.read_text(encoding="utf-8"))
+    return parse_release(path.read_text(encoding="utf-8"))
+
+
+def parse_release(text):
+    info = json.loads(text)
     if not isinstance(info, dict) or set(info) != {"repo", "version"}:
         raise ValueError
     repo, current = info.get("repo"), info.get("version")
@@ -29,14 +33,7 @@ def release_info(path):
     return repo, current, installed
 
 
-def check():
-    if os.environ.get("RECOMPLAUNCHER") == "1":
-        return "RecompLauncher manages updates for this installation."
-    try:
-        repo, current, installed = release_info(RELEASE)
-    except FileNotFoundError:
-        return "Update checks will be available after the first GitHub release."
-
+def latest_release(repo):
     # A direct connection keeps this anonymous and never follows redirects.
     client = HTTPSConnection("api.github.com", timeout=8)
     try:
@@ -53,7 +50,7 @@ def check():
     rows = json.loads(data)
     if not isinstance(rows, list):
         raise ValueError
-    latest, tag = None, None
+    latest, release = None, None
     for row in rows:
         if not isinstance(row, dict) or type(row.get("draft")) is not bool:
             raise ValueError
@@ -63,10 +60,32 @@ def check():
             raise ValueError
         candidate = version(row.get("tag_name"))
         if candidate and (latest is None or candidate > latest):
-            latest, tag = candidate, row["tag_name"]
-    if latest is None:
+            latest, release = candidate, row
+    return release
+
+
+def update_index(platform):
+    return f"Crackdown-{platform}.update.json"
+
+
+def check():
+    if os.environ.get("RECOMPLAUNCHER") == "1":
+        return "RecompLauncher manages updates for this installation."
+    try:
+        repo, current, installed = release_info(RELEASE)
+    except FileNotFoundError:
+        return "Update checks will be available after the first GitHub release."
+    release = latest_release(repo)
+    if release is None:
         return "No numbered GitHub release has been published yet."
-    if latest > installed:
+    tag = release["tag_name"]
+    if version(tag) > installed:
+        index = update_index("Windows" if os.name == "nt" else "Linux")
+        assets = release.get("assets", [])
+        if isinstance(assets, list) and any(
+                isinstance(a, dict) and a.get("name") == index and a.get("state") == "uploaded"
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", str(a.get("digest"))) for a in assets):
+            return "update|" + tag
         return f"Version {tag.removeprefix('v')} is available. https://github.com/{repo}/releases/tag/{tag}"
     return f"Version {current.removeprefix('v')} is up to date."
 

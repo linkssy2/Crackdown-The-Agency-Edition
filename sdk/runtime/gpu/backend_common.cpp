@@ -64,7 +64,10 @@ uint64_t SpanHash(const void* data, size_t n, uint64_t seed) {
 
 uint64_t GuestHash(const xenos::TextureFetch& t, const std::vector<xenos::Level>& levels) {
     uint64_t h = 0;
-    EachSpan(t, levels, [&](uint32_t address, uint32_t size) { h = SpanHash(Guest(address), size, h); });
+    EachSpan(t, levels, [&](uint32_t address, uint32_t size) {
+        const auto* data = xenos::TextureBytes(Guest(0), address, size);
+        if (data) h = SpanHash(data, size, h);
+    });
     return h;
 }
 

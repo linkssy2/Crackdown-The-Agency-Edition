@@ -217,6 +217,25 @@ void InitializeFrameRate(uint32_t cap) {
 }  // namespace crackdown
 
 void BeginHighFrameRate(PPCContext&, uint8_t*) { frame_rate::Begin(kernel::GuestNs()); }
+
+bool CollectLuaAtFrameBoundary(PPCContext& ctx, uint8_t*) {
+    // Keep the allocator trigger and every other script heap limit intact.
+    constexpr uint32_t limit_kib = 7 * 1024;
+    static thread_local uint32_t armed_state = 0;
+    const uint32_t state = uint32_t(ctx.r[3]), used_kib = uint32_t(ctx.r[11]);
+    if (!crackdown::tu6 || !crackdown::HighFrameRateActive() || uint32_t(ctx.r[10]) != limit_kib || !state) {
+        armed_state = 0;
+        return false;
+    }
+    // A large live set must fall clear of the window before another early collection.
+    if (used_kib < limit_kib - 64) armed_state = state;
+    if (armed_state != state || used_kib < limit_kib - 16) return false;
+    armed_state = 0;
+    if (used_kib > limit_kib || !frame_rate::Readable(state, 20)) return false;
+    const uint32_t global = kernel::R32(state + 16);
+    return frame_rate::Readable(global, 36) && kernel::R32(global + 32) == limit_kib * 1024;
+}
+
 void SkipPacedNativeDelay(PPCContext& ctx, uint8_t*) {
     if (!crackdown::HighFrameRateActive()) return;
     const uint64_t paced = frame_rate::paced_swaps.load(std::memory_order_relaxed);

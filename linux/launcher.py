@@ -162,7 +162,7 @@ def prepare(root, options):
     command = [str(host), "--instance", str(instance)]
     if directory == root:
         ready = root / "assets/.crackdown-ready-v3.json"
-        if not ready.is_file() or ready.is_symlink() or not ready.stat().st_size:
+        if (root / "support/.prepare-required").exists() or not ready.is_file() or ready.is_symlink() or not ready.stat().st_size:
             raise ValueError("Choose Prepare from assets to build this version from the disc, Title Update 6 and both packs.")
         module = root / "Crackdown.update.so"
         if not module.is_file() or not module.stat().st_size:

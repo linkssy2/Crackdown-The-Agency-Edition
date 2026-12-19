@@ -36,7 +36,7 @@ bool MountTraffic() {
 }
 
 void InitializeTrafficAssets() {
-    if (DistantLodLevel() != 2 || ViewDistanceLevel() != 2) return;
+    if (DistantCarsLevel() != 2 || ViewDistanceLevel() != 2) return;
     try {
         if (MountTraffic()) {
             LOGR("Crackdown Max traffic: mounted LOD3 saloon and van in distant mesh slots");

@@ -181,6 +181,7 @@ bool Unwritten(T& tex) {
 // counts before protection: a write that lands after the hash that follows still moves them
 template <class T>
 bool WatchPages(T& tex) {
+    if (xenos::VirtualTexture(tex.guest)) return false;
     tex.writes_seen = mem::Writes();
     tex.write_sum = PageWrites(tex);
     bool ok = true;

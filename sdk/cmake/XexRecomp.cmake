@@ -110,6 +110,11 @@ set_source_files_properties(${XEX_SDK_DIR}/runtime/audio/libav.cpp ${XEX_SDK_DIR
 # patched by it; the executable is the same either way.
 function(add_xex_image target xex config partitions game_dir)
     set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/generated/${game_dir})
+    set(generation_args)
+    if(XEX_GENERATED_ROOT)
+        set(GEN ${XEX_GENERATED_ROOT}/${game_dir})
+        set(generation_args assets/${xex} ${GEN})
+    endif()
     file(GLOB update_file CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets/TU_*)
     list(SORT update_file)
     list(SUBLIST update_file 0 1 update_file)
@@ -131,7 +136,7 @@ function(add_xex_image target xex config partitions game_dir)
         BYPRODUCTS ${GEN_SOURCES} ${GEN}/host_bodies.cpp ${GEN}/ppc_recomp_shared.h ${GEN}/image_symbols.h
                    ${GEN}/hook_exports.h ${GEN}/exports.def ${GEN}/imports.def ${GEN}/code.lib ${GEN}/overrides.txt
                    ${GEN}/stubs.txt ${GEN}/image_sha1.cpp
-        COMMAND xex_recomp config/${config} --xdk ${XEX_SDK_DIR}/xdk ${update_arg}
+        COMMAND xex_recomp config/${config} ${generation_args} --xdk ${XEX_SDK_DIR}/xdk ${update_arg}
         # the executable's own recompile has no src to find overrides in
         COMMAND ${CMAKE_COMMAND} -E make_directory ${XEX_COMPILER_DIR}/config
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${GEN}/overrides.txt

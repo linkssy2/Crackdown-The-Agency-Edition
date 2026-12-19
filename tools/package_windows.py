@@ -4,9 +4,10 @@ import hashlib
 from pathlib import Path
 import zipfile
 
-from package_linux import CHECKSUMS, OVERLAYS, ROOT, compiler_inputs, package_stream, payload, shared_notices
+from package_linux import CHECKSUMS, ROOT, compiler_inputs, package_stream, payload, shared_notices
 
 
+BUILD = ROOT / "out/build/release"
 PROGRAMS = Path("C:/Program Files (x86)")
 CRT = PROGRAMS / "Microsoft Visual Studio/2022/BuildTools/VC/Redist/MSVC/14.44.35112/x64/Microsoft.VC143.CRT"
 SDK = PROGRAMS / "Windows Kits/10/Licenses/10.0.26100.0"
@@ -46,26 +47,26 @@ def notices():
         yield "DXC/" + name, ROOT / ".deps/dxc-1.8.2505.1" / name
     for name in ("sdk_license.rtf", "sdk_third_party_notices.rtf"):
         yield "Windows-SDK/" + name, SDK / name
-    yield "FFmpeg-LICENSE.txt", OVERLAYS / "FFmpeg-LICENSE.txt"
+    yield "FFmpeg-LICENSE.txt", BUILD / "FFmpeg-LICENSE.txt"
 
 
 def inputs():
     yield from payload(windows=True)
     for app in ("Crackdown Launcher.exe", "Play Crackdown.exe"):
         yield app, ROOT / "out/launcher/portable" / app
-    yield "game/Crackdown.exe", OVERLAYS / "Crackdown.exe"
+    yield "game/Crackdown.exe", BUILD / "Crackdown.exe"
     for name in ("avcodec-62.dll", "avutil-60.dll",
                  "swresample-6.dll", "dxcompiler.dll", "dxil.dll"):
-        yield "game/" + name, OVERLAYS / name
+        yield "game/" + name, BUILD / name
     for name in ("msvcp140.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
         yield "game/" + name, CRT / name
     for rel, file in compiler_inputs():
         yield "game/" + rel, file
     for name in ("xex_recomp.exe", "clang.exe", "lld-link.exe", "LLVM-LICENSE.txt"):
-        yield "game/compiler/" + name, OVERLAYS / "compiler" / name
-    yield "game/compiler/Crackdown.lib", OVERLAYS / "compiler/Crackdown.lib"
+        yield "game/compiler/" + name, BUILD / "compiler" / name
+    yield "game/compiler/Crackdown.lib", BUILD / "compiler/Crackdown.lib"
     for name in ("cstdint", "cstring", "cmath", "csetjmp", "limits", "type_traits"):
-        yield "game/compiler/include/freestanding/" + name, OVERLAYS / "compiler/include/freestanding" / name
+        yield "game/compiler/include/freestanding/" + name, BUILD / "compiler/include/freestanding" / name
     for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
         yield "game/compiler/" + name, CRT / name
     for name, file in notices():

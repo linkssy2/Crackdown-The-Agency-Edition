@@ -34,6 +34,7 @@
 #include "core/hitch_timing.h"
 #include "kernel/memory.h"
 #include "xdk/hle.h"
+#include "xdk/indexed_draw.h"
 #include "xdk/immediate_query.h"
 #include "xdk/tiling_targets.h"
 #include "gpu/resolve_geometry.h"
@@ -542,7 +543,9 @@ bool FetchStream(uint32_t dev, uint32_t stream, gpu::StreamFetch& sf) {
     uint32_t slot = kSlots - 1 - std::min<uint32_t>(stream, kSlots - 1);
     uint32_t d0 = R32(dev + kDevFetch + slot * 8);
     uint32_t d1 = R32(dev + kDevFetch + slot * 8 + 4);
-    sf.data = GpuBytes(d0 & ~3u);
+    const auto source = xdk::g_vertex_source.load(std::memory_order_acquire);
+    if (!source || !source(dev, stream, d0, d1, sf.data)) sf.data = GpuBytes(d0 & ~3u);
+    if (!sf.data) return false;
     sf.endian = d1 & 3;
     sf.size = (d1 >> 2 & 0xFFFFFF) * 4;
     return true;
@@ -1065,6 +1068,7 @@ void RunRecorded(gpu::Backend* backend, Recorded& r, const RunTiling& tiling, ui
 XDK_VALUE kDevVerticesEnd = XDK_Device_VerticesEnd;
 
 struct PendingVertices {
+    uint32_t caller = 0;
     Recorded draw;
     RunTiling tiling;  // immediate draws retain their begin's tile and target eligibility
     uint32_t buffer = 0;   // the command buffer recording it, 0 for none
@@ -1138,7 +1142,18 @@ void FlushVertices(uint32_t dev) {
     p.draw.draw.indices = indices;
     for (auto& sf : p.draw.streams)
         if (sf.data) sf.data = vertices;
-    RunRecorded(Backend(), p.draw, p.tiling, 0);
+    const auto glow = xdk::g_world_glow.load(std::memory_order_acquire);
+    if (glow && p.caller && vertices && p.draw.op == RecordedOp::Draw) {
+        Ready(p.draw, p.tiling, 0);
+        if (glow(p.caller, p.draw.state, p.draw.draw, vertices, p.bytes, p.draw.vertices) &&
+            p.draw.vertices.size() == p.bytes) {
+            for (auto& sf : p.draw.streams)
+                if (sf.data) sf.data = p.draw.vertices.data();
+        }
+        Backend()->Draw(p.draw.state, p.draw.draw);
+    } else {
+        RunRecorded(Backend(), p.draw, p.tiling, 0);
+    }
 }
 
 // false while the title may still be writing the device's BeginVertices draw
@@ -1191,9 +1206,10 @@ void Replay(uint32_t dev, uint32_t buffer) {
     });
 }
 
-void Draw(uint32_t dev, gpu::DrawArgs& a, uint32_t up_data = 0, uint32_t up_bytes = 0, uint32_t up_stride = 0) {
+void Draw(uint32_t dev, gpu::DrawArgs& a, uint32_t up_data = 0, uint32_t up_bytes = 0, uint32_t up_stride = 0,
+          bool skip = false) {
     if (uint32_t buffer = RecordingTo(dev)) {
-        RecordDraw(dev, buffer, a, up_data, up_bytes, up_stride);
+        if (!skip) RecordDraw(dev, buffer, a, up_data, up_bytes, up_stride);
         return;
     }
     std::lock_guard lock(g_lock);
@@ -1215,6 +1231,7 @@ void Draw(uint32_t dev, gpu::DrawArgs& a, uint32_t up_data = 0, uint32_t up_byte
     ReadDevice(dev, s, raw, true);
     LoadsFor(dev, loads);
     ApplyLoads(loads, static_cast<uint8_t*>(HostPtr(dev + kDevConsts)));
+    if (skip) return;
     a.streams = streams.data();
     a.fenced = kFencesFollowDraws && !up_stride;
     if (auto bound = backend->DirectVertexBounds()) {
@@ -1488,7 +1505,8 @@ HLE_FUNC(D3DDevice_DrawIndexedVertices) {
     // the buffer keeps its CPU address, the library converts it for the GPU itself
     uint32_t first = R32(ib + XDK_IndexBuffer_Address) + a[3] * (d.index32 ? 4 : 2);
     d.indices = static_cast<const uint8_t*>(HostPtr(first));
-    Draw(a[0], d);
+    const auto filter = xdk::g_skip_indexed_draw.load(std::memory_order_acquire);
+    Draw(a[0], d, 0, 0, 0, filter && filter(uint32_t(ctx.lr), a[1], a[2], a[3], d.count));
     return 0;
 }
 
@@ -1871,6 +1889,7 @@ HLE_FUNC(D3DDevice_BeginVertices) {
     uint32_t ring_at = R32(dev + kDevRingWrite);
     W32(dev + kDevVerticesEnd, ring_at + 4);
     PendingVertices p;
+    p.caller = uint32_t(ctx.lr);
     gpu::DrawArgs d;
     d.prim = a[1];
     d.count = a[2];

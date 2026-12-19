@@ -214,7 +214,8 @@ namespace PacificCity
                 {
                     canInstall = true;
                     var ready = new FileInfo(Path.Combine(root, @"assets\.crackdown-ready-v3.json"));
-                    if (!ready.Exists || ready.Length == 0 || (ready.Attributes & FileAttributes.ReparsePoint) != 0)
+                    if (File.Exists(Path.Combine(root, @"support\.prepare-required")) ||
+                        !ready.Exists || ready.Length == 0 || (ready.Attributes & FileAttributes.ReparsePoint) != 0)
                         return "Select Prepare files to build this version from the game, Title Update 6 and both packs in assets.";
                     var module = new FileInfo(Path.Combine(game, "Crackdown.update.dll"));
                     if (!module.Exists || module.Length == 0)
@@ -253,6 +254,15 @@ namespace PacificCity
         internal static ProcessStartInfo UpdateStart(string root)
         {
             return PythonStart(root, @"support\payload\check_updates.py");
+        }
+
+        internal static ProcessStartInfo InstallUpdateStart(string root, string tag)
+        {
+            if (tag == null || !System.Text.RegularExpressions.Regex.IsMatch(tag, @"\Av?[0-9]{1,6}(\.[0-9]{1,6}){1,2}\z"))
+                throw new InvalidDataException("The launcher received an invalid update version.");
+            using (var launcher = Process.GetCurrentProcess())
+                return PythonStart(root, @"support\payload\incremental.py --install " + tag +
+                    " --wait-pid " + launcher.Id.ToString(CultureInfo.InvariantCulture));
         }
 
         internal static ProcessStartInfo ModStart(string root, string action)

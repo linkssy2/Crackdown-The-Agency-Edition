@@ -12,6 +12,7 @@
 #include "input.h"
 #include "menu_mouse.h"
 #include "pc_settings.h"
+#include "session_profile.h"
 #include <rex/ui/ui_system.h>
 #include <rexglue_guide/guide.h>
 #include "../../third_party/rexliveless/src/guest.h"
@@ -22,7 +23,12 @@
 namespace crackdown {
 namespace {
 rex::ui::IUISystem ui;
-bool installed = false;
+std::atomic<bool> installed{false};
+}
+
+bool OfflineProfile() {
+    // Paired System Link instances never install the Guide.
+    return installed && !rexglue_guide::SignedIn(0);
 }
 
 void InitGuide(const std::filesystem::path& profile) {
@@ -41,6 +47,7 @@ void InitGuide(const std::filesystem::path& profile) {
     config.destroy_texture = [](ImTextureID texture) { gpu::DestroyUiTexture(uint64_t(texture)); };
     rexglue_guide::Install(ui, std::move(config));
     rexglue_guide::guest::InstallExports();
+    InstallSessionProfile();
     installed = true;
 }
 

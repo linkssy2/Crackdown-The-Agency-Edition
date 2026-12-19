@@ -37,7 +37,12 @@ def test_window(width=1280, height=800, ready=True):
         root = Path(temp)
         (root / "linux").symlink_to(Path(__file__).resolve().parent)
         (root / "payload").mkdir()
-        (root / "payload/check_updates.py").touch()
+        (root / "payload/check_updates.py").write_text("print('update|v0.1.4')\n")
+        (root / "payload/incremental.py").write_text(
+            "import sys\nfrom pathlib import Path\nassert sys.argv[1:] == ['--install', 'v0.1.4']\n"
+            "print('progress 0.5 Checking files', flush=True)\n"
+            "if not Path('retry').exists():\n    Path('retry').touch()\n    sys.exit('Download failed')\n"
+            "print('Update installed.')\n")
         (root / "payload/setup_backend.py").write_text(
             "import sys\nfrom pathlib import Path\nassert sys.argv[1:] == ['prepare', '--diagnostic']\n"
             "Path('prepared').touch()\n")
@@ -242,13 +247,33 @@ def test_window(width=1280, height=800, ready=True):
             press(Gdk.KEY_Return)
             wait_for(lambda: (root / "prepared").is_file() and primary.get_mapped() and primary.get_label() == "_Play")
             assert options.instance == json.loads((root / "prefs").read_text())["instance"] == 7
+            buttons["_Settings"].clicked()
+            check = buttons["_Check for updates"]
+            check.clicked()
+            wait_for(check.is_sensitive)
+            assert check.get_label() == "_Install v0.1.4 and close launcher"
+            assert "saves, settings, mods and assets" in update.get_text() and not (root / "retry").exists()
+            check.clicked()
+            assert not buttons["_Apply and return"].is_sensitive()
+            assert window.emit("delete-event", Gdk.Event.new(Gdk.EventType.DELETE))
+            press(Gdk.KEY_Escape)
+            wait_for(check.is_sensitive)
+            assert check.get_label() == "_Check for updates" and update.get_text() == "Download failed"
+            assert window.get_focus() == check
+            check.clicked()
+            wait_for(check.is_sensitive)
+            with patch.object(Gtk, "MessageDialog") as dialog:
+                check.clicked()
+                wait_for(lambda: not window.get_visible())
+                assert dialog.call_args.kwargs["text"] == "Update installed."
+                dialog.return_value.run.assert_called_once()
 
         area = Namespace(width=width, height=height)
         with patch.object(Gtk, "main", side_effect=inspect), patch.object(Gdk.Monitor, "get_workarea", return_value=area), \
                 patch.object(frontend.setup_backend, "prepared_build", built), patch.object(frontend.setup_backend, "scan_assets", scan):
             frontend.show(root, options, root / "prefs", {}, verify, None, window)
         window.destroy()
-        print(f"PASS offscreen GTK {width}×{height}, verified inputs, Install/Play, focus, overflow and one-shot diagnostics.")
+        print(f"PASS offscreen GTK {width}×{height}, Install/Play, focus, overflow, diagnostics, update confirmation, retry and close.")
 
 
 if __name__ == "__main__":

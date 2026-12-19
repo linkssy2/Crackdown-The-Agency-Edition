@@ -1,6 +1,6 @@
-# Crackdown: The Agency Edition 0.1.3 · Source
+# Crackdown: The Agency Edition 0.1.5 · Source
 
-This branch includes the reviewed 0.1.3 source for the [PC project](https://github.com/linkssy2/Crackdown-The-Agency-Edition). For a playable installation, use a [platform package](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases) and your own game files. See [installation](docs/RECOMPLAUNCHER.md), [controls](CONTROLS.md) and [credits](docs/CREDITS.md).
+This branch includes the reviewed 0.1.5 source for the [PC project](https://github.com/linkssy2/Crackdown-The-Agency-Edition). For a playable installation, use a [platform package](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases) and your own game files. See [installation](docs/RECOMPLAUNCHER.md), [controls](CONTROLS.md) and [credits](docs/CREDITS.md).
 
 ## What is here
 
@@ -15,11 +15,13 @@ This branch includes the reviewed 0.1.3 source for the [PC project](https://gith
 
 The source tree excludes original game files, the title icon, translated guest code, generated modules, development build directories, saves, private tests and captures. The Windows and Linux packages build the title module from the player’s verified inputs. The source snapshot requires a prepared development environment. A complete rebuild of the published packages from this snapshot alone has not been verified.
 
-## Updating to 0.1.3
+## Updating to 0.1.5
 
 Rebuild the Title Update 6 module with the matching host and XEXRecomp files. The launcher uses the host, build script and `sdk/runtime/cpu/ppc_vmx.h` hashes to check whether a previous module can be reused. Setup also regenerates menu files.
 
 Run setup once after updating. A successful setup writes `assets/.crackdown-ready-v3.json`. Keep it and any imported `assets/.installed/` files in place.
+
+The former `distant_lod` setting seeds any missing `distant_terrain`, `distant_cars` and `distant_npcs` entries. Extended preserves the original car and pedestrian models. Max carries across all three. Applying graphics settings saves the individual choices.
 
 The optional appearance on Windows and native Linux uses a separate `Crackdown-Judge-Dredd.zip` from the matching GitHub release. The launcher checks its SHA-256 and builds the mod locally from the verified game files. Keep those generated files private.
 

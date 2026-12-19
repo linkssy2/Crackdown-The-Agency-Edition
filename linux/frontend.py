@@ -3,6 +3,7 @@ import ctypes
 from copy import copy
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -451,7 +452,8 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
 
         Thread(target=work, daemon=True).start()
 
-    window.connect("delete-event", lambda *_: mod_busy)
+    updating = False
+    window.connect("delete-event", lambda *_: mod_busy or updating)
     mods.add(label("Mods", "edition"))
     mods.add(label("Judge Dredd"))
     mods.add(label("Campaign  /  Five Agent stages", "detail"))
@@ -475,12 +477,52 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     home.add(mods_button)
     home.add(settings_button)
     home.add(button("_Quit", lambda *_: window.destroy()))
+
+    def run_helper(args, status_label, finished):
+        try:
+            last = ""
+            with subprocess.Popen([sys.executable, "-I", "-B", *args], cwd=root, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, encoding="utf-8", errors="replace") as proc:
+                for line in proc.stdout:
+                    last = line.strip()
+                    step = re.fullmatch(r"progress (0(?:\.\d+)?|1(?:\.0+)?) (.+)", last)
+                    message = f"{float(step[1]):.0%}  {step[2]}" if step else last
+                    GLib.idle_add(status_label.set_text, message)
+            GLib.idle_add(finished, last, proc.returncode == 0)
+        except OSError as error:
+            GLib.idle_add(finished, str(error), False)
+
     checker = root / "payload/check_updates.py"
     if checker.is_file():
+        update_tag = None
+
         def update_finished(message, ok):
+            nonlocal update_tag
+            match = re.fullmatch(r"update\|(v?[0-9]{1,6}(?:\.[0-9]{1,6}){1,2})", message) if ok else None
+            update_tag = match.group(1) if match else None
+            if update_tag:
+                message = ("Close the game first. Reuses unchanged files and removes obsolete package files. "
+                           "Keeps saves, settings, mods and assets. Run Prepare from assets if prompted.")
+            updates.set_label(f"_Install {update_tag} and close launcher" if update_tag else "_Check for updates")
+            updates.set_tooltip_text(message if update_tag else "Check GitHub for a newer version of The Agency Edition")
             update_status.set_name("ready" if ok else "warning")
             update_status.set_text(message)
             updates.set_sensitive(True)
+
+        def installed_update(message, ok):
+            nonlocal updating
+            updating = False
+            if not ok:
+                stack.set_sensitive(True)
+                update_finished(message or "Update failed. Please try again.", False)
+                updates.grab_focus()
+                return
+            dialog = Gtk.MessageDialog(transient_for=window, modal=True, message_type=Gtk.MessageType.INFO,
+                                       buttons=Gtk.ButtonsType.CLOSE, text=message or "Update installed.")
+            dialog.format_secondary_text("Reopen the launcher to use the new version. Run Prepare from assets if prompted.")
+            dialog.run()
+            dialog.destroy()
+            window.destroy()
 
         def check_updates():
             try:
@@ -495,10 +537,24 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
                 GLib.idle_add(update_finished, str(error), False)
 
         def start_check(*_):
+            nonlocal updating
+            if not updates.is_sensitive():
+                return
             updates.set_sensitive(False)
             update_status.set_name("detail")
-            update_status.set_text("Checking for updates…")
             update_status.show()
+            if update_tag:
+                if scanning:
+                    update_status.set_text("Wait for the game file check to finish before updating.")
+                    updates.set_sensitive(True)
+                    return
+                updating = True
+                stack.set_sensitive(False)
+                update_status.set_text("Checking installed files…")
+                args = [str(checker.with_name("incremental.py")), "--install", update_tag]
+                Thread(target=run_helper, args=(args, update_status, installed_update), daemon=True).start()
+                return
+            update_status.set_text("Checking for updates…")
             Thread(target=check_updates, daemon=True).start()
 
         updates = button("_Check for updates", start_check)
@@ -514,42 +570,27 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     settings.add(button("_Apply and return", apply))
     prepare_button = None
     if backend.is_file():
-        def prepared(error):
+        def prepared(message, ok):
             stack.set_sensitive(True)
-            if error:
-                report.set_text(error)
+            if not ok:
+                report.set_text(message or "Setup failed. Check the files in assets and try again.")
                 prepare_button.set_sensitive(False)
                 refresh_button.grab_focus()
             else:
                 refresh()
                 back()
 
-        def setup(trace):
-            try:
-                args = [sys.executable, "-I", "-B", str(backend), "prepare"]
-                if trace:
-                    args.append("--diagnostic")
-                proc = subprocess.Popen(args,
-                                        cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        encoding="utf-8", errors="replace")
-                last = "Setup failed. Check the files in assets and try again."
-                with proc, proc.stdout:
-                    for line in proc.stdout:
-                        last = line.strip()
-                        GLib.idle_add(report.set_text, last)
-                GLib.idle_add(prepared, last if proc.returncode else None)
-            except OSError as error:
-                GLib.idle_add(prepared, str(error))
-
         def start_setup(*_):
             if not prepare_button.is_sensitive() or getattr(options, "renderer", "vulkan") != "vulkan":
                 return
             stack.set_sensitive(False)
             report.set_text("Checking your disc and packages in assets…")
-            trace = options.diagnostic
+            args = [str(backend), "prepare"]
+            if options.diagnostic:
+                args.append("--diagnostic")
             options.diagnostic = False
             diagnostic.set_active(False)
-            Thread(target=setup, args=(trace,), daemon=True).start()
+            Thread(target=run_helper, args=(args, report, prepared), daemon=True).start()
 
         prepare_button = button("_Prepare from assets", start_setup)
         files.add(prepare_button)

@@ -37,6 +37,7 @@ struct CaptureSource {
     virtual void PublishMeshes(bool) noexcept {}
     bool allow_static = true;
     bool full_static_pool = false;
+    bool map_city_streams = false;
     mutable std::atomic<bool> proof_failed{false};
     // Producer-only. The lifetime is tied to this device, never to a recycled guest address.
     std::shared_ptr<StaticMeshStorage> meshes;
@@ -55,7 +56,9 @@ public:
     void SetSource(CaptureSource* source) { source_ = source; }
     CaptureSource* Source() const noexcept { return source_; }
     // Static blocks are read-only for the arena. Never append through a retained reference.
-    void Retain(const std::shared_ptr<CaptureMapping>& block, size_t high_water, size_t bytes) {
+    // Convert derived index blocks to shared ownership only on the first pin.
+    template<class T>
+    void Retain(const std::shared_ptr<T>& block, size_t high_water, size_t bytes) {
         if (bytes > SIZE_MAX - used_) throw std::length_error("capture arena too large");
         for (auto& slice : retained_) if (slice.mapping == block) {
             slice.used = std::max(slice.used, high_water);
@@ -68,7 +71,11 @@ public:
     std::span<uint8_t> AppendStream(size_t bytes, uint32_t stride) {
         const bool skin = stride == 24 && source_ && source_->allow_static && source_->full_static_pool &&
                           bytes >= 4096 && bytes <= 128 * 1024 && bytes % 24 == 0;
-        if (!skin && (!source_ || stride != 28 || bytes < 128 * 1024 || bytes > (8u << 20) || bytes % 4))
+        // The expanded world pool can hold the smaller city strips even when
+        // their source is virtual and ineligible for physical write tracking.
+        const bool city = source_ && source_->map_city_streams && (stride == 28 || stride == 36) &&
+                          bytes >= 4096 && bytes <= (2u << 20) && bytes % 4 == 0;
+        if (!skin && !city && (!source_ || stride != 28 || bytes < 128 * 1024 || bytes > (8u << 20) || bytes % 4))
             return Append(bytes);
         if (mapped_.empty() || !mapped_.back().mapping->Fits(mapped_.back().used, bytes)) {
             // Skin captures can open the first block, but never request an additional one.
@@ -122,16 +129,20 @@ public:
     bool Contains(const uint8_t* data, size_t bytes) const noexcept {
         if (!data) return false;
         const uintptr_t at = reinterpret_cast<uintptr_t>(data);
-        for (const auto* slices : {&mapped_, &retained_})
-            for (const auto& block : *slices) {
+        const auto contains = [at, bytes](const auto& slices) {
+            for (const auto& block : slices) {
                 const uintptr_t base = reinterpret_cast<uintptr_t>(block.mapping->data);
                 if (at >= base && at - base <= block.used && bytes <= block.used - (at - base)) return true;
             }
+            return false;
+        };
+        if (contains(mapped_)) return true;
+        // Most vertex lookups use the CPU blocks. Static index pins rarely match.
         for (const auto& block : blocks_) {
             const uintptr_t base = reinterpret_cast<uintptr_t>(block.bytes.get());
             if (at >= base && at - base <= block.used && bytes <= block.used - (at - base)) return true;
         }
-        return false;
+        return contains(retained_);
     }
 
 private:

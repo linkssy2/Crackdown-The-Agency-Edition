@@ -112,7 +112,7 @@ static_assert(kUploadSize >= kDrawUploads);  // serial descriptor recycling retu
 constexpr uint64_t kTexelChunk = 32ull << 20;  // texture data per frame, more chunks while a burst lasts
 constexpr uint32_t kViewsPerFrame = 1u << 18;
 constexpr uint32_t kLanes = 8;  // the render thread's and seven that record batches of draws (DrawBatch)
-// the render thread's lane takes half of a frame's descriptors, the batch lanes share the rest
+// Default partition. The expanded city pool rebalances it at device startup.
 constexpr uint32_t kRenderLaneViews = kViewsPerFrame / 2;
 constexpr uint32_t kBatchLaneViews = (kViewsPerFrame - kRenderLaneViews) / (kLanes - 1);
 // a batch lane's upload ring chunks; above kDrawUploads, the room each draw makes, or every draw takes a new one
@@ -294,6 +294,7 @@ struct Texture {
     bool watched = false;
     uint64_t write_sum = 0;
     uint64_t writes_seen = 0;
+    uint64_t virtual_epoch = 0; // all virtual levels protected before the last synchronous hash
     // the key the texture pack and the dumps know the bytes by, the texturedumper::Generation it was taken at, and
     // the pack image drawn in place of the guest's
     uint64_t pack_key = 0;
@@ -1462,6 +1463,8 @@ private:
     uint32_t HostSamples(uint32_t title) const { return title > 1 ? msaa_ : title; }
 
     // textures
+    static constexpr uint32_t kVirtualTexturePages = 512;
+    uint32_t virtual_texture_pages_ = kVirtualTexturePages;
     Resolved* FindResolved(const xenos::TextureFetch& t, const TextureBinding& b, ShaderStage stage, uint32_t slot);
     Resolved* FindStackedResolved(const xenos::TextureFetch& t, ShaderStage stage, uint32_t slot);
     void TexFlags(const State& s, const ShaderInfo& info, ShaderStage stage, uint8_t flags[32]);
@@ -1984,6 +1987,7 @@ private:
     SerialTiming serial_timing_;
     bool compact_shader_io_ = false;
     bool combined_renderer_ = false;
+    bool cache_constants_ = false;
     bool pair_world_resolves_ = false;
     uint64_t paired_resolves_ = 0, separate_resolves_ = 0;
     bool compare_shader_io_ = false;
@@ -2099,7 +2103,7 @@ void D3D12Backend::InitCityPool() {
         ComPtr<ID3D12Resource> buffer;
         ~Storage() { if (data) buffer->Unmap(0, nullptr); }
     };
-    constexpr uint64_t bytes = 16ull << 20;
+    const uint64_t bytes = (xenos::texture_source.load(std::memory_order_acquire) ? 64ull : 16ull) << 20;
     const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_CUSTOM, D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
                                      D3D12_MEMORY_POOL_L0, 1, 1};
     const auto desc = BufferDesc(bytes);
@@ -2130,6 +2134,20 @@ void D3D12Backend::InitCityPool() {
         city36_ = !city_mode || !*city_mode || !std::strcmp(city_mode, "wide") || (compare36_ && small_city_bypass_);
         small_city_ = city36_ || compare36_ || small_city_bypass_ || (city_mode && !std::strcmp(city_mode, "1"));
         if (small_city_) LOGR("D3D12: small city mapping compare=%u", unsigned(!!small_city_bypass_));
+        city_pool_.map_city_streams = city36_ && city_pool_.full_static_pool && bytes == (64ull << 20);
+        // A dense skyline can exhaust the workers' shares with thousands of
+        // draws left. Serial fallback also loses the mapped vertex bindings.
+        // Partition the same heap once, before any worker records a draw.
+        if (city_pool_.map_city_streams) {
+            constexpr uint32_t render = kViewsPerFrame / 4;
+            constexpr uint32_t batch = (kViewsPerFrame - render) / (kLanes - 1);
+            static_assert(render >= kDrawViews && batch >= kDrawViews);
+            lanes_[0]->view_count = render;
+            for (uint32_t i = 1; i < kLanes; ++i) {
+                lanes_[i]->view_base = render + (i - 1) * batch;
+                lanes_[i]->view_count = batch;
+            }
+        }
     }
     const char* shadow = std::getenv("XEX_STATIC_SHADOW");
     if (shadow && city_pool_.Count() == gpu::MappedCaptures::kCapacity && app::kGame.shadow_map_side &&
@@ -2142,12 +2160,15 @@ void D3D12Backend::InitCityPool() {
         shadow_views_ = shadow_bypass_ || !std::strcmp(shadow, "1");
         LOGR("D3D12: protected shadows enabled=%u compare=%u", unsigned(shadow_views_), unsigned(!!shadow_bypass_));
     }
-    LOGR("D3D12: mapped city capture capacity %zu MiB", city_pool_.Count() * 16);
+    LOGR("D3D12: mapped city capture capacity %zu MiB", city_pool_.Count() * size_t(bytes >> 20));
 }
 
 bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     const char* combined = std::getenv("XEX_RENDER_COMBINED");
     combined_renderer_ = combined && *combined ? !std::strcmp(combined, "1") : app::kGame.world_layout != nullptr;
+    const char* constants = std::getenv("XEX_SHADER_CONSTANT_CACHE");
+    cache_constants_ = constants && !std::strcmp(constants, "1");
+    if (cache_constants_) LOGR("D3D12: shader constant cache enabled");
     const char* pairs = std::getenv("XEX_WORLD_RESOLVE_PAIR");
     pair_world_resolves_ = combined_renderer_ && app::kGame.world_layout &&
                            (!pairs || !*pairs || !std::strcmp(pairs, "1"));
@@ -3638,7 +3659,10 @@ void EachSpan(const xenos::TextureFetch& t, const std::vector<xenos::Level>& lev
 
 uint64_t GuestHash(const xenos::TextureFetch& t, const std::vector<xenos::Level>& levels) {
     uint64_t h = 0;
-    EachSpan(t, levels, [&](uint32_t address, uint32_t size) { h = SpanHash(Guest(address), size, h); });
+    EachSpan(t, levels, [&](uint32_t address, uint32_t size) {
+        const auto* data = xenos::TextureBytes(Guest(0), address, size);
+        if (data) h = SpanHash(data, size, h);
+    });
     return h;
 }
 
@@ -3655,8 +3679,33 @@ uint64_t PageWrites(const Texture& tex) {
     return sum;
 }
 
+// Validate the same ranges GuestHash reads, including faces and mip levels.
+// A live slot alone cannot prove that its contents survived a replacement.
+bool VirtualTextureHeld(const xenos::TextureFetch& t, const std::vector<xenos::Level>& levels,
+                        uint64_t epoch, uint32_t& pages) {
+    if (!epoch || levels.empty() || !xenos::VirtualAddress(t.base) ||
+        (t.mip_base && !xenos::VirtualAddress(t.mip_base))) return false;
+    const auto read = xenos::texture_source.load(std::memory_order_acquire);
+    if (!read) return false;
+    bool held = true;
+    EachSpan(t, levels, [&](uint32_t address, uint32_t size) {
+        if (!held && !pages) return;
+        if (!size || !xenos::VirtualAddress(address) || size > mem::kLargeEnd - address ||
+            read(address, size) != mem::Base() + address ||
+            !mem::SnapshotSpanUnchanged(mem::Base() + address, size, epoch, pages)) held = false;
+    });
+    return held;
+}
+
 // nothing wrote a watched texture's pages since it was watched; a write ends the watch
-bool Unwritten(Texture& tex) {
+bool Unwritten(Texture& tex, const gpu::MappedCaptures& pool) {
+    if (tex.virtual_epoch) {
+        uint32_t no_arm = 0;
+        if (pool.map_city_streams && !pool.ShadowFailed() &&
+            VirtualTextureHeld(tex.guest, tex.guest_levels, tex.virtual_epoch, no_arm)) return true;
+        tex.virtual_epoch = 0;
+        return false;
+    }
     if (!tex.watched) return false;
     uint64_t writes = mem::Writes();
     if (writes == tex.writes_seen) return true;
@@ -3671,6 +3720,7 @@ bool Unwritten(Texture& tex) {
 
 // counts before protection: a write that lands after the hash that follows still moves them
 bool WatchPages(Texture& tex) {
+    if (xenos::VirtualTexture(tex.guest)) return false;
     tex.writes_seen = mem::Writes();
     tex.write_sum = PageWrites(tex);
     bool ok = true;
@@ -3744,7 +3794,7 @@ Texture* D3D12Backend::EnsureTexture(const xenos::TextureFetch& t) {
     }
     if (tex.checked != presents_) {
         tex.checked = presents_;
-        if (!Unwritten(tex)) CheckBytes(tex, t, levels);
+        if (!Unwritten(tex, city_pool_)) CheckBytes(tex, t, levels);
     }
     if (tex.pack_gen != texturedumper::Generation() || tex.hd_ui != hd_ui_) LatchPackKey(tex, t);
     if (auto job = UiArt::Take(tex.ui_job); job && !job->result.levels.empty()) {
@@ -3840,11 +3890,27 @@ void D3D12Backend::ReleasePackTextures() {
 // the hash after it sees every write before it
 void D3D12Backend::CheckBytes(Texture& tex, const xenos::TextureFetch& t, const std::vector<xenos::Level>& levels) {
     bool watching = false;
-    if (tex.stable >= kWatchAfter) {
+    const bool virtual_texture = xenos::VirtualTexture(t);
+    if (virtual_texture) {
+        tex.virtual_epoch = 0;
+        if (city_pool_.map_city_streams && !city_pool_.ShadowFailed()) {
+            // Newly armed pages cannot validate an older hash. Recheck without
+            // arming, then take a fresh hash with the certified epoch.
+            const auto before = virtual_texture_pages_;
+            auto epoch = mem::SnapshotEpoch();
+            bool held = VirtualTextureHeld(t, levels, epoch, virtual_texture_pages_);
+            if (!held && before != virtual_texture_pages_) {
+                uint32_t no_arm = 0;
+                epoch = mem::SnapshotEpoch();
+                held = VirtualTextureHeld(t, levels, epoch, no_arm);
+            }
+            if (held) tex.virtual_epoch = epoch;
+        }
+    } else if (tex.stable >= kWatchAfter) {
         watching = WatchPages(tex);
         if (!watching) tex.stable = 0;
     }
-    uint64_t h = !watching && tex.hashed_for == presents_ ? NextHash(tex) : GuestHash(t, levels);
+    uint64_t h = !virtual_texture && !watching && tex.hashed_for == presents_ ? NextHash(tex) : GuestHash(t, levels);
     if (h == tex.hash) {
         tex.stable++;
         return;
@@ -3881,7 +3947,7 @@ void D3D12Backend::HashAhead() {
     }
     hash_ahead_.clear();
     for (auto& [fetch, tex] : frame_textures_) {
-        if (!tex || tex->hashed_for == presents_ || Unwritten(*tex)) continue;
+        if (!tex || tex->hashed_for == presents_ || xenos::VirtualTexture(tex->guest) || Unwritten(*tex, city_pool_)) continue;
         if (app::kGame.defer_texture_hash && app::kGame.defer_texture_hash(tex->guest)) continue;
         tex->hashed_for = presents_;
         tex->next_state.store(kHashWaiting, std::memory_order_relaxed);
@@ -5367,7 +5433,14 @@ void D3D12Backend::BindFloats(uint32_t root, const uint8_t* be, const uint64_t (
                 uint32_t v = Be32(be + i);
                 std::memcpy(a.cpu + i, &v, 4);
             }
-            std::memcpy(L().const_last[root], be, kConstBytes);
+            // Only refresh the changing prefix of the CPU shadow when c32..255
+            // match exactly. The mapped GPU upload above must still be complete.
+            constexpr uint32_t prefix = 32 * 16;
+            auto* last = L().const_last[root];
+            if (cache_constants_ && !std::memcmp(last + prefix, be + prefix, kConstBytes - prefix))
+                std::memcpy(last, be, prefix);
+            else
+                std::memcpy(last, be, kConstBytes);
         } else {
             for (uint32_t w = 0; w < 2; w++) {
                 for (uint64_t m = read[w]; m; m &= m - 1) {
@@ -5943,21 +6016,41 @@ size_t D3D12Backend::RecordDrawGroup(size_t first, size_t count, const DrawSourc
     }
     // the render thread's list so far runs first, then each lane's share in draw order
     const auto submit_start = measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const HitchJobTimer submission;
+    const auto stamp = [&] { return submission.start ? hitch::Now() : 0; };
     ID3D12CommandList* lists[kLanes] = {};
-    L().cl->Close();
+    const HRESULT closed = L().cl->Close();
+    const auto after_close = stamp();
     lists[0] = L().cl.Get();
     for (size_t i = 0; i < lanes; i++) lists[i + 1] = lanes_[i + 1]->cl.Get();
     if (lifetime_) JoinLifetime();
     if (row) row->ready = BatchStamp();
+    const auto before_execute = stamp();
     queue_->ExecuteCommandLists(UINT(lanes + 1), lists);
+    const auto after_execute = stamp();
     if (row) row->submitted = BatchStamp();
     if (measure_copies_) ++copy_submission_;
-    L().cl->Reset(CurrentFrame().alloc.Get(), nullptr);
+    const HRESULT reset = L().cl->Reset(CurrentFrame().alloc.Get(), nullptr);
+    const auto after_reset = stamp();
     Rebind();
+    const auto rebound = stamp();
     if (measure) {
         g_perf.parallel_lists += lanes + 1;
         g_perf.parallel_submit_ms += std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - submit_start).count();
+    }
+    // A blocked submission can outlast the input freshness timeout. Preserve the job
+    // across that transition without counting a pause as a gameplay Present interval.
+    if (submission.start && rebound - submission.start >= 20'000'000) {
+        LOGR("Hitch job=parallel_submit frame=%llu driver=%u lists=%zu draws=%zu close_ms=%.3f setup_ms=%.3f "
+             "execute_ms=%.3f reset_ms=%.3f rebind_ms=%.3f close_hr=%08X reset_hr=%08X device_hr=%08X "
+             "context_changed=%u start_ns=%llu ms=%.3f",
+             (unsigned long long)frame_, unsigned((submission.epoch & 2) != 0), lanes + 1, count,
+             hitch::Ms(after_close - submission.start), hitch::Ms(before_execute - after_close),
+             hitch::Ms(after_execute - before_execute), hitch::Ms(after_reset - after_execute),
+             hitch::Ms(rebound - after_reset), uint32_t(closed), uint32_t(reset), uint32_t(dev_->GetDeviceRemovedReason()),
+             unsigned(hitch::context.load(std::memory_order_relaxed) != submission.epoch),
+             (unsigned long long)submission.start, hitch::Ms(rebound - submission.start));
     }
     return count;
 }
@@ -7612,6 +7705,7 @@ void D3D12Backend::Present(const uint32_t front[6]) {
         }
     }
     presents_++;
+    virtual_texture_pages_ = kVirtualTexturePages;
     // All recording lanes have joined. Retire the old counters before changing eligibility.
     const bool current = compare36_ ? city36_ : small_city_;
     const bool next_city = small_city_bypass_ ? WaitForSingleObject(small_city_bypass_, 0) == WAIT_TIMEOUT : current;

@@ -1,4 +1,4 @@
-# Reserve space for up to ten more entries without changing the native backing loop.
+# Reserve space for extra entries without changing the native backing loop.
 [[hook]]
 at = 0x8253A858
 call = "ReserveBuildingTable"
@@ -26,3 +26,15 @@ regs = ["r1", "r3", "r11", "r30"]
 at = 0x8260457C
 call = "SelectBuildingBudget"
 regs = ["r16"]
+
+# Use the title's direct-draw branch for virtual world blocks.
+[[hook]]
+at = 0x823BD2A4
+call = "WorldCommandStream"
+regs = ["r4", "r10", "r21"]
+
+# Preserve the full texture and mip addresses before the device stores them.
+[[hook]]
+at = 0x826AF0EC
+call = "WorldTextureFetch"
+regs = ["r3", "r5", "r7"]

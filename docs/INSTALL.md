@@ -1,21 +1,21 @@
 # Install Crackdown: The Agency Edition
 
-[Project home](../README.md) · [Linux requirements](LINUX.md) · [Controls](../CONTROLS.md)
+[Project home](../README.md) · [Linux requirements](LINUX.md) · [Controls](../CONTROLS.md) · [0.1.5 release notes](RELEASE_NOTES_0.1.5.md)
 
-If you downloaded the [Windows or Linux release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.3), extract the entire archive into a new writable folder and skip to [Gather your files](#gather-your-files). If you cloned the project or used **Code → Download ZIP**, follow the main branch instructions below. Keep the included compiler and support folders together with the launcher. Allow **10 GB of free space** beyond your original game files, plus room for saves and caches.
+If you downloaded the [0.1.5 Windows ZIP or experimental Linux archive](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.5), extract the entire archive into a new writable folder and skip to [Gather your files](#gather-your-files). If you cloned the project or used **Code → Download ZIP**, follow the [main branch instructions](#install-from-the-main-branch). Keep the included compiler and support folders together with the launcher. Allow **10 GB of free space** beyond your original game files, plus room for saves and caches.
 
 On Linux, choose a native filesystem such as ext4 that allows executables. In WSL, use your Linux home directory. Windows-mounted drives can lack the atomic rename operation that setup needs to finish. Keep the bundled `lib/` folder with the game. Check the [Linux requirements](LINUX.md#requirements) before launch.
 
 > [!IMPORTANT]
-> **Run setup once for 0.1.3**, even if you played an earlier version. Close the game, [back up your saves and settings](#saves-and-updates) and extract the complete package into a fresh folder. Run setup with your original files to rebuild the game module and prepare the updated menus.
+> **Already playing an earlier version?** Close the game and [back up your saves, settings and mods](#saves-and-updates). You can update in place with the incremental updater or install the full package in a fresh folder. Run setup once for 0.1.5 to rebuild the game module and prepare the menus.
 
 ## Install from the main branch
 
-1. Extract the source ZIP or open your clone in a writable folder. Leave the installer scripts with the rest of the project.
+1. Extract the **Code → Download ZIP** archive or open your clone in a writable folder. Leave the installer scripts with the rest of the project. The separate `-Source.zip` release asset is for developers.
 2. On **Windows**, double-click `Install Crackdown.cmd`. On **Linux**, run `bash install.sh` with Bash, curl, tar, sha256sum and Python 3.10+ available.
 3. Open the newly created **Crackdown Windows** or **Crackdown Linux** folder. Use the `assets/` folder and `recomplauncher.json` inside it. The top-level source manifest is a build input.
 
-The installer fetches only the platform package from the 0.1.3 release and verifies its SHA-256 before extraction. For offline setup, place that exact ZIP or tar.gz beside the installer with its original filename. Existing installation folders are left alone. If your system blocks scripts, use the [platform release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.3) directly.
+The installer fetches only your platform package from the [0.1.5 release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.5) and verifies its SHA-256 before extraction. For offline setup, place that exact ZIP or tar.gz beside the installer with its original filename. Existing installation folders are left alone. If your system blocks scripts, extract the platform package directly.
 
 ## Gather your files
 
@@ -66,14 +66,14 @@ Native Linux uses Vulkan. To try Direct3D 11 or 12 through Proton, use the Windo
 ## Optional mod
 
 1. Finish setup with both packs and close the game. Open **Mods** in the Windows or native Linux launcher and choose **Download and install** for Judge Dredd.
-2. The launcher verifies `Crackdown-Judge-Dredd.zip` from the [matching GitHub release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.3) and builds the appearance locally from your installed files. Leave the generated files in `mods/`. The launcher handles the download and extraction.
+2. The launcher verifies `Crackdown-Judge-Dredd.zip` from the [matching GitHub release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.5) and builds the appearance locally from your installed files. Leave the generated files in `mods/`. The launcher handles the download and extraction.
 3. Choose **Play** and find Judge Dredd at the end of **Campaign → Browse Agent Appearance Options**. To switch back, select a standard Agent in Campaign, close the game and choose **Mods → Disable**. Use **Enable** to restore the installed mod.
 
 If you use Proton, install the mod in the Windows package with its own launcher. Each installation builds its own copy.
 
 ## Saves and updates
 
-RecompLauncher uses instance 7 in this installation. The standalone launcher also defaults to instance 7. Close the game and back up your saves and settings before updating.
+RecompLauncher uses instance 7 in this installation. The standalone launcher also defaults to instance 7. Close the game and back up your saves, settings and `mods/` folder before updating.
 
 | Platform | Instance 7 saves | Game settings |
 | --- | --- | --- |
@@ -82,11 +82,23 @@ RecompLauncher uses instance 7 in this installation. The standalone launcher als
 
 If you selected another instance in the Linux launcher, back up its folder instead. Instance 1 uses `hdd/` and instances 2 through 8 use `hdd2/` through `hdd8/`.
 
-Keep your previous installation while you prepare the new version. To reuse an existing complete `assets/` tree, extract the new package beside it so the package folder and `assets/` share a parent. Leave the new package’s own `assets/SETUP.txt` in place. Setup can verify the existing files there without making a second disc copy.
+### Incremental updates
+
+The standalone updater installs the latest published stable release with a higher version number. If you already have a 0.1.5 preview, use [manual installation](#manual-installation) to switch to another build of 0.1.5.
+
+- **Standalone 0.1.0 through 0.1.3.** Close the game and launcher. Extract [Crackdown-Update.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.5/Crackdown-Update.zip) into the existing installation so `Crackdown-Update/` is beside `recomplauncher.json`. On Windows run **Update Windows.cmd** inside `Crackdown-Update/`. On Linux run `sh "Crackdown-Update/Update Linux.sh"` from the installation root. After a successful update you can remove the separate `Crackdown-Update/` folder.
+- **Standalone with built-in updates.** Choose **Settings → Check for updates**. If an **Install** button appears, confirm the version and let the update finish. Windows restarts the launcher automatically. Reopen it yourself on Linux.
+- **RecompLauncher.** Update catalog installations through RecompLauncher and run setup again.
+
+After a standalone update, open the launcher and choose **Game files → Prepare files** on Windows or **Game files → Prepare from assets** on Linux. If the launcher shows **Install** instead, choose it to reach the same preparation screen.
+
+Keep `support/SHA256SUMS` or the older top-level `SHA256SUMS`. The updater checks the installation against that inventory. It downloads and verifies only missing or changed package files, then removes obsolete files that still match the old inventory. Locally modified obsolete files stay in place. A local change that would be overwritten stops the update. Back up the named file, move it aside and retry. The updater keeps your saves, settings, mods and imported game assets in place.
+
+### Manual installation
+
+Download the [full platform package](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.5) and extract it into a fresh folder. Keep your previous installation while you prepare the new version. To reuse an existing complete `assets/` tree, extract the new package beside it so the package folder and `assets/` share a parent. Leave the new package’s own `assets/SETUP.txt` in place. Setup can verify the existing files there without making a second disc copy. For a fully independent installation, extract elsewhere and [supply your own inputs](#gather-your-files).
 
 With the game closed, copy your backed-up save folder and settings file to the corresponding locations in the new installation. If you use another Linux instance, select that profile under **Settings → Profile** and choose **Apply and return**. Check that your progress appears before removing the old folder. Keep any shared `assets/` tree in place.
-
-In the standalone launcher, **Settings → Check for updates** checks [GitHub Releases](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases) for a newer published stable version. Follow the release link to download and install it manually. RecompLauncher manages updates for catalog installs.
 
 ## Troubleshooting
 

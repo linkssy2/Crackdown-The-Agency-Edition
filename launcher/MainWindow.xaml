@@ -253,7 +253,7 @@
               AutomationProperties.Name="Check for updates" ToolTip="Check GitHub for a newer version of The Agency Edition">
        <StackPanel Orientation="Horizontal">
         <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72C;" VerticalAlignment="Center" Foreground="#79DDFF" Margin="0,0,10,0"/>
-        <TextBlock Text="Check for updates"/>
+        <TextBlock x:Name="UpdateCaption" Text="Check for updates"/>
        </StackPanel>
       </Button>
       <TextBox x:Name="UpdateResult" FontSize="15" Foreground="#89E6FF" Margin="10,2,0,0" MaxHeight="65"

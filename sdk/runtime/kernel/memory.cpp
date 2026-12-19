@@ -167,6 +167,7 @@ static uint8_t* Reserve() {
 #ifdef _WIN32
 static LONG CALLBACK OnWatchedWrite(EXCEPTION_POINTERS* e);
 static bool g_watch_handler_ready = false;
+static void ForgetVirtualPages(uint32_t first, uint64_t end) noexcept;
 #endif
 
 bool Init() {
@@ -192,6 +193,7 @@ bool Commit(uint32_t va, uint32_t size) {
     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
 #ifdef _WIN32
+    ForgetVirtualPages(first, end);
     bool ok = VirtualAlloc(g_base + first, size_t(end - first), MEM_COMMIT, PAGE_READWRITE) != nullptr;
 #else
     bool ok = mprotect(g_base + first, size_t(end - first), PROT_READ | PROT_WRITE) == 0;
@@ -210,6 +212,7 @@ void Decommit(uint32_t va, uint32_t size) {
     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
 #ifdef _WIN32
+    ForgetVirtualPages(first, end);
     VirtualFree(g_base + first, size_t(end - first), MEM_DECOMMIT);
 #else
     madvise(g_base + first, size_t(end - first), MADV_DONTNEED);
@@ -640,6 +643,113 @@ static std::array<bool, kPhysicalPages> g_geometry_armed{};
 // the original fault handler. Such a page may never certify equality.
 static std::array<bool, kPhysicalPages> g_partial_protection{};
 
+// Large-heap pages have one address and no physical aliases. Keep their
+// ownership and write history separate from the texture/physical watchers.
+struct VirtualSnapshot {
+    std::atomic<uint64_t> since{};
+    std::atomic<uint32_t> end{}; // exclusive end of the registered allocation
+    bool closed = false; // under g_watch_lock, including a failed restore
+};
+static std::array<VirtualSnapshot, (kLargeEnd - kLargeBase) / kPage> g_virtual_snapshot{};
+static std::atomic<bool> g_virtual_tracking{false};
+
+static VirtualSnapshot& VirtualPage(uint32_t va) noexcept {
+    return g_virtual_snapshot[(va - kLargeBase) / kPage];
+}
+
+void RegisterSnapshotRange(uint32_t va, uint32_t bytes) noexcept {
+    if (!g_watch_handler_ready || va < kLargeBase || va >= kLargeEnd || va % kPage ||
+        bytes < kPage || bytes > kLargeEnd - va) return;
+    const uint32_t end = va + (bytes & ~(kPage - 1));
+    std::lock_guard allocation(g_lock);
+    std::lock_guard watch(g_watch_lock);
+    for (auto at = va; at < end; at += kPage)
+        if (!IsCommitted(at) || VirtualPage(at).end.load(std::memory_order_relaxed) || VirtualPage(at).closed) return;
+    for (auto at = va; at < end; at += kPage) {
+        VirtualPage(at).since.store(0, std::memory_order_release);
+        VirtualPage(at).end.store(end, std::memory_order_release);
+    }
+    g_virtual_tracking.store(true, std::memory_order_release);
+}
+
+// Called under g_watch_lock. Invalidate each affected slot before opening
+// it in bulk. Only a failed bulk restore needs individual page retries.
+static void OpenVirtual(uint32_t at, uint32_t end, bool forget, bool fault = false) noexcept {
+    while (at < end) {
+        const auto limit = VirtualPage(at).end.load(std::memory_order_relaxed);
+        if (!limit && !VirtualPage(at).closed) { at += kPage; continue; }
+        const auto first = at;
+        bool closed = false;
+        do {
+            auto& page = VirtualPage(at);
+            if (forget) page.end.store(0, std::memory_order_release);
+            if (page.closed) {
+                closed = true;
+                page.since.store(fault ? kRetryTag | (GetTickCount64() + 1000) : 0, std::memory_order_release);
+            }
+            at += kPage;
+        } while (at < end && at < limit && VirtualPage(at).end.load(std::memory_order_relaxed) == limit);
+        if (!closed) continue;
+        DWORD old;
+        const bool opened = VirtualProtect(g_base + first, at - first, PAGE_READWRITE, &old);
+        for (auto pos = first; pos < at; pos += kPage) {
+            auto& page = VirtualPage(pos);
+            if (page.closed && (opened || VirtualProtect(g_base + pos, kPage, PAGE_READWRITE, &old)))
+                page.closed = false;
+        }
+    }
+}
+
+static void ForgetVirtualPages(uint32_t first, uint64_t end) noexcept {
+    if (first >= kLargeEnd || end <= kLargeBase || !g_virtual_tracking.load(std::memory_order_acquire)) return;
+    std::lock_guard watch(g_watch_lock);
+    OpenVirtual(std::max(first, kLargeBase), uint32_t(std::min<uint64_t>(end, kLargeEnd)), true);
+}
+
+void ClearSnapshotRanges() noexcept { ForgetVirtualPages(kLargeBase, kLargeEnd); }
+
+// Protection established here can only help later parents. A zero budget
+// performs a lock-free query and never changes page state.
+static bool VirtualUnchanged(uint32_t va, uint32_t bytes, uint64_t epoch, uint32_t& budget) noexcept {
+    const auto limit = VirtualPage(va).end.load(std::memory_order_acquire);
+    if (va + bytes > limit) return false;
+    const auto first = va & ~(kPage - 1), end = (va + bytes + kPage - 1) & ~(kPage - 1);
+    for (auto at = first; at < end; at += kPage) {
+        if (VirtualPage(at).end.load(std::memory_order_acquire) != limit) return false;
+        const auto since = VirtualPage(at).since.load(std::memory_order_acquire);
+        if (since && since <= epoch) continue;
+        if (!budget || (since && since < kRetryTag) || (since & ~kRetryTag) > GetTickCount64()) return false;
+        std::unique_lock watch(g_watch_lock, std::try_to_lock);
+        if (!watch.owns_lock() || ScopedGuestWrite::OverlapsVirtual(first, end)) return false;
+        if (VirtualPage(first).end.load(std::memory_order_relaxed) != limit) return false;
+        const auto now = GetTickCount64();
+        const auto begin = at;
+        const auto stop = std::min(end, begin + std::min(budget, 128u) * kPage);
+        while (at < stop) {
+            const auto& page = VirtualPage(at);
+            if (page.end.load(std::memory_order_relaxed) != limit || page.closed ||
+                (page.since.load(std::memory_order_relaxed) & ~kRetryTag) > now) break;
+            at += kPage;
+        }
+        if (at == begin) return false;
+        const auto count = (at - begin) / kPage;
+        budget -= count;
+        DWORD old;
+        const bool closed = VirtualProtect(g_base + begin, at - begin, PAGE_READONLY, &old);
+        const bool partial = !closed && !VirtualProtect(g_base + begin, at - begin, PAGE_READWRITE, &old);
+        const auto activation = closed ? g_snapshot_epoch.fetch_add(1, std::memory_order_acq_rel) + 1
+                                       : kRetryTag | (now + 1000);
+        if (closed) g_snapshot_arms.fetch_add(count, std::memory_order_relaxed);
+        for (auto p = begin; p < at; p += kPage) {
+            auto& page = VirtualPage(p);
+            page.closed = closed || partial;
+            page.since.store(activation, std::memory_order_release);
+        }
+        return false;
+    }
+    return true;
+}
+
 static bool ProtectPages(uint32_t page, uint32_t count, DWORD access) {
     bool success = true;
     auto set = [&](uint8_t* at, size_t bytes) {
@@ -706,6 +816,23 @@ static LONG CALLBACK OnWatchedWrite(EXCEPTION_POINTERS* e) {
     uintptr_t base = reinterpret_cast<uintptr_t>(g_base);
     uint64_t va = at - base;
     if (at < base && at >= base - kEdge) va = kSpace - (base - at);
+    if (va >= kLargeBase && va < kLargeEnd) {
+        if (!g_virtual_tracking.load(std::memory_order_acquire)) return EXCEPTION_CONTINUE_SEARCH;
+        const auto first = uint32_t(va) & ~(kPage - 1);
+        std::lock_guard watch(g_watch_lock);
+        auto& page = VirtualPage(first);
+        if (!page.closed && !page.end.load(std::memory_order_relaxed)) return EXCEPTION_CONTINUE_SEARCH;
+        if (page.closed) {
+            g_snapshot_faults.fetch_add(1, std::memory_order_relaxed);
+            OpenVirtual(first, first + kPage, false, true);
+            if (!page.closed) return EXCEPTION_CONTINUE_EXECUTION;
+        }
+        // Another writer can have opened the page before we acquired the lock.
+        MEMORY_BASIC_INFORMATION mi;
+        if (VirtualQuery(reinterpret_cast<void*>(at), &mi, sizeof(mi)) && mi.Protect == PAGE_READWRITE)
+            return EXCEPTION_CONTINUE_EXECUTION;
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     if (va < kPhysical64k || va >= kSpace) return EXCEPTION_CONTINUE_SEARCH;
     uint32_t page = PhysicalFromVirtual(uint32_t(va)) / kPage;
     std::lock_guard<std::mutex> lock(g_watch_lock);
@@ -742,13 +869,15 @@ bool Watch(uint32_t pa, uint32_t size) {
 }
 
 static void UnwatchLocked(uint64_t start, uint64_t end) {
-    for (uint64_t at = start; at < end; at += kPage) {
+    if (start < kLargeEnd && end > kLargeBase && g_virtual_tracking.load(std::memory_order_acquire))
+        OpenVirtual(uint32_t(std::max<uint64_t>(start, kLargeBase)), uint32_t(std::min<uint64_t>(end, kLargeEnd)), false);
+    for (uint64_t at = std::max<uint64_t>(start, kPhysical64k); at < end; at += kPage) {
         uint32_t page = PhysicalFromVirtual(uint32_t(at)) / kPage;
         if (g_watched[page]) Open(page);
     }
 }
 void Unwatch(uint32_t va, uint32_t size) {
-    if (!size || !InPhysical(va)) return;
+    if (!size || (!InPhysical(va) && (va < kLargeBase || va >= kLargeEnd))) return;
     const uint64_t end = std::min<uint64_t>(uint64_t(va) + size, kSpace);
     std::lock_guard<std::mutex> lock(g_watch_lock);
     UnwatchLocked(va & ~(kPage - 1), end);
@@ -757,8 +886,8 @@ void Unwatch(uint32_t va, uint32_t size) {
 ScopedGuestWrite* ScopedGuestWrite::active_ = nullptr;
 ScopedGuestWrite::ScopedGuestWrite(uint32_t va, uint32_t size) noexcept {
     const uint64_t end = std::min<uint64_t>(uint64_t(va) + size, kSpace);
-    if (!size || end <= kPhysical64k) return;
-    start_ = std::max(va & ~(kPage - 1), kPhysical64k);
+    if (!size || (end <= kPhysical64k && (va >= kLargeEnd || end <= kLargeBase))) return;
+    start_ = std::max(va & ~(kPage - 1), kLargeBase);
     end_ = (end + kPage - 1) & ~uint64_t(kPage - 1);
     std::lock_guard lock(g_watch_lock);
     next_ = active_;
@@ -787,6 +916,11 @@ bool ScopedGuestWrite::Overlaps(uint32_t first, uint32_t last) noexcept {
     }
     return false;
 }
+bool ScopedGuestWrite::OverlapsVirtual(uint32_t first, uint32_t end) noexcept {
+    for (auto* w = active_; w; w = w->next_)
+        if (w->start_ < end && first < w->end_) return true;
+    return false;
+}
 
 uint64_t SnapshotEpoch() noexcept { return g_snapshot_epoch.load(std::memory_order_acquire); }
 uint64_t SnapshotFaults() noexcept { return g_snapshot_faults.load(std::memory_order_relaxed); }
@@ -795,7 +929,10 @@ uint64_t SnapshotArmedPages() noexcept { return g_snapshot_arms.load(std::memory
 bool SnapshotSpanUnchanged(const uint8_t* source, size_t bytes, uint64_t parent_epoch, uint32_t& budget) noexcept {
     const uintptr_t va = uintptr_t(source) - uintptr_t(g_base);
     if (!g_watch_handler_ready || !parent_epoch || parent_epoch >= kRetryTag || !bytes || bytes > (2u << 20) ||
-        va < kPhysical64k || va >= kSpace || bytes > kSpace - va) return false;
+        va >= kSpace || bytes > kSpace - va) return false;
+    if (va >= kLargeBase && va < kLargeEnd)
+        return VirtualUnchanged(uint32_t(va), uint32_t(bytes), parent_epoch, budget);
+    if (va < kPhysical64k) return false;
     const uint32_t pa = PhysicalFromVirtual(uint32_t(va));
     if (!pa || bytes > kPhysicalSize - pa) return false;
     const uint32_t first = pa / kPage, end = uint32_t((pa + bytes + kPage - 1) / kPage);
@@ -842,6 +979,9 @@ void Unwatch(uint32_t, uint32_t) {}
 ScopedGuestWrite::ScopedGuestWrite(uint32_t, uint32_t) noexcept {}
 ScopedGuestWrite::~ScopedGuestWrite() = default;
 bool ScopedGuestWrite::Overlaps(uint32_t, uint32_t) noexcept { return false; }
+bool ScopedGuestWrite::OverlapsVirtual(uint32_t, uint32_t) noexcept { return false; }
+void RegisterSnapshotRange(uint32_t, uint32_t) noexcept {}
+void ClearSnapshotRanges() noexcept {}
 uint64_t SnapshotEpoch() noexcept { return 0; }
 uint64_t SnapshotFaults() noexcept { return 0; }
 uint64_t SnapshotArmedPages() noexcept { return 0; }

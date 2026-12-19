@@ -1,6 +1,7 @@
 #include "../common/graphics_quality.h"
 #include "building_slots.h"
 #include "distant_layout.h"
+#include "core/diag.h"
 
 #include <algorithm>
 #include <cmath>
@@ -92,8 +93,12 @@ uint32_t SkylineCamera(const uint8_t* base) {
     if (!ReadableRange(character, ImageValue(0x18C9, 0x1100)) ||
         kernel::R32(camera + ImageValue(0x1644, 0x1654)) != character ||
         !(base[character + ImageValue(0x18C8, 0x10FF)] & 2) ||
-        (base[character + ImageValue(0x1551, 0xD91)] & 0x10) ||
         (base[character + ImageValue(0x18C0, 0x10F6)] & ImageValue(8, 4))) return 0;
+    // The local driver keeps the same gameplay camera. Match the title's
+    // driver bits and vehicle field used by UpdateGameplayInputContext.
+    const auto seat = base[character + ImageValue(0x1551, 0xD91)];
+    if ((seat & 0x10) && (!crackdown::NativeWorldStreaming() || !(seat & 8) ||
+        !ReadableRange(kernel::R32(character + ImageValue(0x15CC, 0xE04)), 4))) return 0;
     return camera;
 }
 
@@ -125,7 +130,7 @@ float BoxCoverage(const uint8_t* base, uint32_t camera, uint32_t box) {
 // Local to one invocation of 82604560. Never append a visual candidate to
 // the shared streaming/physics list, even temporarily.
 struct ExtraBuildings {
-    struct Entry { float distance2; uint32_t block; } entries[8]{};
+    struct Entry { float distance2; uint32_t block; } entries[crackdown::kWorldDetailedBuildingSlots]{};
     uint32_t manager{}, end{}, budget{}, count{}, next{}, current{};
 };
 thread_local ExtraBuildings extra;
@@ -155,12 +160,12 @@ bool IdleResident(uint32_t block) {
 
 void PrepareVisibleBuildingSlots(PPCContext& ctx, uint8_t* base) {
     extra.next = extra.count = extra.current = 0;
-    if (ctx.r[14] || !base || crackdown::DistantLodLevel() != 2 || !SkylineLayoutMatches()) return;
+    if (ctx.r[14] || !base || crackdown::DistantTerrainLevel() != 2 || !SkylineLayoutMatches()) return;
     const auto manager = uint32_t(ctx.r[16]);
     if (!ReadableRange(manager, 4656) || manager != kernel::R32(ImageValue(0x82DE4498, 0x82E7B990)) ||
         base[manager + 4652] || base[manager + 4653] || base[manager + 4654]) return;
     const auto begin = manager + 288, end = kernel::R32(manager + 272), budget = kernel::R32(manager + 4624);
-    if (!budget || budget > crackdown::kMaxDetailedBuildingSlots ||
+    if (!budget || budget > crackdown::DetailedBuildingSlotLimit() ||
         end <= begin || (end & 3) || end >= begin + 4 * budget) return;
     const auto directory = kernel::R32(manager + 2596), slot = kernel::R32(ImageValue(0x82DE2708, 0x82E79B64));
     constexpr unsigned blocks = 503;
@@ -168,7 +173,8 @@ void PrepareVisibleBuildingSlots(PPCContext& ctx, uint8_t* base) {
         kernel::R32(manager + 2600) != directory + 4 * blocks) return;
     const auto camera = SkylineCamera(base);
     if (!camera) return;
-    const auto limit = std::min(uint32_t(std::size(extra.entries)), budget - (end - begin) / 4);
+    const bool city = crackdown::CityDetailExperiment();
+    const auto limit = std::min(city ? uint32_t(std::size(extra.entries)) : 8u, budget - (end - begin) / 4);
     extra.manager = manager;
     extra.end = end;
     extra.budget = budget;
@@ -191,7 +197,7 @@ void PrepareVisibleBuildingSlots(PPCContext& ctx, uint8_t* base) {
             const float d = std::max(0.f, std::max(lo - eye[j], eye[j] - hi));
             d2 += d * d;
         }
-        if (!(d2 > 0 && d2 <= 360.f * 360.f) ||
+        if (!(d2 > 0 && std::isfinite(d2)) || (!city && d2 > 360.f * 360.f) ||
             (extra.count == limit && d2 >= extra.entries[limit - 1].distance2)) continue;
         uint32_t at = begin;
         while (at != end && kernel::R32(at) != block) at += 4;
@@ -208,13 +214,34 @@ void PrepareVisibleBuildingSlots(PPCContext& ctx, uint8_t* base) {
         for (unsigned j = extra.count - 1; j > pos; --j) extra.entries[j] = extra.entries[j - 1];
         extra.entries[pos] = {d2, block};
     }
+    if (city && diag::Perf()) {
+        static thread_local unsigned samples = 0;
+        if (samples++ % 120 == 0) {
+            const auto count = ImageValue(0x8310D940, 0x83134ED0);
+            const auto lights = ReadableRange(count, 4) ? kernel::R32(count) : 0;
+            float finest = 0;
+            unsigned ready = 0;
+            for (unsigned j = 0; j < extra.count; ++j) {
+                const auto model = kernel::R32(extra.entries[j].block + 368);
+                if (ReadableRange(model, slot * 832 + 819) && (base[model + slot * 832 + 818] & 1)) {
+                    ++ready;
+                    finest = std::sqrt(extra.entries[j].distance2);
+                }
+            }
+            LOGR("Crackdown city test native=%u candidates=%u farthest=%.1f finest=%.1f budget=%u sphere_lights=%u "
+                 "skyline=%u installed=%u fine_visible=%u eye=%.1f,%.1f,%.1f",
+                 (end - begin) / 4, extra.count, extra.count ? std::sqrt(extra.entries[extra.count - 1].distance2) : 0.f,
+                 finest, budget, lights, kernel::R32(manager + 4648), crackdown::InstalledSkylineGroups(base, manager),
+                 ready, eye[0], eye[1], eye[2]);
+        }
+    }
 }
 
 bool NextVisibleBuilding(PPCContext& ctx, uint8_t* base) {
     extra.current = 0;
     if (extra.next >= extra.count || uint32_t(ctx.r[23]) != extra.end ||
         uint32_t(ctx.r[11]) != extra.end || uint32_t(ctx.r[16]) != extra.manager ||
-        !base || crackdown::DistantLodLevel() != 2 || kernel::R32(extra.manager + 4624) != extra.budget)
+        !base || crackdown::DistantTerrainLevel() != 2 || kernel::R32(extra.manager + 4624) != extra.budget)
         return false;
     // Old requests may occupy all slots even after leaving the camera.
     const auto residents = kernel::R32(extra.manager + 2608), start = extra.manager + 2624;
@@ -253,7 +280,7 @@ bool ProtectVisibleBuilding(PPCContext& ctx, uint8_t* base) {
     // Called inside the title's lock. Revalidate the exact chosen victim,
     // including the case where native code advanced past the first slot.
     if (!base || kernel::R32(extra.manager + 272) != extra.end ||
-        kernel::R32(extra.manager + 4624) != extra.budget || crackdown::DistantLodLevel() != 2) return true;
+        kernel::R32(extra.manager + 4624) != extra.budget || crackdown::DistantTerrainLevel() != 2) return true;
     if (IdleResident(uint32_t(ctx.r[31]))) return false;
     // Retry the same request after unlock. The native victim cursor advances
     // at 82604FC0 and stops at the slot budget, even on a protected tail.
@@ -273,7 +300,9 @@ void PrioritizeDistantBuildings(PPCContext& ctx, uint8_t* base) {
         !ReadableRange(stack, 128)) return;
     const uint32_t camera = SkylineCamera(base);
     if (!camera) return;
-    const float gain = std::min(200.f, (distance - 300.f) * .25f) * BoxCoverage(base, camera, stack + 96);
+    const float preference = crackdown::CityDetailExperiment() ? (distance - 300.f) * .9f
+                                                              : std::min(200.f, (distance - 300.f) * .25f);
+    const float gain = preference * BoxCoverage(base, camera, stack + 96);
     if (gain > 0) {
         const float native = static_cast<float>(ctx.f[1]);
         ctx.f[1] = native + gain;
@@ -288,7 +317,7 @@ void PrioritizeDetailedBuildings(PPCContext& ctx, uint8_t* base) {
     // high-detail block competes for a slot separately from the skyline.
     // +228 and +740 already have the native scores. Change only the visual
     // eviction comparison at +744, before the native visibility adjustment.
-    if (crackdown::DistantLodLevel() != 2 || !base || !SkylineLayoutMatches()) return;
+    if (crackdown::DistantTerrainLevel() != 2 || !base || !SkylineLayoutMatches()) return;
     const auto point = uint32_t(ctx.r[6]), block = uint32_t(ctx.r[8]);
     if (!ReadableRange(point, 25) || !base[point + 24] || !StaticBlock(block)) return;
     const float radius = ppc_ldf32(base + point + 16);

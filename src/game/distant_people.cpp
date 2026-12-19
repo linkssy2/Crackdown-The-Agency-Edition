@@ -224,7 +224,7 @@ void BuildPedestrianPalette(PPCContext& ctx, uint8_t* base) {
     auto& r = ctx.r;
     const auto hierarchy = ImageValue(0x83058D00, 0x8307DB70);
     constexpr uint32_t hierarchyBytes = 1418, frameBytes = 9408;
-    if (!base || base != kernel::g_base || crackdown::DistantLodLevel() != 2 || !VerifiedPalette() ||
+    if (!base || base != kernel::g_base || crackdown::DistantNpcLevel() != 2 || !VerifiedPalette() ||
         r[11] != 1 || r[22] < 3 || r[22] > kSkinBytes / 48 || r[27] < 1 || r[27] > 3 ||
         r[1] > mem::kPhysical64k - frameBytes || r[28] > mem::kPhysical64k - kSkinBytes ||
         r[29] > UINT32_MAX - 55 * 64 || r[10] != r[1] + 1184 || r[24] != r[1] + 160 ||
@@ -290,7 +290,7 @@ void BuildPedestrianPalette(PPCContext& ctx, uint8_t* base) {
 }
 
 void ChoosePedestrianLod(PPCContext& ctx, uint8_t* base) {
-    if (crackdown::DistantLodLevel() != 2 || !base || uint32_t(ctx.r[31]) != Pool() ||
+    if (crackdown::DistantNpcLevel() != 2 || !base || uint32_t(ctx.r[31]) != Pool() ||
         !VerifiedCrowd()) return;
     const auto original = uint32_t(ctx.r[11]);
     if (!Backed(original, 24) || kernel::R16(original + 14) <= 1) return;
@@ -306,7 +306,7 @@ void ChoosePedestrianLod(PPCContext& ctx, uint8_t* base) {
 }
 
 bool ClaimPedestrianOverflow(PPCContext& ctx, uint8_t* base) {
-    if (crackdown::DistantLodLevel() != 2 || !base || uint32_t(ctx.r[31]) != Pool() ||
+    if (crackdown::DistantNpcLevel() != 2 || !base || uint32_t(ctx.r[31]) != Pool() ||
         uint32_t(ctx.r[11]) != kAnimations || !VerifiedCrowd() || kernel::R32(Count()) != kAnimations)
         return false;
     const auto skin = ExtraSkin(uint32_t(ctx.r[30]));
@@ -316,7 +316,7 @@ bool ClaimPedestrianOverflow(PPCContext& ctx, uint8_t* base) {
 }
 
 void UpgradePedestrianProxies(PPCContext& ctx, uint8_t* base) {
-    if (crackdown::DistantLodLevel() != 2 || !base || uint32_t(ctx.r[31]) != Pool() ||
+    if (crackdown::DistantNpcLevel() != 2 || !base || uint32_t(ctx.r[31]) != Pool() ||
         !VerifiedCrowd() || kernel::R32(FocusCount()) != 1) return;
     const auto draw = Pool() + DrawOffset();
     const uint32_t used = kernel::R32(Count()), proxies = kernel::R32(draw - 4);
@@ -408,7 +408,7 @@ bool RetainDistantPedestrian(PPCContext& ctx, uint8_t* base) {
         queued != slots - 1 - tail || front + queued > index ||
         uint32_t(ctx.r[28]) != indices + index * 4 || kernel::R32(indices + index * 4) != actor ||
         kernel::R16(actor + ImageValue(658, 342)) != slot / Stride()) return false;
-    if (kernel::R32(Count()) >= 150 && (crackdown::DistantLodLevel() != 2 || !ExtraSkin(actor))) return false;
+    if (kernel::R32(Count()) >= 150 && (crackdown::DistantNpcLevel() != 2 || !ExtraSkin(actor))) return false;
 
     // A detached cell clears membership. Never prolong the route into its next
     // path lookup. The route tick decrements +176 on disc and +156 on TU6.

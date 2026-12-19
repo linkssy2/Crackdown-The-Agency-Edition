@@ -28,14 +28,13 @@ AUDIO_FILES = {
 }
 
 
-def compiler_inputs():
-    compiler = OVERLAYS / "compiler"
+def compiler_inputs(compiler=OVERLAYS / "compiler", generated=ROOT / "generated"):
     for name in ("game.toml", "game.overrides", "xdk4802.toml", "frame_rate.toml", "free_aim.toml",
                  "free_aim_hud.toml", "free_aim_pose.toml", "intro_skip.toml", "distant_objects.toml",
                  "distant_traffic.toml", "traffic_activity.toml", "population_traffic.toml", "distant_people.toml",
                  "population_people.toml", "character_lod.toml", "distant_buildings.toml", "building_slots.toml"):
         file = compiler / "config" / name
-        source = ROOT / ("generated/game/overrides.txt" if name == "game.overrides" else "config/" + name)
+        source = generated / "game/overrides.txt" if name == "game.overrides" else ROOT / "config" / name
         if source.read_bytes() != file.read_bytes():
             raise ValueError(f"Stale compiler configuration {name}")
         yield "compiler/config/" + name, file
@@ -48,7 +47,8 @@ def payload(windows=False):
     yield "recomplauncher.json", (ROOT if windows else ROOT / "linux") / "recomplauncher.json"
     yield ("support/Read me.md" if windows else "RECOMPLAUNCHER.md"), ROOT / "docs/RECOMPLAUNCHER.md"
     yield "assets/SETUP.txt", ROOT / "launcher/SETUP.txt"
-    for name in ("game_files.py", "setup_backend.py", "rar_reader.py", "disc_import.py", "check_updates.py", "build_game.py"):
+    for name in ("game_files.py", "setup_backend.py", "rar_reader.py", "disc_import.py",
+                 "check_updates.py", "incremental.py", "build_game.py"):
         yield base + name, ROOT / "launcher" / name
     yield "mods/Read me.txt", ROOT / "launcher/MODS.txt"
     yield base + "mods.py", ROOT / "launcher/mods.py"

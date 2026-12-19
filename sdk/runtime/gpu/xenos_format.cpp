@@ -391,7 +391,10 @@ void LoadLevel(const uint8_t* guest, const TextureFetch& t, const Level& l, uint
     uint32_t expand = fi.block / fi.host_block;  // host elements across one guest block
     row_pitch = bw * expand * fi.host_bytes;
     out.assign(size_t(row_pitch) * bh * expand, 0);
-    const uint8_t* src = guest + l.address + size_t(slice) * l.face_stride;
+    const size_t offset = size_t(slice) * l.face_stride;
+    const auto* memory = TextureBytes(guest, l.address, offset + uint64_t(l.pitch_blocks) * l.rows_blocks * fi.bytes);
+    if (!memory) return;
+    const uint8_t* src = memory + offset;
     if (fi.convert == Convert::None && expand == 1 && fi.host_bytes == fi.bytes) {
         CopyLevel(src, t, l, fi, bw, bh, out.data(), row_pitch);
         return;

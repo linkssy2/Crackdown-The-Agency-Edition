@@ -201,7 +201,7 @@ static uint32_t TrafficManager() {
 }
 
 uint32_t ExtendedTrafficManager(uint32_t volume, uint8_t* base) {
-    if (!base || DistantLodLevel() != 2 || ViewDistanceLevel() != 2 || !BaseDiscTrafficDraw() ||
+    if (!base || DistantCarsLevel() != 2 || ViewDistanceLevel() != 2 || !BaseDiscTrafficDraw() ||
         !TrafficRoadCode() || !VerifiedTrafficActivity() || !Header(ImageValue(0x82DE2338, 0x82E79778), 4) ||
         !Header(ImageValue(0x82DE6D4C, 0x82E7DA68), 12) || !Header(ImageValue(0x82DE3F3C, 0x82E7B3DC), 4) || !Header(ImageValue(0x82BAAC08, 0x82C3B438), 8)) return 0;
     const auto manager = kernel::R32(ImageValue(0x82DE2338, 0x82E79778)), player = kernel::R32(ImageValue(0x82DE3F3C, 0x82E7B3DC));
@@ -339,7 +339,7 @@ void PreferApproachingTrafficRoad(PPCContext& ctx, uint8_t* base) {
 }
 
 void ChooseDistantTrafficLod(PPCContext& ctx, uint8_t* base) {
-    if (uint32_t(ctx.r[9]) != 1 || crackdown::DistantLodLevel() != 2 || !base || !BaseDiscTrafficDraw()) return;
+    if (uint32_t(ctx.r[9]) != 1 || crackdown::DistantCarsLevel() != 2 || !base || !BaseDiscTrafficDraw()) return;
     if (!HasLod4(uint32_t(ctx.r[31]) + ImageValue(0, 64))) return;
     ctx.r[9] = 0; // both native bindings consume r9; the actor's stored selector and fade stay native
     static std::atomic_flag reported = ATOMIC_FLAG_INIT;

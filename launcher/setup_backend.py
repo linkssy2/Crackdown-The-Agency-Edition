@@ -25,6 +25,7 @@ from game_files import PACKS, asset_directory, launch_environment, verify_assets
 MANIFEST = HERE / "disc-manifest.json" if HERE.name == "payload" else ROOT / "out/launcher/disc-manifest.json"
 READY = ".crackdown-ready-v3.json"
 LEGACY_READY = ".crackdown-ready.json"
+PENDING = "support/.prepare-required"
 WINDOWS = os.name == "nt"
 
 
@@ -221,11 +222,12 @@ def saved_build(marker):
 
 def prepare_runtime(root, assets, marker, say, log):
     from build_game import build_guest
-    from overlays import prepare_overlays
+    from overlays import prepare_overlays, prepare_world
     previous = saved_build(marker)
     game = local(root / "game") if WINDOWS else root
     say("progress 0.955 Preparing menus and traffic")
     prepare_overlays(assets, game)
+    prepare_world(assets, game, say)
     build = build_guest(assets, game, say, previous, log)
     return build, build is previous
 
@@ -300,6 +302,9 @@ def install(root, args, say, log=None):
             json.dump({"disc": MANIFEST_SHA256, "format": 3, "directory": target.name, "build": build}, temp)
         try:
             os.replace(temp.name, marker)
+            pending = local(root / PENDING)
+            if pending.is_file() and pending.read_bytes() == b"Prepare game files after updating.\n":
+                pending.unlink()
         finally:
             Path(temp.name).unlink(missing_ok=True)
     say("progress 1.000 Already built" if reused else "progress 1.000 Game files ready")
@@ -316,6 +321,8 @@ def windows_intro_preference(root):
 
 
 def launch(root, dry_run, fds, *, instance=7, renderer=None, diagnostic=False, deck=False, skip_intro=None):
+    if local(root / PENDING).exists():
+        raise ValueError("Select Prepare files to finish updating the game.")
     if WINDOWS:
         marker = local(root / "assets" / READY)
         if not marker.is_file() or not marker.stat().st_size:
@@ -360,6 +367,8 @@ def launch(root, dry_run, fds, *, instance=7, renderer=None, diagnostic=False, d
 
 def prepared_build(root):
     """Check the platform's local module identity and generated overlays without preparing them."""
+    if local(root / PENDING).exists():
+        return False
     from build_game import guest_identity
     from overlays import overlays_ready
     game = local(root / "game") if WINDOWS else root

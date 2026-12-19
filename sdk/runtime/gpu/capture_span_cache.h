@@ -6,6 +6,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <vector>
 
 #if defined(_WIN32) && defined(__clang__) && defined(__x86_64__)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -55,11 +56,14 @@ struct StaticMeshStorage {
     // Keep at least half the full pool outside the static ring for active uploads
     // and retiring frames. Smaller pools keep their original four-slot limit.
     static constexpr size_t kMaxBlocks = 8;
-    explicit StaticMeshStorage(bool full_pool) : block_mask(full_pool ? kMaxBlocks - 1 : 3) {}
+    // Thousands of strips can stay visible across a city pan. Give them
+    // more lookup buckets without reserving any more mapped vertex bytes.
+    explicit StaticMeshStorage(bool full_pool, bool city = false)
+        : block_mask(full_pool ? kMaxBlocks - 1 : 3), entries(city ? 32768 : 8192) {}
     size_t Slot(uint64_t serial) const noexcept { return serial & block_mask; }
     const size_t block_mask;
     std::array<Block, kMaxBlocks> blocks;
-    std::array<Entry, 8192> entries{};
+    std::vector<Entry> entries;
     uint64_t serial = 0;
     uint32_t audits = 0;
 };
@@ -161,6 +165,7 @@ public:
         uint64_t hits = 0, saved = 0, inserted = 0, audited = 0, rejected = 0, full = 0;
     } meshes;
     void SetStaticMeshes(bool enabled) noexcept { static_meshes_ = enabled; }
+    void SetDenseCityIndices(bool enabled) noexcept { dense_city_indices_ = enabled; }
     bool StaticMeshesActive() const noexcept { return static_meshes_ && watch_ && !watch_->mismatches; }
 
     using IndexSpan = StaticIndexStorage::Span;
@@ -171,7 +176,7 @@ public:
             !arena_->Source()->allow_static || !arena_->Source()->full_static_pool ||
             !Trusted() || watch_->verify_all || byte_limit_ != SIZE_MAX || remaining_credit_ ||
             !source || bytes < 512 || bytes > 32768 || endian > 1 ||
-            bytes > UINTPTR_MAX - uintptr_t(source) || bytes * 2 > kIndexWork - index_work_) return nullptr;
+            bytes > UINTPTR_MAX - uintptr_t(source) || bytes * 2 > index_limit_ - index_work_) return nullptr;
         try {
             auto& cache = arena_->Source()->city_indices;
             if (!cache) cache = std::make_shared<StaticIndexStorage>();
@@ -269,7 +274,7 @@ public:
             !Trusted() || watch_->verify_all || byte_limit_ != SIZE_MAX || remaining_credit_ ||
             (containment_ && !containment_->reuse) || !TryIndices() || !(slot.hits & 63) ||
             (watch_->checks & 63) == 63 || !slot.owned || !slot.source ||
-            slot.bytes > (kIndexWork - index_work_) / 2 ||
+            slot.bytes > (index_limit_ - index_work_) / 2 ||
             e.generation != generation_ || e.owned != vertex || !(e.key == key) ||
             e.source != key.base + key.first || e.bytes != key.end - key.first || e.bytes < kContainmentMinimum ||
             !arena_->Contains(slot.owned, slot.bytes) || !arena_->Contains(e.owned, e.bytes)) return false;
@@ -323,7 +328,7 @@ public:
             }
             return nullptr;
         }
-        if (bytes * 2 > kIndexWork - index_work_ || !arena_->Contains(slot.owned, bytes)) return nullptr;
+        if (bytes * 2 > index_limit_ - index_work_ || !arena_->Contains(slot.owned, bytes)) return nullptr;
         index_work_ += bytes * 2;
         if (!watch_->unchanged(source, bytes, parent_epoch_, no_arm)) return nullptr;
         if ((slot.hits++ & 63) == 0 && std::memcmp(slot.owned, source, bytes)) {
@@ -364,8 +369,14 @@ public:
         movable_ = contained_movable_ = 0;
         // Fence parents and bounded arenas keep their original accounting.
         reserve_ = use_containing && !max_work_credit && byte_limit == SIZE_MAX ? 2 * kTransfer : 0;
-        mesh_pages_ = reserve_ ? 48 : 0;
-        mesh_probes_ = 16;
+        mapped_city_ = reserve_ && arena.Source() && arena.Source()->map_city_streams;
+        // Dense city passes can share more than 16 MiB of indices. Charge both
+        // operands against one parent limit across building and actor strips.
+        const auto* source = arena.Source();
+        const bool full_pool = reserve_ && source && source->allow_static && source->full_static_pool;
+        index_limit_ = dense_city_indices_ && full_pool ? 2 * kIndexWork : kIndexWork;
+        mesh_pages_ = mapped_city_ ? 768 : reserve_ ? 48 : 0;
+        mesh_probes_ = mapped_city_ ? 128 : 16;
         byte_limit_ = byte_limit;
         work_ = 0;
         remaining_credit_ = max_work_credit;
@@ -515,8 +526,9 @@ private:
     // Re-arming after a write cannot revive an older entry.
     const uint8_t* StaticMesh(Key key, const uint8_t* source, size_t bytes, size_t bucket, bool& reused) {
         auto& pool = *arena_->Source();
-        if (!pool.meshes) pool.meshes = std::make_shared<StaticMeshStorage>(pool.full_static_pool);
+        if (!pool.meshes) pool.meshes = std::make_shared<StaticMeshStorage>(pool.full_static_pool, pool.map_city_streams);
         auto& store = *pool.meshes;
+        if (store.entries.size() != kEntries) bucket = Bucket(source, bytes, store.entries.size());
         auto* victim = &store.entries[bucket];
         for (size_t i = 0; i < kWays; ++i) {
             auto& e = store.entries[bucket + i];
@@ -549,10 +561,12 @@ private:
         if (!watch_->unchanged(source, bytes, parent_epoch_, no_arm)) {
             meshes.rejected += bytes;
             // Many city strips occur only once per parent and miss the usual
-            // repeat check. Rotate through buckets and leave 32 pages for it.
+            // repeat check. On the full city pool start both building formats
+            // on first sight. Smaller pools still sample rotating buckets.
             // Even a successful request helps only subsequent parents.
-            if (key.stride == 28 && bytes >= (8u << 10) && watch_->arm_pages > 32 &&
-                mesh_pages_ && mesh_probes_ && ((bucket / kWays + generation_) & 3) == 0 &&
+            const bool candidate = mapped_city_ ? key.stride == 28 || key.stride == 36 :
+                key.stride == 28 && bytes >= (8u << 10) && ((bucket / kWays + generation_) & 3) == 0;
+            if (candidate && watch_->arm_pages > 32 && mesh_pages_ && mesh_probes_ &&
                 !watch_->verify_all && watch_->allow_proven_overflow && pool.full_static_pool) {
                 --mesh_probes_;
                 const auto limit = std::min(mesh_pages_, watch_->arm_pages - 32);
@@ -600,8 +614,11 @@ private:
     // span to the caller only if a previously skipped charge can fit here.
     // Never arm a page or transfer a scheduled audit.
     bool ProvenOverflow(const uint8_t* source, size_t bytes, bool contained, bool* unprotected = nullptr) noexcept {
+        // Large city passes can reference 460 MiB in one parent. Raise only
+        // the proof allowance. The limit for actual byte comparisons stays fixed.
+        const uint64_t limit = mapped_city_ ? 1024ull << 20 : kProvenWork;
         if (!parent_epoch_ || !watch_->allow_proven_overflow || watch_->verify_all || !Trusted() ||
-            bytes > (kProvenWork - proven_work_) / 2) return false;
+            bytes > (limit - proven_work_) / 2) return false;
         uint32_t no_arm = 0;
         if (bytes < kContainmentMinimum || !watch_->unchanged(source, bytes, parent_epoch_, no_arm)) {
             if (unprotected) *unprotected = true;
@@ -792,10 +809,10 @@ private:
         size_t bytes = 0;
         uint64_t generation = 0;
     };
-    static size_t Bucket(const uint8_t* source, size_t bytes) noexcept {
+    static size_t Bucket(const uint8_t* source, size_t bytes, size_t entries = kEntries) noexcept {
         uint64_t x = uintptr_t(source) ^ (uint64_t(bytes) * 0x9E3779B97F4A7C15ull);
         x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ull; x ^= x >> 27;
-        return size_t(x) & (kEntries - kWays);
+        return size_t(x) & (entries - kWays);
     }
     std::array<Entry, kEntries> entries_{};
     std::array<uint8_t, kEntries / kWays> next_{};
@@ -807,11 +824,14 @@ private:
     uint64_t movable_ = 0, contained_movable_ = 0, reserve_ = 0;
     bool wide_ = false;
     bool static_meshes_ = false;
+    bool dense_city_indices_ = false;
+    bool mapped_city_ = false;
     uint16_t late_start_ = 0, late_seen_ = 0;
     size_t byte_limit_ = SIZE_MAX;
     uint64_t generation_ = 0, work_ = 0, remaining_credit_ = 0;
     std::unique_ptr<ContainmentProbe> containment_;
     static constexpr uint32_t kIndexStorage = 256u << 10, kIndexWork = 32u << 20;
+    uint32_t index_limit_ = kIndexWork;
     std::array<ActorSlot, 128> indices_{};
     uint32_t index_attempts_ = 0, index_hits_ = 0, index_work_ = 0, index_storage_ = 0, index_pages_ = 0;
     uint32_t city_seed_bytes_ = 0, city_pages_ = 0;

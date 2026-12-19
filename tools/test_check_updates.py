@@ -97,6 +97,18 @@ class ReleaseChecks(unittest.TestCase):
         self.response.read.return_value = b"[]"
         self.assertIn("No numbered", self.run_check())
 
+    def test_install_offer_requires_uploaded_platform_index_with_digest(self):
+        platform = "Windows" if os.name == "nt" else "Linux"
+        asset = dict(name=updates.update_index(platform), state="uploaded", digest="sha256:" + "b" * 64)
+        for changes in ({}, {"state": "starter"}, {"name": "game.zip"}, {"digest": None}):
+            self.response.read.return_value = json.dumps([dict(
+                tag_name="v1.0.0", draft=False, published_at="2026-01-02", assets=[asset | changes])]).encode()
+            result = self.run_check()
+            if changes:
+                self.assertIn("https://github.com/team/agency/", result)
+            else:
+                self.assertEqual(result, "update|v1.0.0")
+
     def test_failed_http_does_not_follow_redirects_or_print_response(self):
         for status in (301, 403, 404, 429, 503):
             self.response.status = status

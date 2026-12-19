@@ -474,6 +474,9 @@ constexpr RegisterCoverage TileRegisterCoverage() {
 // the banks of a State in one place, as each side of the queue last saw them
 class Banks {
 public:
+    bool cache_constants = false;
+    uint64_t constant_hits = 0, constant_probes = 0;
+
     // the title's side: s's blocks that differ from the last recorded, kept as the new last; of the float constants
     // and fetch constants only the blocks in consts (a bit each, vertex then pixel) and fetches, as the renderer reads
     // only what the shaders read
@@ -584,7 +587,20 @@ private:
             // a whole span read, as a relative read takes them, mostly matches: one compare first
             uint32_t span = w * 64 * kBlock;
             if (mask[w] == ~0ull && state_equal::Fixed<64 * kBlock, Wide>(from + span, bytes_ + bank_at + span)) continue;
-            for (uint64_t m = mask[w]; m; m &= m - 1) {
+            uint64_t m = mask[w];
+            if constexpr (N == 4) {
+                // Relative VS reads often change only c0..31. Reuse c32..127 from
+                // the recorded bank only on an exact match. The upper half still
+                // has its own check, and sparse or dense deltas keep their masks.
+                if (w == 0 && m == ~0ull && mask[1] == ~0ull && cache_constants) {
+                    ++constant_probes;
+                    if (state_equal::Fixed<48 * kBlock, Wide>(from + kDenseOffset, bytes_ + bank_at + kDenseOffset)) {
+                        m = 0xffffull;
+                        ++constant_hits;
+                    }
+                }
+            }
+            for (; m; m &= m - 1) {
                 uint32_t at = (w * 64 + uint32_t(std::countr_zero(m))) * kBlock;
                 Take<Wide>(from + at, bank_at + at, c, used);
             }
@@ -1004,8 +1020,17 @@ public:
             }
         }
 #ifdef _WIN32
-        if (capture_spans_) geometry_compare_.Present(*capture_spans_, renderer_ == app::Renderer::D3D12 || portable_watch_);
+        if (capture_spans_) {
+            const auto* source = inner_->MappedCaptures();
+            geometry_compare_.Present(*capture_spans_, renderer_ == app::Renderer::D3D12 || portable_watch_,
+                                      source && source->map_city_streams);
+        }
 #endif
+        if (recorded_banks_.cache_constants && diag::Perf() && ++constant_frames_ % 120 == 0) {
+            LOGR("Shader constant cache: hits=%llu probes=%llu frames=120",
+                 (unsigned long long)recorded_banks_.constant_hits, (unsigned long long)recorded_banks_.constant_probes);
+            recorded_banks_.constant_hits = recorded_banks_.constant_probes = 0;
+        }
         if (compare_span_bytes_) {
             const auto now = std::chrono::steady_clock::now();
             if (++span_compare_frames_ == 1) span_compare_since_ = now;
@@ -1344,6 +1369,8 @@ private:
                  (unsigned long long)t.budget_skips, (unsigned long long)t.fallbacks,
                  t.copied_bytes / (1024.0 * 1024.0), t.reused_bytes / (1024.0 * 1024.0),
                  t.work_bytes / (1024.0 * 1024.0));
+            LOGR("capture index reuse: %.3f MiB/frame across %llu frames",
+                 t.index_reused_bytes / (1024.0 * 1024.0 * tile_frames_), (unsigned long long)tile_frames_);
             if (const auto* p = capture_spans_->ContainmentStats(); p && capture_spans_->HasContainmentReuse()) {
                 LOGR("capture containment reuse window: active/begun parents %llu/%llu, checked equal %llu %.3f MiB; "
                      "different %llu; two-operand work %.3f MiB; capped %llu %.3f MiB",
@@ -1547,6 +1574,8 @@ private:
         if (!compare_span_bytes_)
             wide_span_bytes_ = enabled("XEX_SPAN_COMPARE", policy.wide_span_comparisons) && CaptureSpanCache::WideComparisonAvailable();
         if (capture_spans_) capture_spans_->SetWideComparison(wide_span_bytes_);
+        if (capture_spans_) capture_spans_->SetDenseCityIndices(
+            r == app::Renderer::D3D12 && full_screen_world_ && inner_->WorldPath() && enabled("XEX_DENSE_CITY_INDICES", true));
         if (fence_spans_) fence_spans_->SetWideComparison(wide_span_bytes_);
         if (!compare_geometry_ && (std::getenv("XEX_SPAN_COMPARE") || policy.wide_span_comparisons))
             LOGR("Capture span equality: wide=%u ordinal=%llu next_frame=%llu compare=%u available=%u",
@@ -1578,6 +1607,7 @@ private:
             return false;
         }
         renderer_ = r;
+        recorded_banks_.cache_constants = r == app::Renderer::D3D12 && enabled("XEX_SHADER_CONSTANT_CACHE");
         // Only a title with a layout on the active backend opts into the full-screen schedule.
         const bool world = inner_->WorldPath() != nullptr;
         retain_tile_banks_ = enabled("XEX_RENDER_COMBINED", world);
@@ -3100,6 +3130,7 @@ private:
     uint32_t width_ = 0;      // the title's back buffer, for a renderer started later
     uint32_t height_ = 0;
     Banks recorded_banks_;  // as the title last recorded them
+    uint32_t constant_frames_ = 0;
     Banks ran_banks_;       // as the render thread last ran them, for state_
     State state_;           // the command running
     GammaRamp gamma_{};      // last applied display ramp, restored after renderer replacement

@@ -23,6 +23,12 @@
 #include "native_menu_assets.h"
 #include "frame_rate.h"
 #include "graphics_quality.h"
+#include <toml++/toml.hpp>
+#include "../game/distant_layout.h"
+#include "../game/building_slots.h"
+#include "xdk/indexed_draw.h"
+#include "world_glow.h"
+#include "kernel/resource_preload.h"
 #include "hd_buttons.h"
 #include "hd_assets.h"
 #include "hd_ui.h"
@@ -164,8 +170,108 @@ void Initialize() {
     crackdown::InitializeIntroSkip();
     if (diag::Enabled()) crackdown::InitializeStorageTrace();
 }
+// The three far-vehicle batches and the two secondary batches share two
+// helpers. Leave their population updates and full vehicle draws untouched.
+bool SkipTrafficProxies(uint32_t caller, uint32_t primitive, uint32_t vertex, uint32_t index, uint32_t count) {
+    if (vertex || index) return false;
+    if (caller == crackdown::ImageValue(0x825A2DFC, 0x8260E8EC) && primitive == 13 && diag::Perf()) {
+        static thread_local unsigned pass;
+        if (pass++ % 240 == 0) LOGR("Crackdown sphere light pass submitted=%u", count / 4);
+    }
+    const bool main = caller == crackdown::ImageValue(0x8233AD60, 0x8236FF98) && primitive == 6;
+    const bool secondary = caller == crackdown::ImageValue(0x823BDF78, 0x823FED80) && primitive == 4;
+    if (!main && !secondary) return false;
+    static std::atomic_flag reported[2]{};
+    if (!reported[secondary].test_and_set(std::memory_order_relaxed))
+        LOGR("Crackdown city test skipped traffic proxy caller=%08X primitive=%u", caller, primitive);
+    return true;
+}
+
+// SetStreamSource records the full VB at device + 0x2F94 and writes its
+// remaining size to the fetch constant. Recover the offset only for a live
+// world allocation, and cross-check both words against the original setter.
+bool WorldVertexSource(uint32_t device, uint32_t stream, uint32_t fetch, uint32_t remaining, const uint8_t*& data) {
+    if (stream >= 16 || device > UINT32_MAX - 0x2FD8) return false;
+    const auto at = device + 0x2F94 + stream * 4;
+    if (!mem::IsCommitted(at)) return false;
+    const auto vb = kernel::R32(at);
+    if (vb < 0x10000 || vb > UINT32_MAX - 32 || (vb & 3) ||
+        !mem::IsCommitted(vb + 24) || !mem::IsCommitted(vb + 28)) return false;
+    const auto address = kernel::R32(vb + 24);
+    if (!crackdown::WorldGeometryRange(address, 1)) return false;
+    data = nullptr;
+    const auto size = kernel::R32(vb + 28);
+    // Both words include fetch flags and endian bits. The setter subtracts
+    // the byte offset from the packed word, retaining those flags.
+    const auto capacity = size & 0x03FFFFFC;
+    const auto bytes = remaining & 0x03FFFFFC;
+    const auto offset = size - remaining;
+    const auto start = address + offset;
+    if (offset > capacity || bytes > capacity - offset || !crackdown::WorldGeometryRange(address & ~3u, capacity) ||
+        (start & 0x1FFFFFFF) != fetch || !crackdown::WorldGeometryRange(start & ~3u, bytes)) {
+        static std::atomic_flag mismatch{};
+        if (!mismatch.test_and_set()) LOGR("Crackdown world stream rejected address=%08X fetch=%08X size=%08X left=%08X",
+                                           address, fetch, size, remaining);
+        return true;
+    }
+    if (diag::Perf()) {
+        static thread_local uint64_t hits;
+        if (++hits == 1 || hits % 1000000 == 0)
+            LOGR("Crackdown world vertex fetches=%llu stream=%u bytes=%u", (unsigned long long)hits, stream, bytes);
+    }
+    data = mem::Base() + (start & ~3u);
+    return true;
+}
+
 void Loaded() {
     crackdown::tu6 = kernel::LoadedImage().entry == 0x827CF278;
+    std::error_code ec;
+    const bool native = std::filesystem::is_regular_file(
+        std::filesystem::symlink_status(app::ExeDir() / "NativeWorld.txt", ec));
+    const auto marker = std::filesystem::symlink_status(app::ExeDir() / "CityDetail.txt", ec);
+    if ((native || std::filesystem::is_regular_file(marker)) && crackdown::DistantLayoutMatches({
+            {0x8233AD58, 0x8236FF90, 0x80EB0004},
+            {0x8233AD5C, 0x8236FF94, 0x4837F29D, 0x483D33FD},
+            {0x823BDF6C, 0x823FED74, 0x38800004},
+            {0x823BDF70, 0x823FED78, 0x80EB27D4, 0x80EB9C34},
+            {0x823BDF74, 0x823FED7C, 0x482FC085, 0x48344615}})) {
+        crackdown::city_detail_experiment = true;
+        crackdown::ApplyGraphicsQuality(crackdown::saved_quality);
+        xdk::g_skip_indexed_draw.store(SkipTrafficProxies, std::memory_order_release);
+        LOGR("Crackdown city test enabled");
+        if (native && crackdown::DistantLayoutMatches({
+                {0x826AF044, 0x827383DC, 0x39640BFA}, {0x826AF05C, 0x827383F4, 0x81450020},
+                {0x826AF068, 0x82738400, 0x81250030}, {0x826AF088, 0x82738420, 0x555E00FE},
+                {0x826AF0A4, 0x8273843C, 0x552400EC}, {0x826AF0EC, 0x82738484, 0x90EB0014},
+                {0x826AF0F4, 0x8273848C, 0x906B0004}, {0x826AF13C, 0x827384D4, 0x7CBDF92E},
+                {0x826B1D54, 0x8273B0EC, 0x815E0018}, {0x826B1D5C, 0x8273B0F4, 0x813E001C},
+                {0x826B1D64, 0x8273B0FC, 0x7D264850}, {0x826B1D6C, 0x8273B104, 0x554700FE},
+                {0x826B1D90, 0x8273B128, 0x7D46F92E}, {0x826B1DA0, 0x8273B138, 0x397D0BE5},
+                {0x826B1E1C, 0x8273B1B4, 0x7FDBF92E}, {0x826B1E24, 0x8273B1BC, 0x996A2FD8},
+                {0x825A2DF8, 0x8260E8E8, 0x48117201, 0x48134AA9}})) {
+            crackdown::native_world_streaming = true;
+            xdk::g_vertex_source.store(WorldVertexSource, std::memory_order_release);
+            xenos::texture_source.store([](uint32_t page, uint32_t bytes) -> const uint8_t* {
+                if (xenos::VirtualAddress(page)) {
+                    if (crackdown::WorldGeometryRange(page, bytes)) return mem::Base() + page;
+                } else if (page < mem::kPhysicalSize && bytes <= mem::kPhysicalSize - page) {
+                    const auto start = mem::VirtualFromPhysical(page);
+                    auto at = start;
+                    while (at < start + bytes && mem::IsCommitted(at)) at += mem::kPage;
+                    if (at >= start + bytes) return mem::Base() + start;
+                }
+                static std::atomic_flag once{};
+                if (!once.test_and_set()) LOGR("Crackdown world texture span rejected page=%08X size=%u", page, bytes);
+                return nullptr;
+            }, std::memory_order_release);
+
+            if (diag::Perf()) xdk::g_world_glow.store(crackdown::WorldGlow, std::memory_order_release);
+            kernel::preload::on_mounted = [](uint64_t available) {
+                if (available >= 3072 * kernel::preload::kMiB) crackdown::PreloadCityBuildings();
+                else LOGR("Crackdown world preload skipped: limited available memory");
+            };
+        }
+    }
     crackdown::ConfigureDownloadableContent(kernel::LoadedImage().title_id, kernel::LoadedImage().entry);
     gpu::g_material_texture_slots.store(WorldMaterialTextures, std::memory_order_release);
     crackdown::ConfigureRendering();
@@ -207,13 +313,15 @@ const app::GameInfo app::kGame = {
                 {"skip_intro", &crackdown::gSavedSkipIntro, nullptr},
                 {"show_fps", &crackdown::gShowFps, nullptr},
                 {"hd_ui", &crackdown::saved_quality.hd_ui, nullptr},
-                {"distant_lod", nullptr, &crackdown::saved_quality.distant_lod},
+                {"distant_terrain", nullptr, &crackdown::saved_quality.distant_terrain},
+                {"distant_cars", nullptr, &crackdown::saved_quality.distant_cars},
+                {"distant_npcs", nullptr, &crackdown::saved_quality.distant_npcs},
                 {"view_distance", nullptr, &crackdown::saved_quality.view_distance},
                 {"shadow_resolution", nullptr, &crackdown::saved_quality.shadow_resolution},
                 {"texture_sharpness", nullptr, &crackdown::saved_quality.texture_sharpness}},
     .load = [](const void* table) {
         crackdown::LoadInputPreferences(table);
-        crackdown::ApplyGraphicsQuality(crackdown::saved_quality);
+        crackdown::LoadGraphicsQuality(*static_cast<const toml::table*>(table));
     },
     .save = crackdown::SaveInputPreferences,
     .init = Initialize, // install title wrappers/observers before boot binds imports
@@ -297,7 +405,7 @@ const app::GameInfo app::kGame = {
         crackdown::ShutdownGuide();
         crackdown::ShutdownCoopCache();
     },
-    .defer_texture_hash = MoviePlane,
+    .defer_texture_hash = [](const xenos::TextureFetch& t) { return MoviePlane(t) || xenos::VirtualTexture(t); },
     .draw_placement = crackdown::DrawPlacement,
 };
 

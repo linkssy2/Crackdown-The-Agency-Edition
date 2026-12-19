@@ -81,6 +81,9 @@ namespace PacificCity
                 Stub(assets, ".crackdown-ready.json");
                 Check(Runtime.Verify(portable).Contains("Prepare files"), "legacy marker skipped the required rebuild");
                 Stub(assets, ".crackdown-ready-v3.json");
+                Stub(portable, @"support\.prepare-required");
+                Check(Runtime.Verify(portable).Contains("Prepare files"), "stale build after incremental update");
+                File.Delete(Path.Combine(portable, @"support\.prepare-required"));
                 Check(Runtime.Verify(portable).Contains("Crackdown.update.dll"), "missing compiled update");
                 Stub(game, "Crackdown.update.dll");
                 Check(Runtime.Verify(portable).Contains("Prepare files"), "disc missing after setup");

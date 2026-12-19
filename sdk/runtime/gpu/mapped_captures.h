@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <bit>
 #include "gpu/capture_arena.h"
 #include "gpu/capture_span_cache.h"
 #include "gpu/contained_upload.h"
@@ -19,6 +20,10 @@ public:
     bool Add(std::shared_ptr<Block> block) {
         if (!block || !block->resource || !block->data || count_ >= blocks_.size() ||
             !block->capacity || block->capacity > UINT32_MAX || block->capacity % 4) return false;
+        const auto start = uintptr_t(block->data);
+        const auto extent = start % kRegion + uint64_t(block->capacity);
+        for (uint64_t i = 0; i * kRegion < extent; ++i)
+            candidates_[(start / kRegion + i) % candidates_.size()] |= uint16_t(1u << count_);
         blocks_[count_++] = std::move(block);
         full_static_pool = count_ == kCapacity;
         return true;
@@ -125,6 +130,8 @@ public:
         const bool city36 = strip && s.fetch.stride == 36;
         if (!s.data || (s.fetch.stride != 28 && !city36 && !skin24) || s.size <= s.first || s.size - s.first < minimum ||
             s.first % 4 || s.size % 4) return nullptr;
+        unsigned candidates = candidates_[(uintptr_t(s.data) / kRegion) % candidates_.size()];
+        if (!candidates) return nullptr;
         for (size_t i = 1; i < vs.fetches.size(); ++i) {
             const auto& t = a.streams[i];
             if (t.data != s.data || t.first != s.first || t.size != s.size || t.fetch.stride != s.fetch.stride) return nullptr;
@@ -141,7 +148,8 @@ public:
                                !ContainedUploads::FitsFetches(a, vs, s, a.index_min16, a.index_max16, s.first, s.size)))
                 return nullptr;
         }
-        for (size_t i = 0; i < count_; ++i) {
+        for (; candidates; candidates &= candidates - 1) {
+            const auto i = std::countr_zero(candidates);
             const auto& block = blocks_[i];
             const uintptr_t offset = uintptr_t(s.data) - uintptr_t(block->data);
             if (offset % 4 || !block->Fits(offset, s.size - s.first) || (needs_tail && block->tail_padding != 12)) continue;
@@ -204,6 +212,12 @@ private:
         return true;
     }
 
+    // Index the fixed mappings once at device creation. A region can contain
+    // multiple blocks or alias a distant address. Check each candidate's exact
+    // range and padding in registration order before retaining it.
+    static_assert(kCapacity <= 16);
+    static constexpr size_t kRegion = 1u << 20;
+    std::array<uint16_t, 4096> candidates_{};
     Pins blocks_;
     size_t count_ = 0;
 };

@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -109,6 +110,22 @@ struct TextureFetch {
 };
 
 TextureFetch DecodeTextureFetch(const uint32_t dwords[6]);
+
+// An opt-in title can preserve a full large-heap address in its captured
+// fetch. A retired virtual range must never alias a physical texture.
+using TextureSource = const uint8_t* (*)(uint32_t address, uint32_t size);
+inline std::atomic<TextureSource> texture_source{nullptr};
+inline bool VirtualAddress(uint32_t address) {
+    return address >= 0x40000000 && address < 0x70000000;
+}
+inline bool VirtualTexture(const TextureFetch& t) {
+    return VirtualAddress(t.base) || VirtualAddress(t.mip_base);
+}
+inline const uint8_t* TextureBytes(const uint8_t* physical, uint32_t address, uint64_t size) {
+    if (auto read = texture_source.load(std::memory_order_acquire))
+        return size <= UINT32_MAX ? read(address, uint32_t(size)) : nullptr;
+    return physical + address;
+}
 
 // Draw shader selection needs the sampling mode and component mapping from each texture.
 inline TextureFetch DecodeTextureSampling(const uint32_t d[6]) {

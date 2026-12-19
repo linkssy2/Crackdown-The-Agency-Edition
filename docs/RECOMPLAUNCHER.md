@@ -23,7 +23,7 @@ The standalone launcher checks your disc, update and both packs before installat
 
 Setup verifies each disc file and the three packages. New imports go to `assets/.installed/`. Keep this hidden folder. Failed imports leave the original inputs intact. If setup reports a damaged installation, move the incomplete folder aside, restore the original inputs and run setup again. The first setup compiles 129 files. When it finishes, use **Play** or **Play Crackdown.exe** on Windows. A repeated setup reuses a verified, unchanged module.
 
-For 0.1.3, back up your saves and settings and run setup once in a fresh folder. Use the full package so the game, menus and local compiler match. Close the game before restoring saves or settings.
+Before upgrading, close the game and back up your saves and settings. Run **Prepare files** after updating to 0.1.5 to rebuild the game module with the matching compiler.
 
 ## Optional Judge Dredd appearance
 
@@ -65,11 +65,19 @@ Normal setup and gameplay leave diagnostics off. Errors appear on screen. In the
 
 Use the D-pad or left stick in the standalone launcher. Press **A** to select and **B** to return. In **Options → Graphics**, switch pages with **LB** and **RB**. Press down past **Restore Default Settings** to reach the PC settings on the right.
 
+**Graphics page 4** lets you set **Distant Terrain**, **Distant Cars** and **Distant NPCs** independently. **View distance** controls how far you can see. Older settings carry over. If you switch both cars and view distance to Max or leave that combination, restart the game to update the distant saloon and van models. Shadow resolution and texture sharpness are on page 5. Aspect ratio and field of view are on page 6.
+
+In offline play, open **Cheats** from the main menu or pause menu to toggle **God Mode** and **Infinite Ammo**. These choices reset when you close the game.
+
 For a native Steam shortcut on Linux, use `Crackdown.sh` with the launch options `--play --renderer vulkan` after setup. This checks the generated menus and repairs outdated files before starting. If the game shows only the original **Display Settings**, close it and choose **Game files → Prepare from assets**.
 
 An existing tree with `assets/default.xex`, the disc directories, `assets/title-update/` and `assets/dlc-packages/` works in place. The standalone launchers also recognize an existing sibling `assets` tree beside the extracted package. Keep capitalization intact on Linux. Avoid placing another `assets` folder inside `game/`.
 
-The package root contains `recomplauncher.json`. On Windows the runtime is in `game/` and the private Python runtime is in `support/payload/python/`. On Linux the native runtime sits beside `Crackdown.sh` and uses system Python 3.10 or later. The standalone launcher needs no catalog entry. **Settings → Check for updates** checks this project's published stable GitHub releases on request. Download and install the selected package separately. RecompLauncher handles updates for catalog installs.
+The package root contains `recomplauncher.json`. Windows uses `game/` and the bundled Python in `support/payload/python/`. The Linux runtime sits beside `Crackdown.sh` and uses system Python 3.10 or later. RecompLauncher manages catalog installations separately.
+
+For a standalone installation, close the game and back up your saves. Choose **Settings → Check for updates**, then select **Install** for the displayed version. Windows reopens the launcher automatically. Reopen it yourself on Linux. Use **Game files → Prepare** if prompted. Leave the checksum list in place for the next update.
+
+The updater checks local files and downloads only changed or missing package files. It removes obsolete files only when they still match the old package. It leaves saves, settings, installed mods and imported game data alone. A conflict with a file you edited stops the update. Move that file aside and retry. If the launcher shows a release link instead, that release needs a separate installation.
 
 Managed Play uses instance 7 in **this installation**. Windows saves and settings live in `game/hdd7/` and `game/settings.toml`. Linux uses `hdd7/` and `settings.toml`. Preserve these when updating. RecompLauncher lists campaign saves, the local profile, achievements and settings. It excludes sign-in data and the installed DLC cache. The build contains no personal profile. Close the game before changing files or updating.
 
