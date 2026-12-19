@@ -124,7 +124,7 @@ class Mods(unittest.TestCase):
         self.assertFalse(self.flag.exists())
 
     def test_release_path_and_redirect(self):
-        self.version("v0.1.3")
+        self.version("v0.1.5")
         self.client.getresponse.side_effect = [
             response(status=302, redirect="https://release-assets.githubusercontent.com/object?key=123"),
             response(self.zip)]

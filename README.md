@@ -13,20 +13,19 @@ Built with **[Xbox360XEXRecomp](https://github.com/TGP482/Xbox360XEXRecomp)** by
 
 **New in 0.1.5** — Set distant terrain, cars and NPC detail independently on **Graphics → page 4**. Toggle **God Mode** and **Infinite Ammo** in the offline **Cheats** menu. The release also changes how Direct3D 12 prepares city geometry, fixes a Windows sign-in freeze and requires a click to change contrast or Small Speaker Mode.
 
-**Updating from an earlier version?** [Back up your saves, settings and mods](docs/INSTALL.md#saves-and-updates). Standalone versions through 0.1.3 can use the one-time updater below. Newer launchers with built-in updates can use **Settings → Check for updates**. Run setup after updating to rebuild the game module. If you already have a 0.1.5 preview, use a [fresh installation](docs/INSTALL.md#manual-installation).
+**Already playing?** [Back up your saves, settings and mods](docs/INSTALL.md#saves-and-updates). From 0.1.3, [upgrade in place](docs/INSTALL.md#upgrade-in-place) or [install in a fresh folder](docs/INSTALL.md#manual-installation). If you downloaded 0.1.5 before the launcher refresh, use a fresh folder to get the updated launcher.
 
 ## Downloads
 
-For a fresh installation, download the Windows ZIP or Linux archive. Compare its SHA-256 with [SHA256SUMS.txt](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.5/SHA256SUMS.txt) from the [0.1.5 release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.5).
+Choose your platform to play. The source ZIP is for developers.
 
 | Package | Choose it for |
 | --- | --- |
 | [Crackdown-The-Agency-Edition-0.1.5-Windows.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.5/Crackdown-The-Agency-Edition-0.1.5-Windows.zip) | Windows x64 with Direct3D 12 by default, or the Windows companion for [Proton on Linux](docs/LINUX.md) |
 | [Crackdown-The-Agency-Edition-0.1.5-Linux-experimental.tar.gz](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.5/Crackdown-The-Agency-Edition-0.1.5-Linux-experimental.tar.gz) | Native x86-64 Linux with Vulkan |
-| [Crackdown-Update.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.5/Crackdown-Update.zip) | [One-time updater](docs/INSTALL.md#incremental-updates) for older standalone installations |
 | [Crackdown-The-Agency-Edition-0.1.5-Source.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.5/Crackdown-The-Agency-Edition-0.1.5-Source.zip) | Reviewed project source and selected developer tools |
 
-**Optional mod** — After setup, install [Judge Dredd as an Agent](docs/INSTALL.md#optional-mod) via **Mods → Download and install**. The launcher fetches `Crackdown-Judge-Dredd.zip` from the matching release when available online. Keep the mod separate from your disc and DLC files.
+**Optional mod** — After setup, open **Mods → Download and install** to add [Judge Dredd](docs/INSTALL.md#optional-mod). The launcher verifies the original mod package and builds the appearance locally.
 
 ### Already cloned the repository or used Code → Download ZIP?
 
@@ -45,7 +44,7 @@ Open the extracted project folder and double-click **Install Crackdown.cmd** on 
 - **Graphics** include adjustable draw distance and detail, ultrawide aspect ratios, a frame time graph and a choice of capped or unlimited FPS. Windows offers Direct3D 12, Direct3D 11 and Vulkan. Native Linux uses Vulkan.
 - **Interface and audio** include optional HD menus and HUD elements, a clearer minimap and support for 7.1 output.
 - **Game modes** include Campaign, Time Trials, Street Racing and Keys to the City. Setup loads the two required packs automatically.
-- **Launcher** settings include **Skip intro**, incremental updates and one-session diagnostics. Logging is off by default.
+- **Launcher** settings include **Skip intro**, **Check for updates** and one-session diagnostics. The refreshed launcher can [download and install newer versions](docs/INSTALL.md#future-standalone-updates) directly. Logging is off by default.
 
 ## What’s been tested
 

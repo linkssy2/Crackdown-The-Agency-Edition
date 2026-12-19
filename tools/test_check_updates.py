@@ -99,7 +99,7 @@ class ReleaseChecks(unittest.TestCase):
 
     def test_install_offer_requires_uploaded_platform_index_with_digest(self):
         platform = "Windows" if os.name == "nt" else "Linux"
-        asset = dict(name=updates.update_index(platform), state="uploaded", digest="sha256:" + "b" * 64)
+        asset = dict(name=updates.update_index(platform), state="uploaded", size=256, digest="sha256:" + "b" * 64)
         for changes in ({}, {"state": "starter"}, {"name": "game.zip"}, {"digest": None}):
             self.response.read.return_value = json.dumps([dict(
                 tag_name="v1.0.0", draft=False, published_at="2026-01-02", assets=[asset | changes])]).encode()
@@ -108,6 +108,27 @@ class ReleaseChecks(unittest.TestCase):
                 self.assertIn("https://github.com/team/agency/", result)
             else:
                 self.assertEqual(result, "update|v1.0.0")
+
+    def test_install_offer_for_exact_platform_archive(self):
+        self.config.write_text('{"repo":"linkssy2/Crackdown-The-Agency-Edition","version":"0.1.3"}')
+        stem = "Crackdown-The-Agency-Edition-0.1.4-"
+        windows, linux = stem + "Windows.zip", stem + "Linux-experimental.tar.gz"
+        name, other = (windows, linux) if os.name == "nt" else (linux, windows)
+        package = dict(name=name, state="uploaded", size=2 << 30, digest="sha256:" + "a" * 64)
+        def check(*assets):
+            files = [package | dict(name=other), package | dict(name=stem + "Source.zip"), *assets]
+            self.response.read.return_value = json.dumps([dict(
+                tag_name="v0.1.4", draft=False, published_at="2026-01-02", assets=files)]).encode()
+            return self.run_check()
+
+        self.assertEqual(check(package), "update|v0.1.4")
+        self.assertIn("/releases/tag/v0.1.4", check())
+        self.assertIn("/releases/tag/v0.1.4", check(package, package))
+        for change in (dict(name=name.replace("0.1.4", "0.1.3")), dict(state="starter"),
+                       dict(size=0), dict(size=True), dict(size=(2 << 30) + 1),
+                       dict(digest=None), dict(digest="sha256:" + "z" * 64)):
+            with self.subTest(change=change):
+                self.assertIn("/releases/tag/v0.1.4", check(package | change))
 
     def test_failed_http_does_not_follow_redirects_or_print_response(self):
         for status in (301, 403, 404, 429, 503):

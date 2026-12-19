@@ -8,7 +8,7 @@
 - **Offline cheats.** Open **Cheats** from the main menu or pause menu to toggle **God Mode** and **Infinite Ammo**. Both reset when you close the game.
 - **Windows sign-in.** Fixed a freeze that could occur when the ReXLiveLess Guide reported a profile change during sign-in.
 - **City performance.** Direct3D 12 reuses more geometry data in dense city scenes. At high frame rates, Lua can start collecting unused memory earlier to reduce interruptions during city rendering. The original world loader remains in use.
-- **Incremental updates.** The standalone launcher downloads only changed or missing files. It removes obsolete package files only if they still match their original checksums. It keeps your saves, settings, mods and imported game files.
+- **Launcher.** Use **Settings → Check for updates** and choose **Install** to download a newer release directly. The launcher can now use the full platform archive and keep unchanged files in place. **Mods → Download and install** uses the original Judge Dredd package.
 
 ## Graphics
 
@@ -40,16 +40,14 @@ Choose **Play** when setup finishes. Native Linux uses Vulkan. See `LINUX-LAUNCH
 
 ## Updating an existing installation
 
-Close the game and back up your saves, settings and mods first. The updater installs the latest published stable version.
+**Upgrading from 0.1.3?** The old launcher shows a link. You can [update in place with the helper in the Source ZIP](https://github.com/linkssy2/Crackdown-The-Agency-Edition/blob/main/docs/INSTALL.md#upgrade-in-place) or [install the full build in a fresh folder](https://github.com/linkssy2/Crackdown-The-Agency-Edition/blob/main/docs/INSTALL.md#manual-installation). Back up saves, settings and mods first. Run setup after updating to rebuild the game module.
 
-- **Standalone 0.1.3 or earlier.** Close the launcher and extract `Crackdown-Update.zip` into the installation root. Run `Crackdown-Update\Update Windows.cmd` on Windows or `sh "Crackdown-Update/Update Linux.sh"` on Linux.
-- **Standalone with built-in updates.** Choose **Settings → Check for updates** and select **Install** when offered.
-- **RecompLauncher.** Update through the catalog and run setup again.
+**Already on 0.1.5?** If you downloaded it before the launcher refresh, use the current platform package in a new folder to get the new updater and mod download link. The version number is unchanged.
 
-After a standalone update, reopen the launcher and use **Game files** to prepare the game module before playing. If you already have a 0.1.5 preview, extract the full archive into a fresh folder. The updater only installs newer version numbers.
+**RecompLauncher** manages catalog installations separately. Update through the catalog and run setup again.
 
 ## Optional mod
 
-Judge Dredd ships separately. After setup, choose **Mods → Download and install** when the matching release is available online. Select him under **Campaign → Browse Agent Appearance Options**.
+After setup, choose **Mods → Download and install**. The launcher downloads and verifies the original Judge Dredd package from v0.1.3. Select him under **Campaign → Browse Agent Appearance Options**. If an earlier 0.1.5 download cannot install or repair the mod, use the refreshed platform package above.
 
 Built with [Xbox360XEXRecomp](https://github.com/TGP482/Xbox360XEXRecomp) by TGP482 and contributors.

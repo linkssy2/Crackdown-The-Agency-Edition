@@ -22,18 +22,19 @@ from setup_backend import ROOT, exclusive, local, prepared_build, xdvdfs
 NAME = "judge-dredd"
 FLAG = b"judge-dredd-v1\n"
 ARCHIVE = "Crackdown-Judge-Dredd.zip"
+ARCHIVE_TAG = "v0.1.3"
 ZIP_SHA256 = "969a28dfa713c520859943fadeebda13083ec3462e5c69381c7937c3b1b78054"
 LIMIT = 32 << 20
 
 
 def release_path():
     try:
-        repo, version, number = release_info(RELEASE)
+        repo, _, number = release_info(RELEASE)
     except (OSError, ValueError):
         return None
     if repo != "linkssy2/Crackdown-The-Agency-Edition" or number <= (0, 1, 2):
         return None
-    return f"/{repo}/releases/download/v{version.removeprefix('v')}/{ARCHIVE}"
+    return f"/{repo}/releases/download/{ARCHIVE_TAG}/{ARCHIVE}"
 
 
 def download(path, report):
@@ -54,7 +55,7 @@ def download(path, report):
                 path = target.path + ("?" + target.query if target.query else "")
                 continue
             if response.status == 404:
-                raise ValueError("Judge Dredd has not been published for this build yet.")
+                raise ValueError("GitHub could not find the Judge Dredd download. Try again later.")
             if response.status != 200:
                 raise ValueError("GitHub could not serve the mod. Try again later.")
             size = response.length

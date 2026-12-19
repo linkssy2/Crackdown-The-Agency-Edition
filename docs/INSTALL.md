@@ -7,7 +7,7 @@ If you downloaded the [0.1.5 Windows ZIP or experimental Linux archive](https://
 On Linux, choose a native filesystem such as ext4 that allows executables. In WSL, use your Linux home directory. Windows-mounted drives can lack the atomic rename operation that setup needs to finish. Keep the bundled `lib/` folder with the game. Check the [Linux requirements](LINUX.md#requirements) before launch.
 
 > [!IMPORTANT]
-> **Already playing an earlier version?** Close the game and [back up your saves, settings and mods](#saves-and-updates). You can update in place with the incremental updater or install the full package in a fresh folder. Run setup once for 0.1.5 to rebuild the game module and prepare the menus.
+> **Already playing?** Close the game and launcher and [back up your saves, settings and mods](#saves-and-updates). From 0.1.3, [upgrade in place](#upgrade-in-place) or [install in a fresh folder](#manual-installation). Use a fresh folder if replacing an earlier 0.1.5 download.
 
 ## Install from the main branch
 
@@ -65,11 +65,12 @@ Native Linux uses Vulkan. To try Direct3D 11 or 12 through Proton, use the Windo
 
 ## Optional mod
 
-1. Finish setup with both packs and close the game. Open **Mods** in the Windows or native Linux launcher and choose **Download and install** for Judge Dredd.
-2. The launcher verifies `Crackdown-Judge-Dredd.zip` from the [matching GitHub release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.5) and builds the appearance locally from your installed files. Leave the generated files in `mods/`. The launcher handles the download and extraction.
-3. Choose **Play** and find Judge Dredd at the end of **Campaign → Browse Agent Appearance Options**. To switch back, select a standard Agent in Campaign, close the game and choose **Mods → Disable**. Use **Enable** to restore the installed mod.
+1. Finish setup with both packs, close the game and open **Mods → Judge Dredd → Download and install**. The launcher automatically downloads the original mod from v0.1.3, checks it and builds the appearance from your game files. For Proton, use the Windows launcher.
+2. Choose **Play** and select the last Agent in **Campaign → Browse Agent Appearance Options**. Select a standard Agent before disabling the mod. Close the game, then use **Mods → Disable** or **Enable**.
 
-If you use Proton, install the mod in the Windows package with its own launcher. Each installation builds its own copy.
+If you already installed Judge Dredd, you can copy the complete `mods/judge-dredd/` folder to the same empty location in the new installation with the game and launcher closed. Include the `enabled` file if present.
+
+If a 0.1.5 copy downloaded before the launcher refresh cannot install or repair the mod, follow the [manual installation steps](#manual-installation) using the current platform download. Existing installed appearances still work.
 
 ## Saves and updates
 
@@ -82,23 +83,47 @@ RecompLauncher uses instance 7 in this installation. The standalone launcher als
 
 If you selected another instance in the Linux launcher, back up its folder instead. Instance 1 uses `hdd/` and instances 2 through 8 use `hdd2/` through `hdd8/`.
 
-### Incremental updates
+### Upgrade in place
 
-The standalone updater installs the latest published stable release with a higher version number. If you already have a 0.1.5 preview, use [manual installation](#manual-installation) to switch to another build of 0.1.5.
+The 0.1.3 launcher can only show a release link. Use the helper in the [0.1.5 Source ZIP](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.5/Crackdown-The-Agency-Edition-0.1.5-Source.zip) once to upgrade a standalone 0.1.3 installation in place.
 
-- **Standalone 0.1.0 through 0.1.3.** Close the game and launcher. Extract [Crackdown-Update.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.5/Crackdown-Update.zip) into the existing installation so `Crackdown-Update/` is beside `recomplauncher.json`. On Windows run **Update Windows.cmd** inside `Crackdown-Update/`. On Linux run `sh "Crackdown-Update/Update Linux.sh"` from the installation root. After a successful update you can remove the separate `Crackdown-Update/` folder.
-- **Standalone with built-in updates.** Choose **Settings → Check for updates**. If an **Install** button appears, confirm the version and let the update finish. Windows restarts the launcher automatically. Reopen it yourself on Linux.
-- **RecompLauncher.** Update catalog installations through RecompLauncher and run setup again.
+1. Back up your saves, settings and mods. Close the game and launcher. Extract the Source ZIP separately.
+2. In the 0.1.3 installation, create a folder named `Crackdown-Update` beside `recomplauncher.json`. Copy only `check_updates.py` and `incremental.py` from the extracted source’s `launcher/` folder into it.
+3. Open a terminal in the 0.1.3 installation folder. Run the command for your platform to download and install the **latest stable version**.
 
-After a standalone update, open the launcher and choose **Game files → Prepare files** on Windows or **Game files → Prepare from assets** on Linux. If the launcher shows **Install** instead, choose it to reach the same preparation screen.
+**Windows PowerShell**
 
-Keep `support/SHA256SUMS` or the older top-level `SHA256SUMS`. The updater checks the installation against that inventory. It downloads and verifies only missing or changed package files, then removes obsolete files that still match the old inventory. Locally modified obsolete files stay in place. A local change that would be overwritten stops the update. Back up the named file, move it aside and retry. The updater keeps your saves, settings, mods and imported game assets in place.
+```powershell
+.\support\payload\python\python.exe -I -B .\Crackdown-Update\incremental.py --install latest
+```
+
+**Linux**
+
+```sh
+python3 -I -B Crackdown-Update/incremental.py --install latest
+```
+
+When the update finishes, reopen the launcher and choose **Game files → Prepare files** on Windows or **Game files → Prepare from assets** on Linux. Use [Settings](#future-standalone-updates) for future updates.
 
 ### Manual installation
 
-Download the [full platform package](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.5) and extract it into a fresh folder. Keep your previous installation while you prepare the new version. To reuse an existing complete `assets/` tree, extract the new package beside it so the package folder and `assets/` share a parent. Leave the new package’s own `assets/SETUP.txt` in place. Setup can verify the existing files there without making a second disc copy. For a fully independent installation, extract elsewhere and [supply your own inputs](#gather-your-files).
+Use this method to start fresh or replace an earlier 0.1.5 download. Keep your previous installation and a separate backup until you have checked your progress in the new version.
 
-With the game closed, copy your backed-up save folder and settings file to the corresponding locations in the new installation. If you use another Linux instance, select that profile under **Settings → Profile** and choose **Apply and return**. Check that your progress appears before removing the old folder. Keep any shared `assets/` tree in place.
+1. Download the [0.1.5 Windows ZIP or Linux archive](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.5) and extract it into a new writable folder. Leave the old installation intact.
+2. For an independent installation, [supply your original inputs](#gather-your-files) or copy your complete hidden `assets/.installed/` folder to the same location in the new package. To share an existing complete `assets/` folder instead, put the extracted package folder and that `assets/` folder side by side under the same parent. Leave the new package’s own `assets/SETUP.txt` in place. Keep the shared folder in place for as long as you use it.
+3. Run [standalone setup](#standalone-launcher) in the new folder to build the matching game module and menus. Close the launcher before pressing **Play**.
+4. Copy the backed-up save folder and settings file to the [matching locations](#saves-and-updates) in the new installation. If you had [Judge Dredd](#optional-mod) installed, copy that folder too. Keep your other mods backed up until you confirm compatibility.
+5. Reopen the launcher. If you use another Linux instance, select it under **Settings → Profile** and choose **Apply and return**. Choose **Play** and check your progress and settings.
+
+**RecompLauncher** manages catalog installations separately. When 0.1.5 is available in your catalog, update through RecompLauncher and run setup again.
+
+### Future standalone updates
+
+Close the game, open **Settings → Check for updates** and choose **Install** when a newer version is available. The refreshed launcher can download and verify the platform archive directly. It keeps unchanged files in place, removes obsolete unmodified package files and preserves saves, settings, installed mods and imported game assets. A conflict with a file you edited stops the update. Back up that file and move it aside before retrying.
+
+Windows restarts the launcher automatically. Reopen it on Linux. If prompted, select **Game files → Prepare files** on Windows or **Game files → Prepare from assets** on Linux. Keep the included `support/SHA256SUMS` file in place.
+
+An earlier 0.1.5 download has the same version number and will not detect the refresh automatically. Use the [manual installation steps](#manual-installation).
 
 ## Troubleshooting
 

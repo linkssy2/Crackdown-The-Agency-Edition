@@ -75,9 +75,9 @@ An existing tree with `assets/default.xex`, the disc directories, `assets/title-
 
 The package root contains `recomplauncher.json`. Windows uses `game/` and the bundled Python in `support/payload/python/`. The Linux runtime sits beside `Crackdown.sh` and uses system Python 3.10 or later. RecompLauncher manages catalog installations separately.
 
-For a standalone installation, close the game and back up your saves. Choose **Settings → Check for updates**, then select **Install** for the displayed version. Windows reopens the launcher automatically. Reopen it yourself on Linux. Use **Game files → Prepare** if prompted. Leave the checksum list in place for the next update.
+To upgrade a standalone installation to 0.1.5, close the game and launcher and back up your saves, settings and mods. Extract the full platform package into a new writable folder. Copy your complete `assets/.installed/` folder into the new package or supply your original game files. Run setup, close the launcher and copy your saves and settings to the locations below. Keep your previous installation until you have checked your progress.
 
-The updater checks local files and downloads only changed or missing package files. It removes obsolete files only when they still match the old package. It leaves saves, settings, installed mods and imported game data alone. A conflict with a file you edited stops the update. Move that file aside and retry. If the launcher shows a release link instead, that release needs a separate installation.
+For future standalone updates, close the game and choose **Settings → Check for updates**. When a newer version appears, select **Install**. The launcher downloads the matching platform package, verifies it and replaces changed files. It keeps your saves, settings, mods and game assets. Windows restarts the launcher automatically. Reopen it on Linux. Run **Game files → Prepare** if prompted.
 
 Managed Play uses instance 7 in **this installation**. Windows saves and settings live in `game/hdd7/` and `game/settings.toml`. Linux uses `hdd7/` and `settings.toml`. Preserve these when updating. RecompLauncher lists campaign saves, the local profile, achievements and settings. It excludes sign-in data and the installed DLC cache. The build contains no personal profile. Close the game before changing files or updating.
 

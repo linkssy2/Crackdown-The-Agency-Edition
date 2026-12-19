@@ -4,7 +4,7 @@ set "status=1"
 set "target=Crackdown Windows"
 set "package=Crackdown-The-Agency-Edition-0.1.5-Windows.zip"
 set "url=https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.5/%package%"
-set "sha=7e34775f6fe6d74fbcdde1d13af307059d36a312522558f63f86aaa2b5fc620d"
+set "sha=0e271cde08d7d076cfb87444fad998eaa1b1ece6f1025be9e637f432f86969ef"
 set "bin=%SystemRoot%\System32"
 pushd "%~dp0" || exit /b 1
 if exist "%target%" (

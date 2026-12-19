@@ -19,11 +19,11 @@ The source tree excludes original game files, the title icon, translated guest c
 
 Rebuild the Title Update 6 module with the matching host and XEXRecomp files. The launcher uses the host, build script and `sdk/runtime/cpu/ppc_vmx.h` hashes to check whether a previous module can be reused. Setup also regenerates menu files.
 
-Run setup once after updating. A successful setup writes `assets/.crackdown-ready-v3.json`. Keep it and any imported `assets/.installed/` files in place.
+Run setup once after updating. A successful setup writes `assets/.crackdown-ready-v3.json`. Keep it and any imported `assets/.installed/` files in place. For future releases the standalone updater accepts a platform archive with a GitHub SHA-256 digest. When a separate update index is present, it can fetch only the changed files.
 
 The former `distant_lod` setting seeds any missing `distant_terrain`, `distant_cars` and `distant_npcs` entries. Extended preserves the original car and pedestrian models. Max carries across all three. Applying graphics settings saves the individual choices.
 
-The optional appearance on Windows and native Linux uses a separate `Crackdown-Judge-Dredd.zip` from the matching GitHub release. The launcher checks its SHA-256 and builds the mod locally from the verified game files. Keep those generated files private.
+The Windows and native Linux launchers fetch the original Judge Dredd package from v0.1.3. The archive tag and SHA-256 are pinned together in `launcher/mods.py`. The launcher verifies the download and builds the appearance from your installed files. Keep generated mod files private.
 
 ## Developer setup
 

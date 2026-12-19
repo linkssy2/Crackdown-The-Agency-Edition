@@ -68,6 +68,30 @@ def update_index(platform):
     return f"Crackdown-{platform}.update.json"
 
 
+def install_asset(release, platform):
+    """Prefer a range index. A published platform archive also works on its own."""
+    assets = release.get("assets")
+    tag = release.get("tag_name")
+    if not isinstance(assets, list) or not version(tag):
+        return None
+    index = update_index(platform)
+    suffix = "Windows.zip" if platform == "Windows" else "Linux-experimental.tar.gz"
+    package = f"Crackdown-The-Agency-Edition-{tag.removeprefix('v')}-{suffix}"
+    for name in (index, package):
+        matches = [a for a in assets if isinstance(a, dict) and a.get("name") == name]
+        if not matches:
+            continue
+        item = matches[0]
+        size = item.get("size")
+        if (len(matches) == 1 and item.get("state") == "uploaded"
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", str(item.get("digest")))
+                and type(size) is int and 0 < size <= (LIMIT if name == index else 2 << 30)):
+            return name
+        # A damaged or incomplete index must never trigger a full download.
+        return None
+    return None
+
+
 def check():
     if os.environ.get("RECOMPLAUNCHER") == "1":
         return "RecompLauncher manages updates for this installation."
@@ -80,11 +104,7 @@ def check():
         return "No numbered GitHub release has been published yet."
     tag = release["tag_name"]
     if version(tag) > installed:
-        index = update_index("Windows" if os.name == "nt" else "Linux")
-        assets = release.get("assets", [])
-        if isinstance(assets, list) and any(
-                isinstance(a, dict) and a.get("name") == index and a.get("state") == "uploaded"
-                and re.fullmatch(r"sha256:[0-9a-f]{64}", str(a.get("digest"))) for a in assets):
+        if install_asset(release, "Windows" if os.name == "nt" else "Linux"):
             return "update|" + tag
         return f"Version {tag.removeprefix('v')} is available. https://github.com/{repo}/releases/tag/{tag}"
     return f"Version {current.removeprefix('v')} is up to date."

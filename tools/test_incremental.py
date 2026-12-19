@@ -6,9 +6,11 @@ import json
 import os
 from pathlib import Path
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "launcher"))
@@ -86,11 +88,44 @@ class Upgrades(unittest.TestCase):
             dict(name=update.update_index(update.PLATFORM), size=len(self.index), state="uploaded",
                  digest="sha256:" + checksum(self.index)), dict(name="game.zip", size=len(self.blob), state="uploaded")])
 
+    def publish_archive(self, files=None, *, root=None, sums=None, link=None):
+        files = self.new if files is None else files
+        windows = os.name == "nt"
+        stem = "Crackdown-The-Agency-Edition-0.1.4-" + ("Windows" if windows else "Linux-experimental")
+        self.package = stem + (".zip" if windows else ".tar.gz")
+        prefix = (root or stem) + "/"
+        members = files | {update.SUMS: manifest(files) if sums is None else sums}
+        blob = BytesIO()
+        if windows:
+            with zipfile.ZipFile(blob, "w") as archive:
+                for name, data in members.items():
+                    entry = zipfile.ZipInfo(prefix + name)
+                    if name == link:
+                        entry.create_system = 3
+                        entry.external_attr = 0o120777 << 16
+                    archive.writestr(entry, data, compress_type=zipfile.ZIP_STORED if name == update.SUMS
+                                     else zipfile.ZIP_DEFLATED)
+        else:
+            with tarfile.open(fileobj=blob, mode="w:gz", compresslevel=1) as archive:
+                for name, data in members.items():
+                    entry = tarfile.TarInfo(prefix + name)
+                    entry.mode = 0o755 if name in update.EXECUTABLES else 0o644
+                    entry.size = len(data)
+                    if name == link:
+                        entry.type, entry.linkname = tarfile.SYMTYPE, "target"
+                    archive.addfile(entry, BytesIO(data))
+        self.archive = blob.getvalue()
+        self.available["assets"] = [dict(name=self.package, size=len(self.archive), state="uploaded",
+                                         digest="sha256:" + checksum(self.archive))]
+
     @contextmanager
     def download(self, path, size, span=None):
-        if span is None:
-            self.assertTrue(path.endswith(".update.json"))
+        if span is None and path.endswith(".update.json"):
             yield BytesIO(self.index)
+        elif span is None:
+            self.assertEqual(path, f"/{update.REPO}/releases/download/v0.1.4/{self.package}")
+            self.requests.append(self.package)
+            yield BytesIO(self.archive)
         else:
             self.assertTrue(path.endswith("game.zip"))
             start, length = span
@@ -102,28 +137,70 @@ class Upgrades(unittest.TestCase):
                 patch.object(update, "download", self.download), redirect_stdout(StringIO()):
             return update.install(self.root, "v0.1.4")
 
-    def test_upgrade_reuses_only_matches_and_retires_only_unmodified_package_files(self):
-        # Versions through 0.1.2 kept SHA256SUMS at the top level.
-        (self.root / update.SUMS).rename(self.root / "SHA256SUMS")
-        missing = self.payload + "setup_backend.py"
-        (self.root / missing).unlink()
-        stamp = 1609459200
-        os.utime(self.root / self.unchanged, (stamp, stamp))
-        self.assertIn("v0.1.4", self.upgrade())
-        expected = [(offset, count) for name, _, _, offset, count in self.rows
-                    if name == missing or self.new[name] != self.old.get(name)]
-        self.assertCountEqual(self.requests, expected)
-        self.assertEqual((self.root / self.unchanged).stat().st_mtime, stamp)
+    def assert_installed(self, files):
+        self.assertEqual((self.root / self.unchanged).stat().st_mtime, 1609459200)
         self.assertFalse((self.root / self.retired).exists())
         self.assertFalse((self.root / "SHA256SUMS").exists())
         self.assertTrue((self.root / update.PREPARE).is_file())
-        self.assertEqual((self.root / update.SUMS).read_bytes(), manifest(dict(reversed(self.new.items()))))
+        self.assertEqual((self.root / update.SUMS).read_bytes(), manifest(files))
         for name, data in self.new.items():
             self.assertEqual((self.root / name).read_bytes(), data, name)
         for name in self.keep:
             self.assertEqual((self.root / name).read_bytes(), b"local data", name)
         if os.name != "nt":
+            self.assertEqual((self.root / self.host).stat().st_mode & 0o777, 0o755)
             self.assertTrue(os.access(self.root / self.host, os.X_OK))
+        self.assertFalse(list(self.root.glob(".agency-update-*")))
+
+    def test_full_archive_reuses_files_and_preserves_user_data(self):
+        self.publish_archive()
+        os.utime(self.root / self.unchanged, (1609459200, 1609459200))
+        self.assertIn("v0.1.4", self.upgrade())
+        self.assertEqual(self.requests, [self.package])
+        self.assert_installed(self.new)
+
+    def test_bad_full_archive_never_mutates_installation(self):
+        before = self.snapshot()
+        for fault in ("digest", "length", "manifest", "identity", "missing", "protected", "traversal",
+                      "duplicate", "root", "link"):
+            with self.subTest(fault=fault):
+                files = dict(self.new)
+                if fault == "identity":
+                    files[self.release] = identity("0.1.5")
+                elif fault == "missing":
+                    del files[self.host]
+                elif fault == "protected":
+                    files["mods/other.txt"] = b"overwrite"
+                elif fault == "traversal":
+                    files[self.payload + "../other.txt"] = b"overwrite"
+                elif fault == "duplicate":
+                    files[self.payload + "CHECK_UPDATES.py"] = b"duplicate"
+                self.publish_archive(files, root="wrong" if fault == "root" else None,
+                                     sums=manifest(files | {self.unchanged: b"wrong"}) if fault == "manifest" else None,
+                                     link=self.payload + "incremental.py" if fault == "link" else None)
+                if fault == "digest":
+                    self.available["assets"][0]["digest"] = "sha256:" + "0" * 64
+                elif fault == "length":
+                    self.available["assets"][0]["size"] += 1
+                with self.assertRaises(ValueError):
+                    self.upgrade()
+                self.assertEqual(self.snapshot(), before)
+                self.assertFalse(list(self.root.glob(".agency-update-*")))
+
+    def test_upgrade_reuses_only_matches_and_retires_only_unmodified_package_files(self):
+        indexed = self.available["assets"]
+        self.publish_archive()
+        self.available["assets"].extend(indexed)  # An index takes priority over the full archive.
+        # Versions through 0.1.2 kept SHA256SUMS at the top level.
+        (self.root / update.SUMS).rename(self.root / "SHA256SUMS")
+        missing = self.payload + "setup_backend.py"
+        (self.root / missing).unlink()
+        os.utime(self.root / self.unchanged, (1609459200, 1609459200))
+        self.assertIn("v0.1.4", self.upgrade())
+        expected = [(offset, count) for name, _, _, offset, count in self.rows
+                    if name == missing or self.new[name] != self.old.get(name)]
+        self.assertCountEqual(self.requests, expected)
+        self.assert_installed(dict(reversed(self.new.items())))
         with self.assertRaises(ValueError):
             self.upgrade()
         self.assertCountEqual(self.requests, expected)

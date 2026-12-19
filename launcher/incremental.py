@@ -1,4 +1,4 @@
-"""Apply a verified standalone release without downloading the whole package."""
+"""Apply a verified standalone release from byte ranges or a platform archive."""
 import argparse
 from contextlib import contextmanager
 from hashlib import sha256
@@ -11,13 +11,15 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 from urllib.parse import urlsplit
+import zipfile
 import zlib
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from check_updates import latest_release, release_info, update_index, version
+from check_updates import install_asset, latest_release, release_info, update_index, version
 
 REPO = "linkssy2/Crackdown-The-Agency-Edition"
 PLATFORM = "Windows" if os.name == "nt" else "Linux"
@@ -70,7 +72,7 @@ def download(path, size, span=None):
                         response.getheader("Content-Range") == f"bytes {first}-{last}/{size}",
                         "The server did not return the requested range. No full download attempted.")
             else:
-                require(response.status == 200, "Could not download the release index.")
+                require(response.status == 200, "Could not download the release file.")
             require(response.length in (None, count if span else size), "Unexpected update size.")
             yield response
             return
@@ -137,13 +139,17 @@ def read_index(data, tag, platform):
     for _, _, offset, packed in sorted(files.values(), key=lambda row: row[2]):
         require(offset >= end)
         end = offset + packed
+    check_required(files, platform)
+    return index["asset"], index["size"], files
+
+
+def check_required(files, platform):
     prefix = "support/payload/" if platform == "Windows" else "payload/"
     required = {"recomplauncher.json", prefix + "release.json", prefix + "setup_backend.py",
                 prefix + "check_updates.py", "assets/SETUP.txt"}
     required |= {"Crackdown Launcher.exe", "Play Crackdown.exe", "game/Crackdown.exe",
                  prefix + "python/python.exe"} if platform == "Windows" else EXECUTABLES
     require(required <= files.keys(), "Incomplete update package.")
-    return index["asset"], index["size"], files
 
 
 def fetch_index(release, tag, platform):
@@ -180,16 +186,21 @@ def digest(path):
         return value.hexdigest()
 
 
+def checksums(data, platform):
+    require(0 < len(data) <= LIMIT)
+    entries, seen = {}, set()
+    for line in data.decode("utf-8").splitlines():
+        value, _, name = line.partition("  ")
+        check_name(name, value, seen, platform)
+        entries[name] = value
+    return entries
+
+
 def inventory(root, platform):
     source = SUMS if local(root, SUMS).exists() else "SHA256SUMS"
     with local(root, source).open("rb") as stream:
         data = stream.read(LIMIT + 1)
-    require(0 < len(data) <= LIMIT)
-    old, seen = {}, set()
-    for line in data.decode("utf-8").splitlines():
-        value, _, name = line.partition("  ")
-        check_name(name, value, seen, platform)
-        old[name] = value
+    old = checksums(data, platform)
     identity = ("support/" if platform == "Windows" else "") + "payload/release.json"
     require(identity in old and digest(local(root, identity)) == old[identity],
             "Installed release identity does not match its checksum list.")
@@ -252,6 +263,72 @@ def stage_files(stage, files, writes, url, length, platform):
             target.chmod(0o755 if name in EXECUTABLES else 0o644)
         done += row[3]
     return done
+
+
+def package_members(path, platform):
+    if platform == "Windows":
+        with zipfile.ZipFile(path) as archive:
+            for item in archive.infolist():
+                require(item.orig_filename == item.filename and not item.is_dir()
+                        and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
+                        and not item.external_attr & 0x400 and not item.flag_bits & 1
+                        and item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
+                with archive.open(item) as stream:
+                    yield item.filename, item.file_size, stream
+    else:
+        with tarfile.open(path, "r|gz") as archive:
+            for item in archive:
+                mode = 0o755 if item.name.partition("/")[2] in EXECUTABLES else 0o644
+                require(item.isfile() and not item.linkname and not item.sparse and item.mode == mode)
+                with archive.extractfile(item) as stream:
+                    yield item.name, item.size, stream
+
+
+def stage_package(stage, release, name, platform):
+    item = asset(release, name)
+    size = item["size"]
+    url = f"/{REPO}/releases/download/{release['tag_name']}/{name}"
+    archive = stage / name
+    received, value = 0, sha256()
+    with download(url, size) as response, archive.open("xb") as output:
+        while received < size:
+            block = response.read(min(LIMIT, size - received))
+            require(block, "Incomplete package download.")
+            received += len(block)
+            value.update(block)
+            output.write(block)
+            progress(.05 + .65 * received / size, f"Downloading {platform} package")
+        require(received == size and not response.read(1) and item["digest"] == "sha256:" + value.hexdigest(),
+                "Package download failed SHA-256 verification.")
+
+    progress(.72, "Checking package files")
+    prefix = name.removesuffix(".zip" if platform == "Windows" else ".tar.gz") + "/"
+    files, seen, expected = {}, set(), None
+    total = 0
+    for full, length, stream in package_members(archive, platform):
+        rel = full.removeprefix(prefix)
+        total += length
+        require(full.startswith(prefix) and 0 <= length <= 512 << 20 and total <= 2 << 30)
+        if rel == SUMS:
+            require(expected is None and length <= LIMIT)
+            expected = checksums(stream.read(length + 1), platform)
+            continue
+        require(len(files) < 4096 and package_path(rel, platform) and rel.casefold() not in seen,
+                "Unexpected, duplicate or protected file in the release archive.")
+        seen.add(rel.casefold())
+        if rel == PAYLOAD + "release.json":
+            require(length <= 4096)
+        target = stage / "new" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as output:
+            shutil.copyfileobj(stream, output, LIMIT)
+        require(target.stat().st_size == length, "Incomplete package file.")
+        if platform == "Linux":
+            target.chmod(0o755 if rel in EXECUTABLES else 0o644)
+        files[rel] = (digest(target), length, 0, 0)
+    check_required(files, platform)
+    require(expected == {n: row[0] for n, row in files.items()}, "Package file checksums do not match.")
+    return {n: files[n] for n in expected}, received
 
 
 def needs_prepare(names):
@@ -396,19 +473,26 @@ def install(root, tag, wait_pid=0):
     require(release and (tag == "latest" or tag == release["tag_name"]) and
             version(release["tag_name"]) > installed, "No matching newer release. Check for updates again.")
     tag = release["tag_name"]
-    url, length, files = fetch_index(release, tag, PLATFORM)
-    progress(.05, "Verifying installed files")
-    changes = plan(root, files, PLATFORM)
-    writes, obsolete, _ = changes
+    source = install_asset(release, PLATFORM)
+    require(source, "No verified update for this platform. Check for updates again.")
     stage = Path(tempfile.mkdtemp(prefix=".agency-update-", dir=root))
     keep = False
     try:
-        done = stage_files(stage, files, writes, url, length, PLATFORM)
+        indexed = source == update_index(PLATFORM)
+        if indexed:
+            url, length, files = fetch_index(release, tag, PLATFORM)
+        else:
+            files, done = stage_package(stage, release, source, PLATFORM)
+        progress(.05 if indexed else .85, "Verifying installed files")
+        changes = plan(root, files, PLATFORM)
+        writes, obsolete, _ = changes
+        if indexed:
+            done = stage_files(stage, files, writes, url, length, PLATFORM)
         identity = PAYLOAD + "release.json"
         new_release = (stage / "new" if identity in writes else root) / identity
         repo, _, target = release_info(new_release)
         require(repo == REPO and target == version(tag), "Wrong version in downloaded files.")
-        progress(.95, f"Verified {len(writes)} downloads, {done:,} bytes. Retiring {len(obsolete)} files.")
+        progress(.95, f"Verified {done:,} bytes. Updating {len(writes)} files and retiring {len(obsolete)}.")
         runtime = any(n.startswith(PAYLOAD + "python/") for n in writes.keys() | obsolete.keys())
         if os.name == "nt" and (wait_pid or runtime):
             handoff(root, stage, wait_pid, files, changes)
@@ -446,5 +530,6 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     try:
         main()
-    except (OSError, ValueError, RuntimeError, HTTPException, RecursionError, zlib.error) as error:
+    except (OSError, ValueError, RuntimeError, HTTPException, RecursionError, zlib.error,
+            EOFError, zipfile.BadZipFile, tarfile.TarError) as error:
         sys.exit(str(error) or "Could not verify the update. Check your installation and try again.")
