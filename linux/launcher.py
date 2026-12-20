@@ -157,8 +157,6 @@ def prepare(root, options):
     if skip_intro is not None:
         env["XEX_SKIP_INTRO"] = "1" if skip_intro else "0"
     env["XEX_DIAGNOSTICS"] = "1" if options.diagnostic else "0"
-    if options.diagnostic:
-        env["XEX_HITCH_TRACE"] = "1"
     command = [str(host), "--instance", str(instance)]
     if directory == root:
         ready = root / "assets/.crackdown-ready-v3.json"
@@ -211,7 +209,7 @@ def main():
     parser = argparse.ArgumentParser(description=TITLE)
     parser.add_argument("--instance", type=int, choices=range(1, 9))
     parser.add_argument("--renderer", choices=RENDERERS, help="Native Vulkan or Direct3D 12/11 via Proton")
-    parser.add_argument("--diagnostic", action="store_true", help="Save logs and trace hitches for this run only")
+    parser.add_argument("--diagnostic", action="store_true", help="Save logs for this run only")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--play", action="store_true", help="Start without the launcher window")
     action.add_argument("--check", action="store_true", help="Verify runtime and game files without launching")

@@ -489,7 +489,9 @@ class PortableTests(unittest.TestCase):
         for name in ("Crackdown.exe", "Crackdown.update.dll", "dxcompiler.dll", "dxil.dll",
                      "avcodec-62.dll", "avutil-60.dll", "swresample-6.dll"):
             (game / name).write_bytes(b"fixture")
-        with patch.object(backend, "WINDOWS", True), patch.dict(os.environ, {"XEX_HITCH_TRACE": "1"}), \
+        inherited = {"XEX_HITCH_TRACE": "bogus", "XEX_PERF": "1",
+                     "SDL_AUDIO_DRIVER": "DuMmY", "SDL_AUDIODRIVER": "DUMMY"}
+        with patch.object(backend, "WINDOWS", True), patch.dict(os.environ, inherited), \
                 patch.object(backend.subprocess, "call", return_value=47) as spawn:
             legacy = self.assets / ".crackdown-ready.json"
             self.done.rename(legacy)
@@ -504,7 +506,9 @@ class PortableTests(unittest.TestCase):
             self.assertEqual(spawn.call_args.kwargs["cwd"], game)
             env = spawn.call_args.kwargs["env"]
             self.assertEqual(env["XEX_LANE_VERTEX_REUSE"], "0")
-            self.assertNotIn("XEX_HITCH_TRACE", env)
+            for key, value in inherited.items():
+                self.assertNotIn(key, env)
+                self.assertEqual(os.environ[key], value)
             self.assertEqual(env["XEX_DIAGNOSTICS"], "0")
             self.assertNotIn("XEX_SKIP_INTRO", env)
             prefs = self.root / "launcher/preferences.ini"
@@ -540,7 +544,7 @@ class PortableTests(unittest.TestCase):
              patch.object(backend, "exclusive", side_effect=lambda root: nullcontext(())), \
              patch.object(overlays, "overlays_ready", return_value=True), \
              patch.object(backend.subprocess, "call", return_value=47) as spawn, \
-             patch.dict(os.environ, {"XEX_HITCH_TRACE": "1"}):
+             patch.dict(os.environ, {"XEX_HITCH_TRACE": "bogus", "XEX_PERF": "1", "XEX_DIAGNOSTICS": "1"}):
             with self.assertRaisesRegex(ValueError, "need preparation"):
                 run("--dry-run")
             self.assertFalse(self.done.exists())
@@ -549,7 +553,9 @@ class PortableTests(unittest.TestCase):
             self.assertEqual(spawn.call_args.args[0], [str(host), "--instance", "7", "--deck", "--renderer", "d3d12"])
             self.assertEqual(spawn.call_args.kwargs["cwd"], game)
             self.assertEqual(spawn.call_args.kwargs["env"]["XEX_LANE_VERTEX_REUSE"], "0")
+            self.assertEqual(spawn.call_args.kwargs["env"]["XEX_DIAGNOSTICS"], "0")
             self.assertNotIn("XEX_HITCH_TRACE", spawn.call_args.kwargs["env"])
+            self.assertNotIn("XEX_PERF", spawn.call_args.kwargs["env"])
             self.assertTrue(self.done.is_file())
             self.iso.unlink()
             with patch.object(backend, "install", side_effect=AssertionError("unnecessary preparation")):
@@ -559,7 +565,15 @@ class PortableTests(unittest.TestCase):
                 self.assertEqual(spawn.call_count, 1)
                 run("--diagnostic")  # Omit the override to use saved renderer settings.
                 self.assertEqual(spawn.call_args.args[0], [str(host), "--instance", "7", "--deck"])
+                self.assertEqual(spawn.call_args.kwargs["env"]["XEX_DIAGNOSTICS"], "1")
                 self.assertEqual(spawn.call_args.kwargs["env"]["XEX_HITCH_TRACE"], "1")
+                self.assertNotIn("XEX_PERF", spawn.call_args.kwargs["env"])
+                run()
+                self.assertEqual(spawn.call_args.kwargs["env"]["XEX_DIAGNOSTICS"], "0")
+                self.assertNotIn("XEX_HITCH_TRACE", spawn.call_args.kwargs["env"])
+                self.assertNotIn("XEX_PERF", spawn.call_args.kwargs["env"])
+                self.assertEqual(os.environ["XEX_HITCH_TRACE"], "bogus")
+                self.assertEqual(os.environ["XEX_PERF"], "1")
                 prefs = self.root / "launcher/preferences.ini"
                 prefs.parent.mkdir(exist_ok=True)
                 prefs.write_text("skip_intro=0\n")

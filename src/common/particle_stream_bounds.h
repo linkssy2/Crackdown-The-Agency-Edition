@@ -49,6 +49,15 @@ inline gpu::VertexStreamBounds BoundParticleVertexStreams(const gpu::State& stat
     } else if (vs.hash == 0x0DF12F511413E4F3ull && vs.code.size() == 315) {
         reg = 252; component = 1; first_instruction = 14;
         formats = four_formats;
+    } else if (vs.hash == 0x286564D48BD3676Aull && vs.code.size() == 321) {
+        reg = 254; component = 3; first_instruction = 14;
+        formats = four_formats;
+    } else if (vs.hash == 0xB2B1754CE5CD02D8ull && vs.code.size() == 402) {
+        reg = 252; component = 1; first_instruction = 16;
+        formats = four_formats;
+    } else if (vs.hash == 0x98812034E42F372Aull && vs.code.size() == 441) {
+        reg = 253; component = 1; first_instruction = 17;
+        formats = four_formats;
     } else if (vs.hash == 0x3F5B96E126F5EE6Aull && vs.code.size() == 162) {
         reg = 255; component = 1; first_instruction = 7;
         formats = two_formats;
@@ -86,16 +95,19 @@ inline gpu::VertexStreamBounds BoundParticleVertexStreams(const gpu::State& stat
     return {original, uint32_t(end)};
 }
 
-// Mesh particle program from vfx_shaders.spk. Four fetches read one particle record and three fetch its mesh vertex.
+// Mesh particle programs from vfx_shaders.spk. Four fetches read a particle, the rest read its mesh vertex.
 template<bool tight_mesh, bool compare = false>
 inline gpu::VertexStreamBounds MeshParticleVertexStreams(const gpu::State& state, const gpu::DrawArgs& draw,
         std::span<gpu::StreamFetch> streams, std::span<uint8_t> float_banks) {
     if (draw.prim != gpu::kPrimTriangleList || !state.vs || !state.consts ||
-        streams.size() != 7 || float_banks.size() != 512 * 16) return {};
+        (streams.size() != 7 && streams.size() != 8) || float_banks.size() != 512 * 16) return {};
     const auto& vs = *state.vs;
+    const bool extra = streams.size() == 8;
+    if (extra ? (vs.hash != 0xDBC5CF0CFA4D19E2ull || vs.code.size() != 510)
+              : (vs.hash != 0xDBE70E14E2CE9667ull || vs.code.size() != 417)) return {};
     uint32_t highest;
-    if (vs.hash != 0xDBE70E14E2CE9667ull || vs.code.size() != 417 || vs.stage != gpu::ShaderStage::Vertex ||
-        vs.info.unknown || vs.info.memexport || !vs.info.fetch_anywhere || vs.info.fetches.size() != 7 ||
+    if (vs.stage != gpu::ShaderStage::Vertex || vs.info.unknown || vs.info.memexport ||
+        !vs.info.fetch_anywhere || vs.info.fetches.size() != streams.size() ||
         !(vs.info.constants[0] & (uint64_t(1) << 32)) || !HighestParticleVertex(draw, highest)) return {};
 
     const auto& particles = streams[0];
@@ -103,13 +115,16 @@ inline gpu::VertexStreamBounds MeshParticleVertexStreams(const gpu::State& state
     if (!particles.data || !mesh.data || particles.data == mesh.data ||
         uint64_t(particles.size) + mesh.size > UINT32_MAX) return {};
     constexpr std::array<uint32_t, 7> offsets = {0, 8, 12, 16, 0, 16, 24};
+    constexpr std::array<uint32_t, 8> extra_offsets = {0, 8, 12, 16, 0, 12, 16, 24};
+    constexpr std::array<uint32_t, 8> extra_formats = {0xe5, 6, 6, 0xf9, 0xf9, 0x47, 0xe5, 6};
     for (size_t i = 0; i < streams.size(); ++i) {
         const auto& s = streams[i];
         const auto& group = i < 4 ? particles : mesh;
         const auto& fetch = vs.info.fetches[i];
-        if (!fetch.anywhere || fetch.address != 18 + i || s.first || !s.size ||
+        if (!fetch.anywhere || fetch.address != (extra ? 23 : 18) + i || s.first || !s.size ||
             s.data != group.data || s.size != group.size || s.endian != group.endian ||
-            s.fetch.stride != (i < 4 ? 48u : 28u) || s.fetch.address != offsets[i]) return {};
+            s.fetch.stride != (i < 4 ? 48u : 28u) || s.fetch.address != (extra ? extra_offsets[i] : offsets[i]) ||
+            (extra && s.fetch.format != extra_formats[i])) return {};
     }
 
     std::memcpy(float_banks.data(), state.consts, float_banks.size());
@@ -118,6 +133,27 @@ inline gpu::VertexStreamBounds MeshParticleVertexStreams(const gpu::State& state
         return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | uint32_t(p[3]);
     };
     if (word(2) != std::bit_cast<uint32_t>(0.5f)) return {};
+    if (extra) {
+        // Fetches 23..26 use floor(ID * c64.y). The exact power-of-two
+        // upper bound includes product rounding and all four raw dwords.
+        // Leave the complete four-attribute mesh and its addressing intact.
+        // The 27-vertex effect is backed by a 36-row allocation.
+        struct Effect { uint32_t rows; float width, reciprocal; };
+        static constexpr std::array<Effect, 3> effects{{
+            {144, 144.f, 1.f / 144.f}, {36, 27.f, 1.f / 27.f}, {9, 9.f, 1.f / 9.f}}};
+        if (highest > UINT16_MAX) return {};
+        const uint32_t width = word(0), reciprocal = word(1);
+        const auto effect = std::find_if(effects.begin(), effects.end(), [&](const Effect& e) {
+            return e.rows * 28 == mesh.size && std::bit_cast<uint32_t>(e.width) == width &&
+                   std::bit_cast<uint32_t>(e.reciprocal) == reciprocal;
+        });
+        if (effect == effects.end()) return {};
+        const uint32_t end = (highest / std::bit_floor(uint32_t(effect->width))) * 48 + 16 + 16;
+        const uint32_t original = particles.size;
+        if (end >= original || !gpu::GeometryTrialTightMesh(tight_mesh, original - end)) return {};
+        for (auto& s : streams.first(4)) s.size = end;
+        return {original + mesh.size, end + mesh.size};
+    }
     // These observed widths have exactly these binary32 reciprocal constants. Reject every other bit pattern.
     struct Shape { uint32_t width, width_bits, reciprocal_bits, last_uint16_particle; };
     static constexpr auto shapes = [] {

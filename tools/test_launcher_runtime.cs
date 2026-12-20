@@ -214,11 +214,12 @@ namespace PacificCity
 
             var keys = new[] { "XEX_DIAGNOSTICS", "XEX_PERF", "XEX_HITCH_TRACE", "XEX_TITLE_STORAGE_CHECK", "XEX_SYSTEM_LINK_PEER", "XEX_TITLE_UPDATE",
                 "XEX_SYSTEM_LINK_LOCAL", "XEX_PAD_SCRIPT", "REXLIVELESS_SERVER", "REXLIVELESS_MOCK",
-                "REXLIVELESS_LOOPBACK_SLOT", "XEX_LANE_VERTEX_REUSE", "SDL_AUDIO_DRIVER" };
+                "REXLIVELESS_LOOPBACK_SLOT", "XEX_LANE_VERTEX_REUSE", "SDL_AUDIO_DRIVER", "SDL_AUDIODRIVER" };
             var previous = Array.ConvertAll(keys, key => Environment.GetEnvironmentVariable(key));
             try
             {
-                foreach (var key in keys) Environment.SetEnvironmentVariable(key, key == "SDL_AUDIO_DRIVER" ? "dummy" : "1");
+                foreach (var key in keys) Environment.SetEnvironmentVariable(key, key.StartsWith("SDL_") ? "DuMmY" : "1");
+                Environment.SetEnvironmentVariable("XEX_HITCH_TRACE", "bogus");
                 var start = Runtime.GameStart(root, false);
                 Check(start.FileName == Path.Combine(dir, "Crackdown.exe") && start.WorkingDirectory == dir &&
                     start.Arguments == "--instance 7" && !start.UseShellExecute, "direct profile 7 launch");
@@ -232,8 +233,20 @@ namespace PacificCity
                     env["XEX_BATCH_VERTEX_COPIES"] == "ahead", "renderer");
                 var diag = Runtime.GameStart(root, true).EnvironmentVariables;
                 Check(env["XEX_DIAGNOSTICS"] == "0" && diag["XEX_DIAGNOSTICS"] == "1" &&
-                    diag["XEX_HITCH_TRACE"] == "1" && diag.Count == env.Count + 1, "diagnostics");
+                    diag["XEX_HITCH_TRACE"] == "1" && !diag.ContainsKey("XEX_PERF") &&
+                    diag.Count == env.Count + 1, "one-run diagnostics");
                 foreach (string key in env.Keys) if (key != "XEX_DIAGNOSTICS") Check(diag[key] == env[key], "unexpected diagnostic change");
+                var next = Runtime.GameStart(root, false).EnvironmentVariables;
+                Check(next["XEX_DIAGNOSTICS"] == "0" && !next.ContainsKey("XEX_HITCH_TRACE") &&
+                    !next.ContainsKey("XEX_PERF"), "diagnostics persisted");
+                Check(Environment.GetEnvironmentVariable("XEX_HITCH_TRACE") == "bogus" &&
+                    Environment.GetEnvironmentVariable("XEX_PERF") == "1", "parent diagnostics changed");
+                foreach (string key in new[] { "SDL_AUDIO_DRIVER", "SDL_AUDIODRIVER" })
+                {
+                    Check(Environment.GetEnvironmentVariable(key) == "DuMmY", "parent audio driver changed");
+                    Environment.SetEnvironmentVariable(key, "wasapi");
+                    Check(Runtime.GameStart(root, false).EnvironmentVariables[key] == "wasapi", "audio driver removed");
+                }
                 Check(Environment.GetEnvironmentVariable("XEX_LANE_VERTEX_REUSE") == "1", "parent environment changed");
             }
             finally

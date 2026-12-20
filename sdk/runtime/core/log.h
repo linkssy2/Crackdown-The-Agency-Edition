@@ -1,12 +1,12 @@
 #pragma once
-#include <atomic>
+#include "core/diag.h"
 #include <cstdarg>
 #include <cstdint>
 #include <string>
 
 namespace logx {
 
-// a release build writes Report and Error lines only
+// Errors always reach stderr. Reports require an explicit diagnostic session.
 enum class Level { Debug, Info, Warn, Error, Report };
 
 // release: dir/prefix.log, carried on when append; debug: dir/prefix_NNN.log per run, newest 30 kept
@@ -23,15 +23,11 @@ inline constexpr bool kVerbose = true;
 
 }  // namespace logx
 
-#define LOGD(...) ::logx::Write(::logx::Level::Debug, __VA_ARGS__)
-#define LOGI(...) ::logx::Write(::logx::Level::Info, __VA_ARGS__)
-#define LOGW(...) ::logx::Write(::logx::Level::Warn, __VA_ARGS__)
+// Skip argument evaluation too. Some reports read guest memory or format paths.
+#define LOGX_IF(condition, level, ...) \
+    ((condition) ? ::logx::Write(::logx::Level::level, __VA_ARGS__) : (void)0)
+#define LOGD(...) LOGX_IF(::logx::kVerbose && ::diag::Enabled(), Debug, __VA_ARGS__)
+#define LOGI(...) LOGX_IF(::logx::kVerbose && ::diag::Enabled(), Info, __VA_ARGS__)
+#define LOGW(...) LOGX_IF(::logx::kVerbose && ::diag::Enabled(), Warn, __VA_ARGS__)
 #define LOGE(...) ::logx::Write(::logx::Level::Error, __VA_ARGS__)
-#define LOGR(...) ::logx::Write(::logx::Level::Report, __VA_ARGS__)
-
-// logs only the first n times a call site is reached
-#define LOG_FIRST(n, ...)                                  \
-    do {                                                   \
-        static std::atomic<int> _c{0};                     \
-        if (_c.fetch_add(1, std::memory_order_relaxed) < (n)) LOGI(__VA_ARGS__); \
-    } while (0)
+#define LOGR(...) LOGX_IF(::diag::Enabled(), Report, __VA_ARGS__)

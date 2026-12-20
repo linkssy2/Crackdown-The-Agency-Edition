@@ -731,7 +731,7 @@ struct PassConstants {
 
 enum class Pass : uint32_t { Resolve, ResolveMs, ResolveFilter, Blit, Display, Count };
 
-// XEX_PERF: what one second of frames cost, logged once a second
+// Summarize each second of rendering in diagnostic sessions.
 struct Perf {
     uint32_t frames = 0;
     uint32_t draws = 0;
@@ -1911,7 +1911,7 @@ void VulkanBackend::DestroyGarbage(Garbage& g) {
 Alloc VulkanBackend::Take(ChunkRing& ring, VkDeviceSize size, VkDeviceSize align, VkDeviceSize reach) {
     Frame& f = CurrentFrame();
     reach = std::max(reach, size);
-    g_perf.upload_bytes += size;
+    if (diag::Enabled()) g_perf.upload_bytes += size;
     if (reach > ring.size) {
         Buffer b;
         if (!CreateBuffer(reach, kChunkUsage, kHostWrite, b)) return {};
@@ -2195,7 +2195,7 @@ void VulkanBackend::SetViewport(float x, float y, float w, float h) {
 // from the frame's pools, another made when they are full
 VkDescriptorSet VulkanBackend::NewSet(VkDescriptorSetLayout layout) {
     Frame& f = CurrentFrame();
-    g_perf.sets++;
+    if (diag::Enabled()) g_perf.sets++;
     for (;; f.pool_at++) {
         if (f.pool_at == f.pools.size()) {
             VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kSetsPerPool},
@@ -2465,7 +2465,7 @@ Variant* VulkanBackend::FindVariant(Shader* s, const ShaderOptions& opt) {
     if (warmup_.Take(*s, opt, key, v->info, v->spirv)) return v.get();
     std::string hlsl = TranslateShader(s->stage, s->code.data(), s->code.size(), opt, v->info, ShaderTarget::Spirv);
     const wchar_t* profile = s->stage == ShaderStage::Vertex ? L"vs_6_0" : L"ps_6_0";
-    g_perf.shaders++;
+    if (diag::Enabled()) g_perf.shaders++;
     if (FindHlsl(hlsl, profile, v->spirv, ShaderTarget::Spirv)) return v.get();
     if (Async()) {
         v->building = true;
@@ -2606,7 +2606,7 @@ VkPipeline VulkanBackend::MakePipeline(const PipelineKey& k) {
         LOGE("Vulkan: pipeline %016llx failed", static_cast<unsigned long long>(Hash64(&k, sizeof(k))));
         out = VK_NULL_HANDLE;
     }
-    g_perf.pipelines++;
+    if (diag::Enabled()) g_perf.pipelines++;
     pipelines_made_++;
     return out;
 }
@@ -3029,7 +3029,7 @@ void VulkanBackend::UploadTexture(Texture& tex, const xenos::TextureFetch& t) {
     uint32_t faces = volume ? 1 : std::max(t.depth, 1u);
     std::vector<uint8_t> rows;
     std::vector<uint8_t> planes;
-    g_perf.tex_uploads++;
+    if (diag::Enabled()) g_perf.tex_uploads++;
     const uint8_t* memory = Guest(0);
     UploadTransition(tex.img, kCopyDest);
     for (uint32_t face = 0; face < faces; face++) {
@@ -3066,7 +3066,7 @@ void VulkanBackend::UploadLevel(Image& img, uint32_t layer, uint32_t level, cons
     Alloc stage = Take(CurrentFrame().stage, bytes, 16);
     if (!stage.cpu) return;
     std::memcpy(stage.cpu, px, bytes);
-    g_perf.tex_bytes += bytes;
+    if (diag::Enabled()) g_perf.tex_bytes += bytes;
     VkBufferImageCopy c{};
     c.bufferOffset = stage.offset;
     c.bufferRowLength = row_texels;
@@ -3429,7 +3429,7 @@ void VulkanBackend::UploadStreams(const DrawArgs& a, const ShaderInfo& vs, uint3
             }
             if (hit) {
                 copied.emplace_back(key, uint32_t(kept->offset - first));
-                if (parent) g_perf.parent_vertices += bytes;
+                if (parent && diag::Enabled()) g_perf.parent_vertices += bytes;
             } else {
                 auto& data = CurrentFrame().data;
                 Alloc v = Take(data, std::max<uint64_t>(bytes, 16), ssbo_align_);
@@ -3697,7 +3697,7 @@ void VulkanBackend::Draw(const State& s, const DrawArgs& a) {
     }
     if (!pipeline) pipeline = EnsurePipeline(pk);
     if (!pipeline) return;
-    g_perf.draws++;
+    if (diag::Enabled()) g_perf.draws++;
 
     VkCommandBuffer cmd = Cmd();
     if (Latch(binds_.pipeline, pipeline)) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -3743,7 +3743,7 @@ void VulkanBackend::Draw(const State& s, const DrawArgs& a) {
 // D3D Clear, within the scissor: a whole target clear also clears the targets its EDRAM range holds
 void VulkanBackend::Clear(const State& s, uint32_t flags, const float color[4], float z, uint32_t stencil,
                           const Rect* rect) {
-    g_perf.clears++;
+    if (diag::Enabled()) g_perf.clears++;
     uint32_t height = TargetHeight(s);
     uint32_t width = TargetWidth(s);
     Rect r = GuestScissor(s, width, height);
@@ -3785,7 +3785,7 @@ void VulkanBackend::Clear(const State& s, uint32_t flags, const float color[4], 
 
 // D3D Resolve: the target's rect to the texture at dst_base, held on the host and read in place of guest memory
 void VulkanBackend::Resolve(const State& s, const ResolveArgs& r) {
-    g_perf.resolves++;
+    if (diag::Enabled()) g_perf.resolves++;
     uint32_t height = std::max<uint32_t>(TargetHeight(s), uint32_t(r.rect.y2));
     Target* src = r.source < 4 ? ColorTarget(s, r.source, height) : DepthTarget(s, height);
     if (src) ApplySpanClear(*src);
@@ -4206,7 +4206,7 @@ void VulkanBackend::Present(const uint32_t front[6]) {
         fps_frames_ = 0;
         fps_start_ = now;
     }
-    if (diag::Perf()) LogPerf();
+    if (diag::Enabled()) LogPerf();
     // new pipelines reach the cache file within a minute, the game may quit without the renderer going
     if (pipelines_made_ != pipelines_saved_ && now - cache_saved_ > std::chrono::seconds(60)) SavePipelineCache(false);
     ApplySettings();

@@ -2,9 +2,9 @@
 set -euo pipefail
 CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
-archive=Crackdown-The-Agency-Edition-0.1.5-Linux-experimental.tar.gz
-url="https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.5/$archive"
-sha=5ac81235a5e5362b61840bae938cd28e744bfbdf7bbf7a61bd54ea3c43625bfb
+archive=Crackdown-The-Agency-Edition-0.1.6-Linux-experimental.tar.gz
+url="https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.6/$archive"
+sha=e1c4d6ebc17ae006d52435fc6f5cb07e02100ddbc4582977ecac6f33b2ce6f8f
 target='Crackdown Linux'
 
 if [[ -e $target || -L $target ]]; then

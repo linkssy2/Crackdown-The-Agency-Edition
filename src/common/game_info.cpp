@@ -407,5 +407,7 @@ const app::GameInfo app::kGame = {
     },
     .defer_texture_hash = [](const xenos::TextureFetch& t) { return MoviePlane(t) || xenos::VirtualTexture(t); },
     .draw_placement = crackdown::DrawPlacement,
+    // Allow the game thread to resume on the spare core shared by city, crowd and audio jobs.
+    .shared_worker_processors = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3),
 };
 

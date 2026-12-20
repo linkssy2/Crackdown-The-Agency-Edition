@@ -254,6 +254,8 @@ struct GameInfo {
     bool (*defer_texture_hash)(const xenos::TextureFetch&) = nullptr;
     // Title-verified interface and video draws on the final composition target.
     DrawPlacement (*draw_placement)(const gpu::State&, const gpu::DrawArgs&, uint32_t width, uint32_t height) = nullptr;
+    // Guest worker processors that may share host cores on Windows, one bit per processor.
+    uint8_t shared_worker_processors = 0;
 };
 extern const GameInfo kGame;
 

@@ -89,7 +89,16 @@ struct StaticIndexStorage {
         uint64_t serial = 0;
         explicit Block(uint64_t id) : serial(id) { data = storage.get(); capacity = CaptureArena::kBlockBytes; }
     };
-    std::array<Entry, 8192> table{};
+    // Two visible strips can alternate in the same bucket for hundreds of
+    // frames. Keep both copies, preferring an empty or older block on a miss.
+    std::array<std::array<Entry, 2>, 8192> table{};
+    Entry& Lookup(const uint8_t* source, uint32_t bytes, uint32_t endian) noexcept {
+        const uint64_t hash = (uintptr_t(source) >> 1) * 2654435761u ^ uint64_t(bytes) * 3711935;
+        auto& bucket = table[(hash >> 16) % table.size()];
+        for (auto& entry : bucket)
+            if (entry.source == source && entry.bytes == bytes && entry.endian == endian) return entry;
+        return bucket[1].serial < bucket[0].serial ? bucket[1] : bucket[0];
+    }
     std::array<std::shared_ptr<Block>, 8> blocks;
     uint64_t serial = 0, audits = 0;
 };
@@ -129,6 +138,10 @@ public:
         uint64_t work_bytes = 0, budget_skips = 0, budget_bytes = 0, evictions = 0;
     };
     static constexpr size_t kContainmentMinimum = 4096;
+    static constexpr size_t kSmallMeshMinimum = 1024;
+    static constexpr size_t MeshMinimum(bool full_pool, uint32_t stride) noexcept {
+        return full_pool && (stride == 28 || stride == 36) ? kSmallMeshMinimum : kContainmentMinimum;
+    }
     static constexpr uint64_t kContainmentWork = 64ull << 20;
 
     // Opt-in measurement only. It compares newly copied owned bytes, never
@@ -180,8 +193,7 @@ public:
         try {
             auto& cache = arena_->Source()->city_indices;
             if (!cache) cache = std::make_shared<StaticIndexStorage>();
-            const uint64_t hash = (uintptr_t(source) >> 1) * 2654435761u ^ uint64_t(bytes) * 3711935;
-            auto& entry = cache->table[(hash >> 16) % cache->table.size()];
+            auto& entry = cache->Lookup(source, bytes, endian);
             auto& block = cache->blocks[entry.serial % cache->blocks.size()];
             uint32_t no_arm = 0;
             if (block && block->serial == entry.serial && entry.owned && entry.source == source &&
@@ -267,6 +279,7 @@ public:
         if (slot.entry >= kEntries || !key.base || key.stride != 24 || key.end <= key.first ||
             key.end > UINTPTR_MAX - uintptr_t(key.base)) return false;
         const auto& e = entries_[slot.entry];
+        const size_t bytes = key.end - key.first;
         // One attribute view per index slot. A collision, a replaced vertex entry,
         // or an audit always returns to CopyDraw without consuming a work charge.
         if (!arena_ || !parent_epoch_ || !StaticMeshesActive() || !arena_->Source() ||
@@ -276,26 +289,26 @@ public:
             (watch_->checks & 63) == 63 || !slot.owned || !slot.source ||
             slot.bytes > (index_limit_ - index_work_) / 2 ||
             e.generation != generation_ || e.owned != vertex || !(e.key == key) ||
-            e.source != key.base + key.first || e.bytes != key.end - key.first || e.bytes < kContainmentMinimum ||
-            !arena_->Contains(slot.owned, slot.bytes) || !arena_->Contains(e.owned, e.bytes)) return false;
+            e.source != key.base + key.first || bytes < kContainmentMinimum ||
+            !arena_->Contains(slot.owned, slot.bytes) || !arena_->Contains(e.owned, bytes)) return false;
         uint32_t no_arm = 0;
         if (!watch_->unchanged(slot.source, slot.bytes, parent_epoch_, no_arm)) return false;
-        if (e.bytes <= (kMaxWork - work_) / 2) {
-            if (!watch_->unchanged(e.source, e.bytes, parent_epoch_, no_arm)) return false;
-            const auto work = 2 * e.bytes;
+        if (bytes <= (kMaxWork - work_) / 2) {
+            if (!watch_->unchanged(e.source, bytes, parent_epoch_, no_arm)) return false;
+            const auto work = 2 * bytes;
             ++watch_->checks;
             work_ += work;
             totals.work_bytes += work;
             watch_->exact += work;
             RecordSkipped(work, false);
-        } else if (!ProvenOverflow(e.source, e.bytes, false)) return false;
+        } else if (!ProvenOverflow(e.source, bytes, false)) return false;
         ++index_attempts_;
         ++index_hits_;
         ++slot.hits;
         index_work_ += 2 * slot.bytes;
         totals.index_reused_bytes += slot.bytes;
         ++totals.hits;
-        Commit(e.bytes);
+        Commit(bytes);
         return true;
     }
 
@@ -409,8 +422,9 @@ public:
         size_t same = kWays, vacant = kWays;
         for (size_t i = 0; i < kWays; ++i) {
             const auto& entry = entries_[first + i];
-            if (entry.generation != generation_) { if (vacant == kWays) vacant = i; }
-            else if (entry.key == key && entry.source == source && entry.bytes == bytes) { same = i; break; }
+            // Both tables fill the first vacant way and never erase individual entries.
+            if (entry.generation != generation_) { vacant = i; break; }
+            if (entry.key == key && entry.source == source) { same = i; break; }
         }
         const bool exact_miss = same == kWays || !arena_->Contains(entries_[first + same].owned, bytes);
         if (!exact_miss) {
@@ -480,7 +494,7 @@ public:
             }
             if (static_meshes_ && exact_miss && parent_epoch_ && arena_->Source() &&
                 arena_->Source()->allow_static && Trusted() &&
-                bytes >= kContainmentMinimum && bytes <= (2u << 20) &&
+                bytes >= MeshMinimum(arena_->Source()->full_static_pool, key.stride) && bytes <= (2u << 20) &&
                 !((uintptr_t(source) | bytes | key.first | key.stride) & 3))
                 owned = StaticMesh(key, source, bytes, first, reused);
             if (!owned) {
@@ -494,7 +508,7 @@ public:
         }
         uint8_t& next = next_[first / kWays];
         const size_t way = same != kWays ? same : vacant != kWays ? vacant : next;
-        entries_[first + way] = {key, source, owned, bytes, generation_};
+        entries_[first + way] = {key, source, owned, generation_};
         if (same == kWays) next = uint8_t((way + 1) % kWays);
         return {owned, reused};
     }
@@ -560,12 +574,14 @@ private:
         uint32_t no_arm = 0;
         if (!watch_->unchanged(source, bytes, parent_epoch_, no_arm)) {
             meshes.rejected += bytes;
+            // Small strips can use an existing watch, never request a new one.
+            if (bytes < kContainmentMinimum) return nullptr;
             // Many city strips occur only once per parent and miss the usual
-            // repeat check. On the full city pool start both building formats
-            // on first sight. Smaller pools still sample rotating buckets.
+            // repeat check. Sample both building formats with the same page
+            // budget. Mapped city streams still start on first sight.
             // Even a successful request helps only subsequent parents.
-            const bool candidate = mapped_city_ ? key.stride == 28 || key.stride == 36 :
-                key.stride == 28 && bytes >= (8u << 10) && ((bucket / kWays + generation_) & 3) == 0;
+            const bool candidate = (key.stride == 28 || key.stride == 36) &&
+                (mapped_city_ || (bytes >= (8u << 10) && ((bucket / kWays + generation_) & 3) == 0));
             if (candidate && watch_->arm_pages > 32 && mesh_pages_ && mesh_probes_ &&
                 !watch_->verify_all && watch_->allow_proven_overflow && pool.full_static_pool) {
                 --mesh_probes_;
@@ -635,8 +651,12 @@ private:
     }
 
     bool Matches(const uint8_t* source, const uint8_t* owned, size_t bytes, bool contained) noexcept {
-        if (!parent_epoch_ || bytes < kContainmentMinimum || !Trusted() ||
-            !watch_->unchanged(source, bytes, parent_epoch_, watch_->arm_pages))
+        // A short exact repeat can share pages already protected for a larger
+        // mesh. Never spend the page budget or change protection for these.
+        uint32_t no_arm = 0;
+        const bool short_span = bytes < kContainmentMinimum;
+        if (!parent_epoch_ || bytes < kSmallMeshMinimum || (short_span && !static_meshes_) || !Trusted() ||
+            !watch_->unchanged(source, bytes, parent_epoch_, short_span ? no_arm : watch_->arm_pages))
             return EqualBytes(source, owned, bytes, wide_);
 
         const uint64_t work = 2 * bytes;
@@ -738,7 +758,7 @@ private:
             size_t same = kWays, vacant = kWays, containing = kWays;
             for (size_t i = 0; i < kWays; ++i) {
                 const Entry& entry = entries[first + i];
-                if (entry.generation != generation) { if (vacant == kWays) vacant = i; continue; }
+                if (entry.generation != generation) { vacant = i; break; }
                 if (entry.key.base != key.base || entry.key.stride != key.stride || entry.origin != origin) continue;
                 if (entry.key == key) same = i;
                 // Exact ranges remain the existing cache's job. Only a strictly
@@ -803,10 +823,9 @@ private:
         }
     };
     struct Entry {
-        Key key;
+        Key key;  // Hold validates the span length against end - first before lookup and insertion.
         const uint8_t* source = nullptr;
         const uint8_t* owned = nullptr;
-        size_t bytes = 0;
         uint64_t generation = 0;
     };
     static size_t Bucket(const uint8_t* source, size_t bytes, size_t entries = kEntries) noexcept {
@@ -814,7 +833,7 @@ private:
         x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ull; x ^= x >> 27;
         return size_t(x) & (entries - kWays);
     }
-    std::array<Entry, kEntries> entries_{};
+    alignas(64) std::array<Entry, kEntries> entries_{};
     std::array<uint8_t, kEntries / kWays> next_{};
     CaptureArena* arena_ = nullptr;
     CaptureWriteWatch* watch_ = nullptr;

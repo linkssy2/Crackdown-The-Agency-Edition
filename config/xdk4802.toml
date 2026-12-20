@@ -66,6 +66,8 @@ Device_VsConstants = 0x700
 Device_BoolConstants = 0x2700
 # State block save/restore: 826C4488..826C4494 and 826C45D0..826C45DC.
 Device_LoopConstants = 0x2720
+# SetClipPlane (826B2698, TU6 8273BA30) stores six float4s before Reg2000.
+Device_ClipPlanes = 0x27A0
 Device_Reg2000 = 0x2800
 # Screen scissor setter 826B1C24/28: registers 2081/2082 at +2844/+2848.
 Device_Reg2080 = 0x2840

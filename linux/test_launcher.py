@@ -63,7 +63,8 @@ class LaunchTests(unittest.TestCase):
 
     def test_parent_assets_and_first_run(self):
         paths = list(self.root.iterdir())
-        with patch.dict(os.environ, {"XEX_DIAGNOSTICS": "1", "XEX_PAD_SCRIPT": "1", "REXLIVELESS_MOCK": "1", "SDL_AUDIO_DRIVER": "dummy"}):
+        with patch.dict(os.environ, {"XEX_DIAGNOSTICS": "1", "XEX_HITCH_TRACE": "1", "XEX_PAD_SCRIPT": "1",
+                                     "REXLIVELESS_MOCK": "1", "SDL_AUDIO_DRIVER": "dummy"}):
             directory, command, env = launcher.prepare(self.root, self.opts)
         self.assertEqual(directory, self.root)
         self.assertEqual(command, [str(self.native), "--instance", "7"])
@@ -253,9 +254,11 @@ class LaunchTests(unittest.TestCase):
     def test_diagnostic_session(self):
         self.opts.instance = 2
         self.opts.diagnostic = True
-        _, command, env = launcher.prepare(self.root, self.opts)
+        with patch.dict(os.environ, {"XEX_HITCH_TRACE": "1", "XEX_PERF": "1"}):
+            _, command, env = launcher.prepare(self.root, self.opts)
         self.assertEqual(command, [str(self.native), "--instance", "2"])
-        self.assertEqual(env["XEX_HITCH_TRACE"], "1")
+        self.assertNotIn("XEX_HITCH_TRACE", env)
+        self.assertNotIn("XEX_PERF", env)
         self.assertEqual(env["XEX_DIAGNOSTICS"], "1")
 
     def test_no_duplicate_play(self):

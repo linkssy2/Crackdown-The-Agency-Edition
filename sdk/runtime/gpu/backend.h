@@ -142,6 +142,8 @@ public:
     // Native ImGui resources are local to the active renderer.
     virtual uint64_t MakeUiTexture(uint32_t, uint32_t, const uint8_t*) { return 0; }
     virtual void QueueUiTextureDelete(uint64_t) {}
+    // A previous copy can still require per-tile readback of a later resolve.
+    virtual bool HasCpuRead(uint32_t) const { return false; }
 protected:
     app::DirectVertexBounds direct_vertex_bounds_ = nullptr;
 };

@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <memory>
 
+#include "app/app.h"
 #include "cpu/dispatch.h"
 #include "kernel/kernel.h"
 
@@ -145,7 +146,7 @@ void Spawn(std::function<void()> fn) {
 }
 
 #ifdef _WIN32
-// guest processor p runs on host physical core p, so busy guest threads never share a core
+// Keep the primary guest core and the extra host renderer cores separate.
 constexpr size_t kGuestProcessors = 6;
 
 // each physical core's logical processors, in processor group 0
@@ -173,7 +174,27 @@ const std::vector<KAFFINITY>& HostCores() {
 void PlaceOnCore(const Thread& t) {
     const std::vector<KAFFINITY>& cores = HostCores();
     if (cores.empty()) return;
-    ::SetThreadAffinityMask(static_cast<HANDLE>(t.host), cores[t.processor % cores.size()]);
+    HANDLE handle = static_cast<HANDLE>(t.host);
+    const auto processor = t.processor.load();
+    const KAFFINITY preferred = cores[processor % cores.size()];
+    // A frame can be waiting for short serial jobs. Prefer their original
+    // core but allow dispatch to another worker core when it is busy.
+    const auto shared = app::kGame.shared_worker_processors;
+    if (processor < kGuestProcessors && (shared & (1u << processor)) &&
+        cores.size() > kGuestProcessors && preferred) {
+        // Let the primary processor borrow only the first shared core.
+        // Keep its own core out of the workers' mask.
+        KAFFINITY workers = preferred, allowed = 0, system = 0;
+        for (size_t i = 1; i < kGuestProcessors; ++i) {
+            if (!(shared & (1u << i))) continue;
+            workers |= cores[i];
+            if (!processor) break;
+        }
+        if (::GetProcessAffinityMask(::GetCurrentProcess(), &allowed, &system) &&
+            (allowed & workers) == workers && ::SetThreadAffinityMask(handle, workers) &&
+            ::SetThreadIdealProcessor(handle, DWORD(__builtin_ctzll(preferred))) != DWORD(-1)) return;
+    }
+    ::SetThreadAffinityMask(handle, preferred);
 }
 #endif
 

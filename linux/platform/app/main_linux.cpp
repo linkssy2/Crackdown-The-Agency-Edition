@@ -24,8 +24,6 @@
 namespace app {
 namespace {
 SDL_Window* window=nullptr;
-bool smoke=false;
-std::atomic<unsigned> submitted{0};
 uint32_t request_event=0;
 std::atomic<uint64_t> flags{0};
 std::atomic<int> width{1280},height{720},pixel_width{1280},pixel_height{720},refresh{60};
@@ -84,7 +82,7 @@ bool Message(uint32_t message,uintptr_t key=0,intptr_t value=0) {
     return kGame.message&&kGame.message(window,message,key,value,&result);
 }
 intptr_t Point(float x,float y){return intptr_t(uint16_t(int(x)))|(intptr_t(uint16_t(int(y)))<<16);}
-void Error(const char* text){LOGE("%s",text);if(!smoke)SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Crackdown",text,window);}
+void Error(const char* text){LOGE("%s",text);SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Crackdown",text,window);}
 }
 
 std::filesystem::path ExeDir() {
@@ -151,10 +149,6 @@ void HostPresented() {
     static auto previous=now;
     lastFrameMs.store(now-previous,std::memory_order_relaxed);
     previous=now;
-    if (smoke) {
-        const auto frame=submitted.fetch_add(1,std::memory_order_relaxed)+1;
-        if (diag::Enabled() && (frame==600 || frame==1200 || frame==1750)) gpu::g_capture=true;
-    }
 }
 void HostUiNewFrame() {
     using Clock=std::chrono::steady_clock;static auto previous=Clock::now();
@@ -173,34 +167,27 @@ int main(int argc,char** argv) {
         std::printf("Crackdown native host loaded %s.\n",game.update.empty()?"disc":"TU6");
         return 0;
     }
-    app::smoke=argc==2 && !std::strcmp(argv[1],"--smoke");
-    if(app::smoke) {
-        if(std::filesystem::exists(app::ExeDir()/"hdd8") || std::filesystem::exists(app::ExeDir()/"settings.toml")) {
-            std::fprintf(stderr,"Smoke test needs a fresh test directory.\n");
-            return 2;
-        }
-        app::instance=8;
-    }
     bool relaunched=false;
     for(int i=1;i<argc;++i) {
         if(!std::strcmp(argv[i],"--relaunched"))relaunched=true;
-        else if(!std::strcmp(argv[i],"--instance")&&i+1<argc)app::instance=std::clamp(std::atoi(argv[++i]),0,8);
+        else if(!std::strcmp(argv[i],"--instance")&&i+1<argc&&
+                argv[i+1][0]>='0'&&argv[i+1][0]<='8'&&!argv[i+1][1]) {
+            app::instance=argv[++i][0]-'0';
+        } else {
+            std::fputs("Expected Crackdown [--instance 0-8] or Crackdown --check.\n",stderr);
+            return 2;
+        }
     }
     auto log=std::string(app::kGame.log);if(app::Instance()>1)log+="-"+std::to_string(app::Instance());
     logx::Init(app::ExeDir()/"logs",log,relaunched);
     if(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_EVENTS)){LOGE("SDL: %s",SDL_GetError());return 1;}
     app::ObserveDesktop(SDL_GetPrimaryDisplay());
     app::Load();
-    if(app::smoke){
-        auto& s=app::Get();
-        s.display_mode=app::DisplayMode::Windowed;
-        s.width=640;s.height=360;
-    }
     if(app::kGame.init)app::kGame.init();
     if(diag::Enabled())app::LogSystem();
     app::GameFiles game;if(!app::FindGame(game)||!app::PrepareGameCode(game))return 1;
     const auto title=app::Utf8(app::kGame.title);
-    app::window=SDL_CreateWindow(title.c_str(),1280,720,SDL_WINDOW_VULKAN|SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY|(app::smoke?SDL_WINDOW_HIDDEN:0));
+    app::window=SDL_CreateWindow(title.c_str(),1280,720,SDL_WINDOW_VULKAN|SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if(!app::window){LOGE("SDL window: %s",SDL_GetError());return 1;}
     png_image icon{};
     icon.version = PNG_IMAGE_VERSION;
@@ -231,14 +218,8 @@ int main(int argc,char** argv) {
             (logx::Path().empty()?"Enable Diagnostic run in launcher settings and try again.":logx::Path());
         app::Error(message.c_str());return 1;}
     uint64_t next_settings=0;
-    const auto deadline=SDL_GetTicks()+190000;
     bool running=true;
     while(running) {
-        if(app::smoke && (app::submitted.load()>=1800 || SDL_GetTicks()>=deadline)) {
-            const auto count=app::submitted.load();
-            LOGR("Native smoke: %u successful Vulkan presents",count);
-            kernel::Shutdown(count>=1800?0:3);
-        }
         SDL_Event e{};
         if(SDL_WaitEventTimeout(&e,20))do {
             std::lock_guard lock(app::UiLock());
@@ -249,7 +230,7 @@ int main(int argc,char** argv) {
             if(e.type==app::request_event) {
                 const auto message=uint32_t(e.user.code);const auto key=reinterpret_cast<uintptr_t>(e.user.data1);
                 if(message==app::apply_display)app::ApplyNow();
-                else if(message==app::open_window){if(key)app::ApplyNow();if(!app::smoke)SDL_ShowWindow(app::window);app::ObserveWindow();}
+                else if(message==app::open_window){if(key)app::ApplyNow();SDL_ShowWindow(app::window);app::ObserveWindow();}
                 else if(message==WM_CLOSE)running=false;
                 else app::Message(message,key,reinterpret_cast<intptr_t>(e.user.data2));
             } else if(e.type==SDL_EVENT_QUIT||e.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED)running=false;

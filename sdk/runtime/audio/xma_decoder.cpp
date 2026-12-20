@@ -51,6 +51,27 @@ void WriteBits(uint8_t* data, uint32_t at, uint32_t value, uint32_t count) {
 }
 
 void CopyBits(uint8_t* dst, uint32_t to, const uint8_t* src, uint32_t from, uint32_t count) {
+    // Preserve the partial bytes at both ends. Only fetch a second source
+    // byte when an entire destination byte straddles two source bytes.
+    while (count && (to & 7)) {
+        WriteBit(dst, to++, Bit(src, from++));
+        --count;
+    }
+    const uint32_t shift = from & 7;
+    const uint32_t bytes = count / 8;
+    if (bytes) {
+        const uint8_t* in = src + (from >> 3);
+        uint8_t* out = dst + (to >> 3);
+        if (!shift) {
+            std::memcpy(out, in, bytes);
+        } else {
+            for (uint32_t i = 0; i < bytes; ++i)
+                out[i] = uint8_t((in[i] << shift) | (in[i + 1] >> (8 - shift)));
+        }
+        from += bytes * 8;
+        to += bytes * 8;
+        count -= bytes * 8;
+    }
     for (uint32_t i = 0; i < count; i++) WriteBit(dst, to + i, Bit(src, from + i));
 }
 
@@ -240,6 +261,16 @@ template<class Sample>
 void XmaDecoder::Impl::Interleave(std::vector<Sample>& pcm) {
     size_t frames = SIZE_MAX;
     for (const Stream& s : streams) frames = std::min(frames, s.pcm.size() / s.channels);
+    if constexpr (std::is_same_v<Sample, float>) {
+        // A mono or stereo stream is already interleaved by Append.
+        if (streams.size() == 1) {
+            Stream& s = streams.front();
+            auto end = s.pcm.begin() + ptrdiff_t(frames * s.channels);
+            pcm.insert(pcm.end(), s.pcm.begin(), end);
+            s.pcm.erase(s.pcm.begin(), end);
+            return;
+        }
+    }
     for (size_t f = 0; f < frames; f++) {
         for (const Stream& s : streams) {
             auto first = s.pcm.begin() + ptrdiff_t(f * s.channels);

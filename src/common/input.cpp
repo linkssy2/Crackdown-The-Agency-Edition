@@ -258,10 +258,6 @@ bool KeyboardMessage(void*, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* r
                 if (!menu_back) (mouse_down ? g_mouse_pressed : g_pressed) |= button;
                 for (size_t i = 22; i < g_preferences.keys.size(); ++i)
                     if (g_preferences.keys[i] == key) (mouse_down ? g_mouse_trigger_taps : g_trigger_taps) |= 1u << i;
-                static uint32_t logged = 0;
-                if (button && logged < 16)
-                    LOGR("keyboard4802: captured #%u key=%02X button=%04X pending=%04X", ++logged,
-                         unsigned(wp), unsigned(button), unsigned(g_pressed | g_mouse_pressed));
             }
         } else g_down_buttons[key] = 0;
         UpdateHeldButtons();
@@ -291,12 +287,7 @@ void KeyboardPad(int port, input::Pad& pad, bool consume) {
     if (!mouse_allowed) DropMouseLatches();
     // Connectivity/capability/rumble probes must not steal a tap before GetState.
     pad.buttons |= g_pressed | g_mouse_pressed;
-    if (consume) {
-        static uint32_t logged = 0;
-        if ((g_pressed | g_mouse_pressed) && logged < 16)
-            LOGR("keyboard4802: consumed #%u port=%d buttons=%04X", ++logged, port, unsigned(g_pressed | g_mouse_pressed));
-        g_pressed = g_mouse_pressed = 0;
-    }
+    if (consume) g_pressed = g_mouse_pressed = 0;
 #ifdef _WIN32
     auto held = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
 #else

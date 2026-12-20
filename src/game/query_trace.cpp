@@ -60,7 +60,7 @@ void MeasureLight(uint32_t query, uint32_t owner) {
     } else {
         measured_lights.erase(query);
         static unsigned rejected = 0;
-        if (++rejected <= 2) LOGR("light queries: native fallback for %08X", query);
+        if (diag::Enabled() && ++rejected <= 2) LOGR("light queries: native fallback for %08X", query);
     }
 }
 
@@ -86,6 +86,7 @@ bool ReadLight(PPCContext& ctx, uint32_t query, uint32_t output) {
     kernel::W32(output + 8, counts.stencil_fail);
     kernel::W32(output + 12, counts.total);
     ctx.r[3] = 0;
+    if (!diag::Enabled()) return true;
     static unsigned reports[4]{};
     const unsigned kind = !counts.total ? 0 : !counts.zpass ? 1 : counts.zpass == counts.total ? 2 : 3;
     if (reports[kind] < 3) {
@@ -153,7 +154,7 @@ PPC_EXTERN_FUNC(__imp__sub_826C0B38);
 PPC_EXTERN_FUNC(__imp__sub_826C0D38);
 
 PPC_FUNC(sub_826C0B38) {
-    if (!crackdown::tu6) TraceIssue(uint32_t(ctx.r[3]), uint32_t(ctx.r[4]), uint32_t(ctx.lr));
+    if (!crackdown::tu6 && diag::Enabled()) TraceIssue(uint32_t(ctx.r[3]), uint32_t(ctx.r[4]), uint32_t(ctx.lr));
 #ifdef _WIN32
     if (uint32_t(ctx.lr) == crackdown::ImageValue(0x825BB368, 0x826273E0) && uint32_t(ctx.r[4]) == 1)
         MeasureLight(uint32_t(ctx.r[3]), uint32_t(ctx.r[29]));
@@ -174,5 +175,5 @@ PPC_FUNC(sub_826C0D38) {
     // shortcut use the game's zero-denominator branch, never another light's previous Total.
     if (light && !uint32_t(ctx.r[3]) && LightQuery(query)) kernel::W32(output + 12, 0);
 #endif
-    if (!crackdown::tu6) TraceResult(query, output, size, flags, caller, uint32_t(ctx.r[3]));
+    if (!crackdown::tu6 && diag::Enabled()) TraceResult(query, output, size, flags, caller, uint32_t(ctx.r[3]));
 }

@@ -1,6 +1,7 @@
 #include "gpu/xenos_format.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstring>
 
@@ -360,9 +361,38 @@ const uint8_t* BlockAt(const uint8_t* src, const Level& l, const FormatInfo& fi,
     return src + size_t(index) * fi.bytes;
 }
 
+// For 4, 8 and 16-byte blocks, advancing a full tile adds exactly
+// 32 * 32 * block bytes. Within a tile, x and y supply disjoint bits
+// except for bank_pipe, where the y contribution is 0 or 2 modulo 4.
+// XOR therefore combines the two offsets, including bank selection.
+template<unsigned log_bytes>
+void CopyTiledRows(const uint8_t* src, const Level& l, uint32_t bh, uint8_t* out, uint32_t row_pitch, Endian endian) {
+    constexpr uint32_t row_bytes = kTileBlocks << log_bytes;
+    static const auto offsets = [] {
+        std::array<uint32_t, row_bytes / 16> result{};
+        for (uint32_t i = 0; i < result.size(); ++i)
+            result[i] = TiledOffset2D((16 * i) >> log_bytes, 0, kTileBlocks, log_bytes) << log_bytes;
+        return result;
+    }();
+    for (uint32_t y = 0; y < bh; ++y) {
+        uint8_t* row = out + size_t(y) * row_pitch;
+        uint32_t base = TiledOffset2D(l.x, l.y + y, l.pitch_blocks, log_bytes) << log_bytes;
+        for (uint32_t x = 0; x < row_pitch; x += row_bytes, base += kTileBlocks * row_bytes) {
+            for (uint32_t i = 0; i < offsets.size(); ++i)
+                std::memcpy(row + x + 16 * i, src + (base ^ offsets[i]), 16);
+        }
+        SwapEndian(row, row_pitch, endian);
+    }
+}
+
 // the tiling keeps 16 bytes of a row together, up to 8 blocks, so blocks kept as they are copy a run at a time
 void CopyLevel(const uint8_t* src, const TextureFetch& t, const Level& l, const FormatInfo& fi, uint32_t bw,
                uint32_t bh, uint8_t* out, uint32_t row_pitch) {
+    if (t.tiled && bw && !(bw % kTileBlocks) && !(l.x % kTileBlocks)) {
+        if (fi.bytes == 4) return CopyTiledRows<2>(src, l, bh, out, row_pitch, t.endian);
+        if (fi.bytes == 8) return CopyTiledRows<3>(src, l, bh, out, row_pitch, t.endian);
+        if (fi.bytes == 16) return CopyTiledRows<4>(src, l, bh, out, row_pitch, t.endian);
+    }
     uint32_t run = bw;
     if (t.tiled) run = l.x % 8 ? 1 : std::min(8u, 16u >> Log2(fi.bytes));
     // texels holding whole swap units swap a row at once

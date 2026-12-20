@@ -241,6 +241,15 @@ struct Command {
     Child NextDraw() {
         if (!change_arena || !change_arena->draws || change_arena->draw_count == TiledChanges::kDraws) return {};
         auto& c = change_arena->draws[change_arena->draw_count++];
+        // Warm the next producer-owned slot without following any guest pointers.
+        if (change_arena->draw_count < TiledChanges::kDraws) {
+            const auto& next = change_arena->draws[change_arena->draw_count];
+            _mm_prefetch(reinterpret_cast<const char*>(&next), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(&next.change_slots), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(&next.data), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(&next.streams), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(&next.span_arena), _MM_HINT_T0);
+        }
         c.in_array = true;
         c.banks = 0;
         c.change_count = 0;
@@ -489,7 +498,8 @@ public:
     }
 private:
 #if defined(PF_AVX2_INSTRUCTIONS_AVAILABLE) && defined(__clang__) && defined(__x86_64__)
-    [[gnu::target("avx2"), gnu::noinline]]
+    // Keep unaligned 32-byte bank loads and stores intact under Clang's baseline x64 tuning.
+    [[gnu::target("avx2,tune=haswell"), gnu::noinline]]
     void RecordWide(const State& s, Command& c, const uint64_t (&consts)[4], const uint64_t (&fetches)[1]) {
         RecordImpl<true>(s, c, consts, fetches);
     }
@@ -1215,7 +1225,7 @@ public:
             uint64_t job = 0;
             hitch::Timer copies{hitch::Detach};
             for (std::unique_ptr<Command>& c : queue_) {
-                ReleaseQueuedSources(*c, release);
+                if (!OwnsTileSources(*c)) ReleaseQueuedSources(*c, release);
                 if (c->op == Op::Job) job = c->seq;
             }
             if (measure && tile_detached_ != before.draws) {
@@ -1250,6 +1260,11 @@ public:
 
 private:
     struct DetachProgress { uint64_t draws = 0, logical = 0, written = 0, unknown = 0; };
+    // Push rejects jobs and nested tiles. Draw takes an owned copy unless
+    // borrowing is enabled. Only the shadow diagnostic can keep another lease.
+    bool OwnsTileSources(const Command& c) const {
+        return c.op == Op::TileReplay && !tile_borrow_ && !tile_shadow_;
+    }
     DetachProgress DetachCounts() const {
         return {tile_detached_, detach_bytes_, detach_uncached_bytes_ + (fence_spans_ ? fence_spans_->totals.copied_bytes : 0),
                 detach_unknown_};
@@ -1791,13 +1806,6 @@ private:
         }
         // Only ordinary heap commands can be published outside tiling.
         pending_.push_back(std::unique_ptr<Command>(c.release()));
-        if (auto& parent = pending_.back(); parent->capture_arena) {
-            std::lock_guard lock(queue_lock_);
-            parent->capture_accounted = true;
-            ++arena_active_count_;
-            arena_active_bytes_ += parent->capture_arena->Used();
-            arena_active_capacity_ += parent->capture_arena->Capacity();
-        }
         if (now || pending_.size() >= kWakeBatch) Flush();
         return seq;
     }
@@ -1806,6 +1814,14 @@ private:
         if (pending_.empty()) return;
         {
             std::lock_guard lock(queue_lock_);
+            // A replay parent always flushes immediately. Account it under
+            // the same lock that publishes it to the renderer.
+            if (auto& parent = pending_.back(); parent->capture_arena) {
+                parent->capture_accounted = true;
+                ++arena_active_count_;
+                arena_active_bytes_ += parent->capture_arena->Used();
+                arena_active_capacity_ += parent->capture_arena->Capacity();
+            }
             for (std::unique_ptr<Command>& c : pending_) queue_.push_back(std::move(c));
         }
         pending_.clear();
@@ -2208,6 +2224,7 @@ private:
     // small lighting bridge and the screen-space suffix need individual tile coordinates.
     struct WorldPlan {
         size_t normal_end = 1, color = 0, effects = 0, output = 0;
+        unsigned read_markers = 0;
         size_t lit[2] = {}; // second scratch resolve, after the tile's shadow composite
         ResolveArgs depth{}, scratch{}, final_depth{}, final_color{};
         size_t quads[4][2] = {};
@@ -2312,14 +2329,19 @@ private:
         auto draws = [&](size_t i) { return i < n && cmds[i]->op == Op::Draw && cmds[i]->state.tile_target; };
         if (!layout.coordinates || !SameRegion(span.tiles[0], layout.upper) || !SameRegion(span.tiles[1], layout.lower) ||
             !n || cmds[0]->op != Op::Clear) return "layout";
-        while (draws(p.normal_end)) ++p.normal_end;
+        auto marker = [&](size_t i) { return i < n && cmds[i]->op == Op::CpuRead; };
+        if (!draws(p.normal_end)) return "world boundaries";
+        while (draws(p.normal_end) || marker(p.normal_end)) ++p.normal_end;
         for (size_t i = p.normal_end; i < n; ++i)
-            if (!cmds[i]->state.tile_target) p.color = i + 1;
+            if (!cmds[i]->state.tile_target && !marker(i)) p.color = i + 1;
+        // Keep latches after the last light resolve in the lighting range.
+        // Preflight validates them and CombinedScreen replays them before materials.
+        while (marker(p.color)) ++p.color;
         if (p.normal_end <= 1 || p.color <= p.normal_end || !draws(p.color)) return "world boundaries";
         p.effects = p.color;
-        while (draws(p.effects) && BothTiles(*cmds[p.effects])) ++p.effects;
+        while ((draws(p.effects) && BothTiles(*cmds[p.effects])) || marker(p.effects)) ++p.effects;
         p.output = p.effects;
-        while (draws(p.output)) ++p.output;
+        while (draws(p.output) || marker(p.output)) ++p.output;
         if (p.effects == p.color || p.output == n) return "material boundaries";
 
         const Rect full{0, 0, layout.upper.x2, layout.lower.y2};
@@ -2348,7 +2370,12 @@ private:
             unsigned step = 0, half_depth = 0, half_color = 0;
             for (at = p.normal_end; at < p.color; ++at) {
                 const auto& c = *cmds[at];
-                if (c.op == Op::CpuRead) return "readback";
+                if (c.op == Op::CpuRead) {
+                    // The combined pass pairs depth with the first scratch
+                    // resolve and the second scratch resolve with its clear.
+                    if (!tile && (step == 1 || step == 4)) return "readback";
+                    continue; // generic preflight checks all readback aliases
+                }
                 if (!TileSelected(c.state.tile_select, tile)) continue;
                 if (!c.state.tile_target) {
                     if (step != 5) return "lighting order";
@@ -2409,7 +2436,17 @@ private:
         State probe = state_;
         for (at = 0; at < n; ++at) {
             const auto& c = *cmds[at];
-            if (c.op == Op::CpuRead) return "readback";
+            if (c.op == Op::CpuRead) {
+                // D3D12 latches the fetch by base address. A matching resolve needs
+                // both original tile snapshots. Never apply a marker's stale banks.
+                if (renderer_ != app::Renderer::D3D12 || at >= p.output || ++p.read_markers > 16) return "readback";
+                const uint32_t base = c.copy.src[1] & 0xFFFFF000u;
+                if (!base || std::any_of(cmds.begin(), cmds.end(), [&](const auto& cmd) {
+                    return cmd->op == Op::Resolve && (cmd->resolve.dst_base == base ||
+                           (p.read_markers == 1 && inner_->HasCpuRead(cmd->resolve.dst_base)));
+                })) return "readback";
+                continue;
+            }
             // Normal draws need only the attachment registers and their recorded
             // metadata. Carry all deltas forward for the first lighting command.
             const bool normal = at > 0 && at < p.normal_end;
@@ -2440,6 +2477,7 @@ private:
         if (!p.local_reason && (!PairedWorldDraws(span, p, p.normal_end, p.color) ||
                                 !PairedWorldDraws(span, p, p.effects, p.output)))
             p.local_reason = "draw pairing";
+        if (p.read_markers && p.local_reason) return "readback";
         return nullptr;
     }
 
@@ -2522,6 +2560,30 @@ private:
         return true; // leave the final group for the ordinary boundary flush
     }
 
+    // Keep each descriptor at its recorded position. Ahead preparation and state
+    // reuse must end before it, even when the following draw has no bank changes.
+    void WorldGeometry(Command& span, size_t first, size_t end, const ReplayTile& whole,
+                       const WorldPlan& p, const WorldLayout* layout = nullptr) {
+        while (first < end) {
+            size_t stop = end;
+            if (p.read_markers) {
+                stop = first;
+                while (stop < end && span.tile_commands[stop]->op == Op::Draw) ++stop;
+            }
+            if (p.local_reason || !WorldAhead(span, first, stop, whole, layout, p.scratch.dst_base)) {
+                for (size_t i = first; i < stop; ++i) {
+                    Command& c = *span.tile_commands[i];
+                    ran_banks_.Apply(c, state_);
+                    DrawWorld(c, whole, whole.rect.y2, span.seq, layout, p.scratch.dst_base);
+                }
+            }
+            if (stop == end) break;
+            DrawKept(false);
+            inner_->Copy(span.tile_commands[stop]->copy);
+            first = stop + 1;
+        }
+    }
+
     // Each strip has a different lifetime from the original captured vertices.
     // Flush the small batch before this stack-backed replacement leaves scope.
     void ScreenQuad(const WorldLayout& layout, Command& c, unsigned role, const ReplayTile& whole) {
@@ -2560,11 +2622,17 @@ private:
         const Rect half{0,0,whole.rect.x2 / 2, whole.rect.y2 / 2};
         const float black[4]{};
         for (size_t i = p.normal_end; i < p.output; ++i) {
-            if (i == p.color && WorldAhead(span, i, p.effects, whole, &layout, p.scratch.dst_base)) {
+            if (i == p.color) {
+                WorldGeometry(span, i, p.effects, whole, p, &layout);
                 i = p.effects - 1;
                 continue;
             }
             Command& c = *span.tile_commands[i];
+            if (c.op == Op::CpuRead) {
+                DrawKept(false);
+                inner_->Copy(c.copy);
+                continue;
+            }
             ran_banks_.Apply(c, state_);
             if (!TileSelected(state_.tile_select, 0)) continue;
             if (c.op == Op::Draw) {
@@ -2577,9 +2645,6 @@ private:
                     auto& k = kept_[kept_count_ - 1];
                     if (i < p.color) {
                         if (!layout.lighting(state_, &k.state, k.banks, false)) ReplayError("validated light changed");
-                    } else if (i < p.effects) {
-                        if (state_.ps && !layout.coordinates(state_, state_.ps->info, k.banks, p.scratch.dst_base))
-                            ReplayError("validated material changed");
                     } else if (!layout.effect(state_, k.banks, p.scratch.dst_base, p.depth.dst_base, BothTiles(c) ? -1 : 0))
                         ReplayError("validated world effect changed");
                 }
@@ -2635,13 +2700,7 @@ private:
         State main = state_;
         LocalizeTiledState(main, whole);
         inner_->Clear(main, clear.flags, clear.color, clear.z, clear.stencil, &whole.rect);
-        if (p.local_reason || !WorldAhead(span, 1, p.normal_end, whole)) {
-            for (size_t i = 1; i < p.normal_end; ++i) {
-                Command& c = *cmds[i];
-                ran_banks_.Apply(c, state_);
-                DrawWorld(c, whole, height, span.seq);
-            }
-        }
+        WorldGeometry(span, 1, p.normal_end, whole, p);
         DrawKept(false);
         if (!p.local_reason) CombinedScreen(span, layout, p, whole);
         else {
@@ -3005,7 +3064,7 @@ private:
                 if (queue_.empty()) return;
                 Take(batch, gather);
             }
-            if (payload_blocks_ && presents_ >= next_report) {
+            if (payload_blocks_ && presents_ >= next_report && diag::Enabled()) {
                 const auto stats = payload_blocks_->Read();
                 next_report = presents_ + 1200;
                 LOGR("Draw storage: hits=%zu misses=%zu retained=%zu dropped=%zu",
@@ -3043,7 +3102,7 @@ private:
             queue_.pop_front();
             // A parent is published as run only after all tiles and DrawBatch
             // workers finish. Shadow checks also hold a source lease until then.
-            if (ReadsGuest(*c)) reading_ = c->seq;
+            if (!OwnsTileSources(*c) && ReadsGuest(*c)) reading_ = c->seq;
             if (c->op == Op::Present) break;
         }
     }

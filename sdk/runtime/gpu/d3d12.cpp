@@ -392,6 +392,7 @@ struct UploadChunk {
     uint64_t used = 0;
     uint32_t idle = 0;  // the ring's turns since a frame last reached it
     bool mapped_for_read = false;
+    bool keep_in_ring = false;
 };
 
 // a chunk the ring stopped reaching stays this many turns: making one again zeroes it and maps it, milliseconds
@@ -512,7 +513,11 @@ uint64_t Room(ID3D12Device* dev, UploadChunks& chunks, uint64_t size, uint64_t a
     const uint64_t bytes = std::max(size, chunk_size);
     auto* pool = bytes == kLaneChunk ? ready : bytes == kUploadSize ? ready_serial : nullptr;
     if (pool) {
-        if (auto chunk = pool->TryTake()) {
+        // Only the second worker buffer can claim a permanent reserve slot.
+        // Never pin a larger allocation or retain a tail of unused chunks.
+        bool keep = false;
+        if (auto chunk = pool->TryTake(bytes == kLaneChunk && chunks.list.size() == 1 ? &keep : nullptr)) {
+            chunk->keep_in_ring = keep;
             chunks.list.push_back(std::move(*chunk));
             return 0;
         }
@@ -536,16 +541,18 @@ Alloc Take(UploadChunks& chunks, uint64_t offset, uint64_t size) {
 }
 
 // once the frame's GPU work is done; chunks it did not reach last time go
-void Recycle(UploadChunks& chunks, SparseUploadLifetime* lifetime = nullptr) {
+void Recycle(UploadChunks& chunks, SparseUploadLifetime* lifetime = nullptr,
+             ReadyUploadChunks<UploadChunk>* disposal = nullptr) {
     if (chunks.list.empty()) return;
     for (size_t i = 0; i < chunks.list.size(); i++) {
         UploadChunk& c = chunks.list[i];
-        c.idle = i <= chunks.at ? 0 : c.idle + 1;
+        c.idle = i <= chunks.at || c.keep_in_ring ? 0 : c.idle + 1;
         c.used = 0;
     }
     while (chunks.list.size() > chunks.at + 1 && chunks.list.back().idle > kChunkIdleTurns) {
         if (lifetime) lifetime->DestroyRetired(chunks.list.back().res.Get());
         hitch::Timer release{hitch::UploadRelease};
+        if (disposal && chunks.list.back().size == kLaneChunk) disposal->TryRetire(chunks.list.back());
         chunks.list.pop_back();
     }
     chunks.at = 0;
@@ -1356,6 +1363,7 @@ public:
     bool RestoreLayeredDepthNormal(const State& clear) override;
     void EndLayeredDepthNormal() override;
     void Copy(const CopyArgs& c) override;
+    bool HasCpuRead(uint32_t base) const override { return cpu_reads_.contains(base); }
     void Present(const uint32_t front[6]) override;
     void SetGammaRamp(const GammaRamp& ramp) override { gamma_.Set(ramp); }
     void BeginQuery(uint32_t query) override;
@@ -1658,6 +1666,7 @@ private:
     ComPtr<ID3D12Device> dev_;
     std::unique_ptr<ReadyUploadChunks<UploadChunk>> ready_uploads_;
     std::unique_ptr<ReadyUploadChunks<UploadChunk>> ready_serial_uploads_;
+    std::unique_ptr<ReadyUploadChunks<ComPtr<ID3D12Heap>>> ready_texture_heap_;
     ComPtr<ID3D12CommandQueue> queue_;
     ComPtr<IDXGISwapChain3> swap_;
     ComPtr<ID3D12Resource> bb_[kFrames];
@@ -2021,6 +2030,7 @@ D3D12Backend::~D3D12Backend() {
     if (sparse_survey_request_) CloseHandle(sparse_survey_request_);
     ready_uploads_.reset();  // finish speculative creation before device teardown
     ready_serial_uploads_.reset();
+    ready_texture_heap_.reset();
     if (started_) {
         Submit(true);
         std::lock_guard lock(app::UiLock());
@@ -2161,6 +2171,13 @@ void D3D12Backend::InitCityPool() {
         LOGR("D3D12: protected shadows enabled=%u compare=%u", unsigned(shadow_views_), unsigned(!!shadow_bypass_));
     }
     LOGR("D3D12: mapped city capture capacity %zu MiB", city_pool_.Count() * size_t(bytes >> 20));
+}
+
+ComPtr<ID3D12Heap> CreateTextureHeap(ID3D12Device* device) {
+    D3D12_HEAP_DESC hd{kTextureHeapSize, {D3D12_HEAP_TYPE_DEFAULT}, 0, D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES};
+    ComPtr<ID3D12Heap> heap;
+    if (FAILED(device->CreateHeap(&hd, IID_PPV_ARGS(&heap)))) return {};
+    return heap;
 }
 
 bool D3D12Backend::Init(uint32_t width, uint32_t height) {
@@ -2321,18 +2338,25 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
             MEMORYSTATUSEX memory{};
             memory.dwLength = sizeof(memory);
             uint64_t available = GlobalMemoryStatusEx(&memory) ? std::min(memory.ullAvailPhys, memory.ullAvailPageFile) : 0;
-            // Up to one sixteenth of available physical/commit headroom, in 32 MiB units.
-            // The city trace exhausted four worker buffers and also grew 96 MiB rings on the render thread.
-            size_t units = size_t(std::min<uint64_t>(15, available / (16 * kLaneChunk)));
             const char* burst = std::getenv("XEX_PREWARM_UPLOAD_BURSTS");
-            if (!app::kGame.prepare_worker_uploads || (burst && std::strcmp(burst, "0") == 0))
-                units = std::min<size_t>(units, 4);
-            const bool prepare_serial = units >= 7;
-            const size_t workers = units - (prepare_serial ? kUploadSize / kLaneChunk : 0);
+            const bool bursts = app::kGame.prepare_worker_uploads && !(burst && std::strcmp(burst, "0") == 0);
+            const auto [workers, serial] = UploadReserve(available, bursts, kLaneChunk, kUploadSize, kFrames);
             if (workers) ready_uploads_ = CreateReadyUploadPool(dev_, kLaneChunk, workers);
-            if (prepare_serial) ready_serial_uploads_ = CreateReadyUploadPool(dev_, kUploadSize, 1);
-            LOGR("D3D12: ready upload reserve up to %zu worker buffers of 32 MiB and %u serial buffers of 96 MiB",
-                 workers, unsigned(prepare_serial));
+            if (serial) ready_serial_uploads_ = CreateReadyUploadPool(dev_, kUploadSize, serial);
+            LOGR("D3D12: ready upload reserve up to %zu worker buffers of 32 MiB and %zu serial buffers of 96 MiB",
+                 workers, serial);
+            ComPtr<IDXGIAdapter3> adapter;
+            if (bursts && serial && SUCCEEDED(factory_->EnumAdapterByLuid(dev_->GetAdapterLuid(), IID_PPV_ARGS(&adapter)))) {
+                ready_texture_heap_ = std::make_unique<ReadyUploadChunks<ComPtr<ID3D12Heap>>>(
+                    [device = dev_, adapter]() -> std::optional<ComPtr<ID3D12Heap>> {
+                        DXGI_QUERY_VIDEO_MEMORY_INFO memory{};
+                        if (FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory)) ||
+                            !CanReserveTextureHeap(memory.Budget, memory.CurrentUsage)) return {};
+                        auto heap = CreateTextureHeap(device.Get());
+                        if (!heap) return {};
+                        return heap;
+                    }, 1);
+            }
         } catch (const std::system_error&) { LOGR("D3D12: ready upload worker unavailable"); }
         catch (const std::bad_alloc&) { LOGR("D3D12: ready upload queue unavailable"); }
     }
@@ -3350,7 +3374,7 @@ Variant* D3D12Backend::FindVariant(Shader* s, const ShaderOptions& opt, bool war
         auto [first, last] = ready.equal_range(key);
         for (; first != last; ++first) {
             if (!std::memcmp(&first->second->opt, &opt, sizeof(opt))) {
-                used_warm_variants_.fetch_add(1, std::memory_order_relaxed);
+                if (diag::Enabled()) used_warm_variants_.fetch_add(1, std::memory_order_relaxed);
                 return first->second.get();
             }
         }
@@ -3363,7 +3387,7 @@ Variant* D3D12Backend::FindVariant(Shader* s, const ShaderOptions& opt, bool war
     translation.Report("shader_translate", key, translation.SlowNs());
     const wchar_t* profile = s->stage == ShaderStage::Vertex ? L"vs_6_0" : L"ps_6_0";
     if (!warm) {
-        ++g_perf.shaders;
+        if (diag::Perf()) ++g_perf.shaders;
         variant_warmup_.Observe(s->hash, s->stage, s->code.size(), opt);
     }
     if (FindHlsl(hlsl, profile, v->dxil)) {
@@ -3494,7 +3518,7 @@ ID3D12PipelineState* D3D12Backend::FindPipeline(const PipelineKey& k, const Vari
     if (ps) b.ps = {ps->dxil.data(), ps->dxil.size()};
     if (Async()) {
         if (!building_.insert(key).second) return nullptr;
-        g_perf.pipelines++;
+        if (diag::Perf()) g_perf.pipelines++;
         Post([this, b]() mutable {
             b.pso = MakePipeline(b);
             std::lock_guard lock(built_lock_);
@@ -3503,7 +3527,7 @@ ID3D12PipelineState* D3D12Backend::FindPipeline(const PipelineKey& k, const Vari
         });
         return nullptr;
     }
-    g_perf.pipelines++;
+    if (diag::Perf()) g_perf.pipelines++;
     b.pso = MakePipeline(b);
     if (b.pso) CachePipeline(b);
     pipelines_[key] = b.pso;
@@ -3740,8 +3764,6 @@ DXGI_FORMAT HostTextureFormat(const xenos::TextureFetch& t) {
 }
 
 // a committed resource per texture cost ~0.25 ms on the render thread, hundreds a frame while the title streams
-constexpr uint64_t kTextureHeapSize = 128ull << 20;
-
 ComPtr<ID3D12Resource> D3D12Backend::PlaceTexture(const D3D12_RESOURCE_DESC& d, D3D12_RESOURCE_STATES state) {
     ComPtr<ID3D12Resource> res;
     D3D12_RESOURCE_ALLOCATION_INFO info = dev_->GetResourceAllocationInfo(0, 1, &d);
@@ -3752,10 +3774,10 @@ ComPtr<ID3D12Resource> D3D12Backend::PlaceTexture(const D3D12_RESOURCE_DESC& d, 
     }
     uint64_t at = (texture_heap_used_ + info.Alignment - 1) & ~(info.Alignment - 1);
     if (texture_heaps_.empty() || at + info.SizeInBytes > kTextureHeapSize) {
-        D3D12_HEAP_DESC hd{kTextureHeapSize, {D3D12_HEAP_TYPE_DEFAULT}, 0, D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES};
-        ComPtr<ID3D12Heap> heap;
-        if (FAILED(dev_->CreateHeap(&hd, IID_PPV_ARGS(&heap)))) return res;
-        texture_heaps_.push_back(heap);
+        auto spare = ready_texture_heap_ ? ready_texture_heap_->TryTake() : std::nullopt;
+        auto heap = spare ? std::move(*spare) : CreateTextureHeap(dev_.Get());
+        if (!heap) return res;
+        texture_heaps_.push_back(std::move(heap));
         at = 0;
     }
     if (FAILED(dev_->CreatePlacedResource(texture_heaps_.back().Get(), at, &d, state, nullptr, IID_PPV_ARGS(&res)))) {
@@ -4000,7 +4022,7 @@ void D3D12Backend::UploadTexture(Texture& tex, const xenos::TextureFetch& t) {
     D3D12_RESOURCE_DESC desc = tex.res->GetDesc();
     std::vector<uint8_t> rows;
     tex.flags = 0;
-    g_perf.tex_uploads++;
+    if (diag::Perf()) g_perf.tex_uploads++;
     for (uint32_t face = 0; face < faces; face++) {
         for (uint32_t l = 0; l < levels.size(); l++) {
             uint32_t sub = l + face * tex.levels;
@@ -4010,7 +4032,7 @@ void D3D12Backend::UploadTexture(Texture& tex, const xenos::TextureFetch& t) {
             UINT64 total;
             dev_->GetCopyableFootprints(&desc, sub, 1, 0, &fp, &row_count, &row_size, &total);
             Alloc a = UploadTexels(total);
-            g_perf.tex_bytes += total;
+            if (diag::Perf()) g_perf.tex_bytes += total;
             uint32_t planes = volume ? fp.Footprint.Depth : 1;
             const uint8_t* memory = Guest(0);
             for (uint32_t z = 0; z < planes; z++) {
@@ -5560,7 +5582,7 @@ void D3D12Backend::RecycleLanes() {
         if (lifetime_) {
             for (const auto& chunk : lane->rings[f].list) if (chunk.res) lifetime_->tracker.BeginRetired(chunk.res.Get());
         }
-        Recycle(lane->rings[f], lifetime_ ? &lifetime_->tracker : nullptr);
+        Recycle(lane->rings[f], lifetime_ ? &lifetime_->tracker : nullptr, ready_uploads_.get());
         lane->views[f] = 0;
         lane->upload_epoch++;
         lane->snapshot_storage_epoch++;
@@ -6630,8 +6652,10 @@ void D3D12Backend::Draw(const State& s, const DrawArgs& a) {
             constants[i].address += origin;
         }
         fetch = HeldConstants(kRootFetch, constants.data(), uint32_t(constants.size() * sizeof(VertexFetchConstant)));
-        ++L().mapped_draws;
-        L().mapped_bytes += shadow ? uint64_t(max - min + 1) * 28 : a.streams[0].size - a.streams[0].first;
+        if (diag::Enabled()) {
+            ++L().mapped_draws;
+            L().mapped_bytes += shadow ? uint64_t(max - min + 1) * 28 : a.streams[0].size - a.streams[0].first;
+        }
     } else {
         L().count_shadow = shadow && shadow_bypass_;
         fetch = reuse ? reuse->fetch : UploadStreams(a, vs->info, min, max,
@@ -6688,7 +6712,7 @@ void D3D12Backend::Draw(const State& s, const DrawArgs& a) {
             L().cl->DrawIndexedInstanced(count, 1, 0, 0, 0);
             L().cl->EndQuery(cap_sample_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, slot);
         } else if (!outside) L().cl->DrawIndexedInstanced(count, 1, 0, 0, 0);
-        else ++L().outside_draws;
+        else if (diag::Enabled()) ++L().outside_draws;
     }
     L().binds.valid = true;
     if (layered_recording_) ++L().layered_completed;
@@ -6738,7 +6762,7 @@ void D3D12Backend::Draw(const State& s, const DrawArgs& a) {
 void D3D12Backend::Clear(const State& s, uint32_t flags, const float color[4], float z, uint32_t stencil,
                          const Rect* rect) {
     auto timing = serial_timing_.Measure(L().cl.Get(), SerialTiming::Kind::Clear);
-    g_perf.clears++;
+    if (diag::Perf()) g_perf.clears++;
     uint32_t height = TargetHeight(s);
     uint32_t width = TargetWidth(s);
     Rect r = GuestScissor(s, width, height);
@@ -6787,7 +6811,7 @@ void D3D12Backend::Resolve(const State& s, const ResolveArgs& args) {
     auto timing = serial_timing_.Measure(L().cl.Get(), SerialTiming::Kind::Resolve);
     ResolveArgs r = args;
     if (!ClipResolveToTiles(r, s.predicated)) return;
-    g_perf.resolves++;
+    if (diag::Perf()) g_perf.resolves++;
     uint32_t height = std::max<uint32_t>(TargetHeight(s), uint32_t(r.rect.y2));
     Target* src = r.source < 4 ? ColorTarget(s, r.source, height) : DepthTarget(s, height);
     if (src) ApplySpanClear(*src);
@@ -7089,7 +7113,7 @@ void D3D12Backend::ResolvePair(const State& s, const ResolveArgs& depth, const R
                               color.dst_pitch, color.dst_height, 1, scale_);
     if (!z.res || !dst.res || !CopyResolve(*rt, dst, color, ds, &z)) return separate();
     z.copied = dst.copied = -1;
-    g_perf.resolves += 2;
+    if (diag::Perf()) g_perf.resolves += 2;
     if (++paired_resolves_ <= 3 || paired_resolves_ % 900 == 0)
         LOGR("D3D12: paired world resolves #%llu %ux%u samples=%u frame=%llu separate=%llu",
              (unsigned long long)paired_resolves_, color.dst_pitch, color.dst_height, rt->samples,
@@ -7709,7 +7733,7 @@ void D3D12Backend::Present(const uint32_t front[6]) {
     // All recording lanes have joined. Retire the old counters before changing eligibility.
     const bool current = compare36_ ? city36_ : small_city_;
     const bool next_city = small_city_bypass_ ? WaitForSingleObject(small_city_bypass_, 0) == WAIT_TIMEOUT : current;
-    if (combined_renderer_ && (++city_frames_ == 300 || next_city != current)) {
+    if (combined_renderer_ && diag::Enabled() && (++city_frames_ == 300 || next_city != current)) {
         uint64_t mapped = 0, bytes = 0, outside = 0;
         for (auto& lane : lanes_) {
             mapped += std::exchange(lane->mapped_draws, 0);
@@ -7719,6 +7743,8 @@ void D3D12Backend::Present(const uint32_t front[6]) {
         LOGR("D3D12: city %u frames mapped=%llu bound_bytes=%llu outside=%llu small=%u next=%u wide=%u",
              city_frames_, mapped, bytes, outside, unsigned(small_city_), unsigned(next_city), unsigned(city36_));
         city_frames_ = 0;
+    }
+    if (combined_renderer_ && next_city != current) {
         if (compare36_) city36_ = next_city;
         else small_city_ = next_city;
     }
@@ -7843,8 +7869,10 @@ void D3D12Backend::Present(const uint32_t front[6]) {
             std::lock_guard lock(shared_lock_);
             variant_warmup_.Flush();
         }
-        if (size_t used = used_warm_variants_.exchange(0, std::memory_order_relaxed))
-            LOGR("D3D12: %zu draw variant lookups used startup-prepared guest shaders", used);
+        if (diag::Enabled()) {
+            if (size_t used = used_warm_variants_.exchange(0, std::memory_order_relaxed))
+                LOGR("D3D12: %zu draw variant lookups used startup-prepared guest shaders", used);
+        }
         fps_ = fps_frames_ / secs;
         fps_frames_ = 0;
         fps_start_ = now;

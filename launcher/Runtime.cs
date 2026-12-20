@@ -337,8 +337,8 @@ namespace PacificCity
             foreach (string key in keys)
                 if (key.StartsWith("XEX_", StringComparison.OrdinalIgnoreCase) ||
                     key.StartsWith("REXLIVELESS_", StringComparison.OrdinalIgnoreCase)) env.Remove(key);
-            if (String.Equals(env["SDL_AUDIO_DRIVER"], "dummy", StringComparison.OrdinalIgnoreCase))
-                env.Remove("SDL_AUDIO_DRIVER");
+            foreach (string key in new[] { "SDL_AUDIO_DRIVER", "SDL_AUDIODRIVER" })
+                if (String.Equals(env[key], "dummy", StringComparison.OrdinalIgnoreCase)) env.Remove(key);
             env["XEX_LANE_VERTEX_REUSE"] = "0";
             env["XEX_TILED_BATCH"] = "0";
             env["XEX_RENDER_COMBINED"] = "1";

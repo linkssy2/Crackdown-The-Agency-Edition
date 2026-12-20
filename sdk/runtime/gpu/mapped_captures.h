@@ -124,7 +124,7 @@ public:
         const auto& s = a.streams[0];
         // Static captures already own smaller slices. Ordinary CPU spans still
         // have to miss the mapping lookup below and use the upload ring.
-        const size_t minimum = include_small ? CaptureSpanCache::kContainmentMinimum : 128 * 1024;
+        const size_t minimum = include_small ? CaptureSpanCache::MeshMinimum(full_static_pool, s.fetch.stride) : 128 * 1024;
         const bool strip = include_stride36 && a.prim == kPrimTriangleStrip && a.count >= 3;
         const bool skin24 = strip && include_small && s.fetch.stride == 24;
         const bool city36 = strip && s.fetch.stride == 36;

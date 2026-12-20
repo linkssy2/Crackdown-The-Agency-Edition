@@ -84,10 +84,13 @@ void RefreshCursor(bool hidden) {
 #endif
 }
 void TraceContext() {
+    if (!hitch::enabled && !diag::Enabled()) return;
     const bool gameplay = Fresh(gameplay_tick), camera = Fresh(camera_tick.load());
     const bool focused = WindowAvailable();
-    const bool captured = input::Captured(), menu = native_menu.load(), look = GetInputPreferences().mouse_look;
+    const bool captured = input::Captured(), menu = native_menu.load();
     hitch::SetContext(focused && !captured && !menu && gameplay && camera, driving_context);
+    if (!diag::Enabled()) return;
+    const bool look = GetInputPreferences().mouse_look;
     const unsigned state = unsigned(focused) | unsigned(captured) << 1 | unsigned(menu) << 2 |
         unsigned(gameplay) << 3 | unsigned(camera) << 4 | unsigned(driving_context) << 5 |
         unsigned(ready) << 6 | unsigned(look) << 7 | unsigned(active) << 8;
