@@ -184,6 +184,25 @@ XAM_EXPORT(0x1FC, XMsgStartIORequestEx) {
     return Complete(a[2], kErrorSuccess);
 }
 
+// (routine, context, attributes, optional handle out). A title can close
+// the handle immediately. The guest thread owns its lifetime until return.
+XAM_EXPORT(0x1AF, XamTaskSchedule) {
+    if (!a[0]) return kInvalidParameter;
+    ThreadStart start;
+    start.stack_size = LoadedImage().stack_size;
+    start.start_routine = a[0];
+    start.start_context = a[1];
+    ThreadRef task = CreateThread(start);
+    if (a[3]) W32(a[3], NewHandle(task));
+    StartThread(task);
+    return kErrorSuccess;
+}
+
+XAM_EXPORT(0x1B1, XamTaskCloseHandle) { return CloseHandle(a[0]) ? uint32_t(kErrorSuccess) : uint32_t(kInvalidHandle); }
+
+// Closing the handle does not request cancellation.
+XAM_EXPORT(0x1B3, XamTaskShouldExit) { return 0; }
+
 // system
 
 XAM_EXPORT(0x280, XamGetExecutionId) {

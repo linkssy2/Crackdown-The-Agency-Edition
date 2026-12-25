@@ -3051,9 +3051,9 @@ private:
     // one lock per batch: the last one finished, the next one taken
     void Run() {
         std::vector<std::unique_ptr<Command>> batch;
-        bool gather = inner_->BatchesDraws();
         uint64_t next_report = 300;
         for (;;) {
+            bool gather;
             {
                 std::unique_lock lock(queue_lock_);
                 Retire(batch, kFreePayloadBudget - (payload_blocks_ ? PayloadBlocks::kBudget : 0));
@@ -3062,6 +3062,7 @@ private:
                     ready_.wait(lock, [&] { return stop_ || !queue_.empty(); });
                 }
                 if (queue_.empty()) return;
+                gather = inner_->BatchesDraws();
                 Take(batch, gather);
             }
             if (payload_blocks_ && presents_ >= next_report && diag::Enabled()) {
@@ -3081,10 +3082,10 @@ private:
                 DrawKept();
                 Execute(*c);
                 if (c->op != Op::EarlyTile) ran_.store(c->seq, std::memory_order_release);
-                gather = inner_->BatchesDraws();
+                // Stop can release the renderer as soon as its job signals the title thread.
+                if (c->op != Op::Job) gather = inner_->BatchesDraws();
             }
             DrawKept();
-            gather = inner_->BatchesDraws();
         }
     }
 

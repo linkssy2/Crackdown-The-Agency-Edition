@@ -308,6 +308,18 @@ struct Texture {
 enum HashState : uint32_t { kHashWaiting, kHashTaken, kHashDone };
 void TakeHash(Texture& tex);
 
+// Recording lanes share attachments. They only add flags, then join before a clear or resolve.
+struct DrawTarget : Target {
+    enum Result : uint8_t { Drawn = 1, Waiting = 2 };
+    uint8_t draws = 0;
+
+    void Note(Result result) {
+        std::atomic_ref flags(draws);
+        if (!(flags.load(std::memory_order_relaxed) & result)) flags.fetch_or(result, std::memory_order_relaxed);
+    }
+    bool WaitingOnly() const { return draws == Waiting; }
+};
+
 // a resolve's copy, read in place of the guest texture at its address
 struct Resolved {
     ComPtr<ID3D12Resource> res;
@@ -319,6 +331,7 @@ struct Resolved {
     float scale = 1;    // host texels per title texel
     uint32_t faces = 1;  // 6 for a cube, a slice each
     int32_t copied = -1;  // the guest format a D3DX copy wrote, which block compressed fetches may read
+    uint8_t resolved_faces = 0;  // only slices with an earlier resolve can be kept during shader compilation
     uint64_t revision = 0;  // every write, including reuse of an older resource
 };
 struct StackedResolved { Resolved texture; StackedStamp stamp; };
@@ -1431,7 +1444,7 @@ private:
 
     // targets
     uint32_t TargetHeight(const State& s) const;
-    Target* EnsureTarget(const Surface& sf, bool depth, uint32_t width, uint32_t height, float scale_override = 0);
+    DrawTarget* EnsureTarget(const Surface& sf, bool depth, uint32_t width, uint32_t height, float scale_override = 0);
     float ShadowScale(const State& s) const {
         if (!shadow_side_ || ext_ || !app::kGame.shadow_map_side) return 0;
         const uint32_t native = app::kGame.shadow_map_side(s);
@@ -1443,22 +1456,22 @@ private:
     bool NativeColor(const State& s) const {
         return scale_ != 1.0f && !ext_ && app::kGame.native_color_target && app::kGame.native_color_target(s);
     }
-    Target* ColorTarget(const State& s, uint32_t i, uint32_t height);
-    Target* DepthTarget(const State& s, uint32_t height);
+    DrawTarget* ColorTarget(const State& s, uint32_t i, uint32_t height);
+    DrawTarget* DepthTarget(const State& s, uint32_t height);
     uint32_t SpanTiles(const Target& t) const;
-    void ClearTarget(Target& t, uint32_t flags, const float color[4], float z, uint8_t stencil, const D3D12_RECT* rects,
+    void ClearTarget(DrawTarget& t, uint32_t flags, const float color[4], float z, uint8_t stencil, const D3D12_RECT* rects,
                      uint32_t count);
     void ClearSpan(const Target& cleared, uint32_t flags, const float color[4], float z, uint8_t stencil);
-    void ApplySpanClear(Target& t);
+    void ApplySpanClear(DrawTarget& t);
 
     // shaders and pipelines
-    Variant* EnsureVariant(Shader* s, const ShaderOptions& opt);
+    Variant* EnsureVariant(Shader* s, const ShaderOptions& opt, bool* waiting = nullptr);
     Variant* UiVariant(const Variant& source);
     Variant* FindVariant(Shader* s, const ShaderOptions& opt, bool warm = false);
     void WarmShaderArchiveEntry(bool vertex, const uint32_t* code, size_t words);
     void BuildArchiveVariants(bool parallel);
-    ID3D12PipelineState* EnsurePipeline(const PipelineKey& k, const Variant& vs, const Variant* ps);
-    ID3D12PipelineState* FindPipeline(const PipelineKey& k, const Variant& vs, const Variant* ps);
+    ID3D12PipelineState* EnsurePipeline(const PipelineKey& k, const Variant& vs, const Variant* ps, bool* waiting = nullptr);
+    ID3D12PipelineState* FindPipeline(const PipelineKey& k, const Variant& vs, const Variant* ps, bool* waiting);
     ComPtr<ID3D12PipelineState> MakePipeline(const BuiltPipeline& b) const;
     void TakeBuilt();
     bool Async() const { return app::Get().async_shaders && !cap_ && !extended_queries_.Measuring(); }
@@ -1519,9 +1532,14 @@ private:
         uint32_t w = 0;  // title pixels
         uint32_t h = 0;
         float scale = 1;
-        Target* rt = nullptr;  // the first colour target
-        Target* ds = nullptr;
-        Target* rt0 = nullptr;  // capture diagnostics must not mistake the first used MRT for RT0
+        DrawTarget* rt = nullptr;  // the first colour target
+        DrawTarget* ds = nullptr;
+        DrawTarget* color[4] = {};
+
+        void Note(DrawTarget::Result result) const {
+            for (auto* t : color) if (t) t->Note(result);
+            if (ds) ds->Note(result);
+        }
     };
     bool BindTargets(const State& s, const ShaderInfo& ps, PipelineKey& k, Bound& b);
     bool BindDrawTargets(const State& s, const ShaderInfo& ps, PipelineKey& k, Bound& b);
@@ -1534,8 +1552,8 @@ private:
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
     };
     LayeredSurface layered_color_, layered_depth_;
-    Target* layered_rt_ = nullptr;
-    Target* layered_ds_ = nullptr;
+    DrawTarget* layered_rt_ = nullptr;
+    DrawTarget* layered_ds_ = nullptr;
     Rect layered_tiles_[2]{};
     uint32_t layered_w_ = 0, layered_h_ = 0;
     size_t layered_pending_ = 0;
@@ -1707,7 +1725,7 @@ private:
     uint32_t msaa_set_ = 0;  // app::Settings::msaa they came from
     Extension* ext_ = nullptr;
 
-    std::unordered_map<uint64_t, Target> targets_;
+    std::unordered_map<uint64_t, DrawTarget> targets_;
     // a clear of a target's EDRAM range, held until the target is next drawn to, read or cleared
     struct SpanClear {
         uint32_t flags = 0;
@@ -3024,7 +3042,7 @@ DXGI_FORMAT ReadFormat(const Target& t) {
     return t.fmt == ColorFormat(t.surface.format) ? ColorReadFormat(t.surface.format) : t.fmt;
 }
 
-Target* D3D12Backend::EnsureTarget(const Surface& sf, bool depth, uint32_t width, uint32_t height, float scale_override) {
+DrawTarget* D3D12Backend::EnsureTarget(const Surface& sf, bool depth, uint32_t width, uint32_t height, float scale_override) {
     if (width == 0) return nullptr;
     uint64_t key = 0;
     if (ext_ && !ext_->TargetKey(sf, depth, key)) return nullptr;
@@ -3034,7 +3052,7 @@ Target* D3D12Backend::EnsureTarget(const Surface& sf, bool depth, uint32_t width
         bool fits = made != targets_.end() && made->second.res && made->second.height >= height;
         return fits ? &made->second : nullptr;
     }
-    Target& t = targets_[map_key];
+    DrawTarget& t = targets_[map_key];
     if (t.res && t.height >= height) return &t;
     auto& pool = depth ? free_dsv_ : free_rtv_;
     if (!t.res && pool.empty() && !depth && !spare_resolved_.empty()) DropSpare(spare_resolved_.begin());
@@ -3043,7 +3061,7 @@ Target* D3D12Backend::EnsureTarget(const Surface& sf, bool depth, uint32_t width
         targets_.erase(map_key);
         return nullptr;
     }
-    Target old = std::move(t);
+    DrawTarget old = std::move(t);
     t = {};
     t.depth = depth;
     t.surface = sf;
@@ -3096,6 +3114,7 @@ Target* D3D12Backend::EnsureTarget(const Surface& sf, bool depth, uint32_t width
     }
     // a grown target keeps what was drawn
     if (old.res && t.samples == 1 && old.fmt == t.fmt && old.scale == t.scale) {
+        t.draws = old.draws;
         Transition(old.res.Get(), old.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
         Transition(t.res.Get(), t.state, D3D12_RESOURCE_STATE_COPY_DEST);
         D3D12_TEXTURE_COPY_LOCATION dst{t.res.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
@@ -3148,13 +3167,13 @@ uint32_t EdramColorFormat(uint32_t f) {
     return f;
 }
 
-Target* D3D12Backend::ColorTarget(const State& s, uint32_t i, uint32_t height) {
+DrawTarget* D3D12Backend::ColorTarget(const State& s, uint32_t i, uint32_t height) {
     uint32_t info = ColorInfo(s, i);
     Surface sf{Bits(info, 0, 12), EdramColorFormat(Bits(info, 16, 4)), SurfaceSamples(s), SurfacePitch(s)};
     return EnsureTarget(sf, false, TargetWidth(s), height, i == 0 && NativeColor(s) ? 1.0f : 0.0f);
 }
 
-Target* D3D12Backend::DepthTarget(const State& s, uint32_t height) {
+DrawTarget* D3D12Backend::DepthTarget(const State& s, uint32_t height) {
     uint32_t info = s.Reg(kRbDepthInfo);
     Surface sf{Bits(info, 0, 12), Bits(info, 16, 1), SurfaceSamples(s), SurfacePitch(s)};
     return EnsureTarget(sf, true, TargetWidth(s), height, ShadowScale(s));
@@ -3171,7 +3190,7 @@ uint32_t D3D12Backend::SpanTiles(const Target& t) const {
     return cols * rows;
 }
 
-void D3D12Backend::ClearTarget(Target& t, uint32_t flags, const float color[4], float z, uint8_t stencil,
+void D3D12Backend::ClearTarget(DrawTarget& t, uint32_t flags, const float color[4], float z, uint8_t stencil,
                                const D3D12_RECT* rects, uint32_t count) {
     // a whole clear replaces the held span clear where it reaches, a rect clear lands on it
     if (auto held = span_clears_.find(&t); held != span_clears_.end()) {
@@ -3183,6 +3202,8 @@ void D3D12Backend::ClearTarget(Target& t, uint32_t flags, const float color[4], 
             if (!held->second.flags) span_clears_.erase(held);
         }
     }
+    // A whole clear starts a new pass. A stencil-only clear leaves the depth image intact.
+    if (!count && (flags & (t.depth ? kClearZ : kClearColors))) t.draws = 0;
     if (t.depth) {
         D3D12_CLEAR_FLAGS f = D3D12_CLEAR_FLAGS(((flags & kClearZ) ? D3D12_CLEAR_FLAG_DEPTH : 0) |
                                                 ((flags & kClearStencil) ? D3D12_CLEAR_FLAG_STENCIL : 0));
@@ -3215,7 +3236,7 @@ void D3D12Backend::ClearSpan(const Target& cleared, uint32_t flags, const float 
     }
 }
 
-void D3D12Backend::ApplySpanClear(Target& t) {
+void D3D12Backend::ApplySpanClear(DrawTarget& t) {
     if (!OnRenderThread()) return;  // Prepare cleared a batch's targets
     auto held = span_clears_.find(&t);
     if (held == span_clears_.end()) return;
@@ -3302,7 +3323,7 @@ struct HitchJobTimer {
     }
 };
 
-Variant* D3D12Backend::EnsureVariant(Shader* s, const ShaderOptions& opt) {
+Variant* D3D12Backend::EnsureVariant(Shader* s, const ShaderOptions& opt, bool* waiting) {
     Lane& lane = L();
     Lane::LastVariant& last = lane.variants[s->stage == ShaderStage::Vertex ? 0 : 1];
     if (last.shader != s || std::memcmp(&last.opt, &opt, sizeof(opt)) != 0) {
@@ -3327,6 +3348,7 @@ Variant* D3D12Backend::EnsureVariant(Shader* s, const ShaderOptions& opt) {
         last.opt = opt;
     }
     if (last.variant->building.load(std::memory_order_acquire)) {
+        if (waiting) *waiting = true;
         return nullptr;
     }
     return last.variant->dxil.empty() ? nullptr : last.variant;
@@ -3486,7 +3508,8 @@ void D3D12Backend::FillPipelineDesc(const PipelineKey& k, D3D12_GRAPHICS_PIPELIN
     d.SampleDesc.Count = k.samples;
 }
 
-ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PipelineKey& k, const Variant& vs, const Variant* ps) {
+ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PipelineKey& k, const Variant& vs, const Variant* ps,
+                                                bool* waiting) {
     Lane& lane = L();
     if (lane.last_pso && std::memcmp(&k, &lane.last_key, sizeof(k)) == 0) return lane.last_pso;
     lane.last_key = k;
@@ -3501,7 +3524,7 @@ ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PipelineKey& k, const Va
     {
         std::lock_guard lock(shared_lock_);
         waited = wait.SlowNs();
-        lane.last_pso = FindPipeline(k, vs, ps);
+        lane.last_pso = FindPipeline(k, vs, ps, waiting);
         // A pipeline still building comes back null, so it is looked for again.
         if (lane.last_pso) lane.pipelines.emplace(key, lane.last_pso);
     }
@@ -3509,7 +3532,8 @@ ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PipelineKey& k, const Va
     return lane.last_pso;
 }
 
-ID3D12PipelineState* D3D12Backend::FindPipeline(const PipelineKey& k, const Variant& vs, const Variant* ps) {
+ID3D12PipelineState* D3D12Backend::FindPipeline(const PipelineKey& k, const Variant& vs, const Variant* ps,
+                                              bool* waiting) {
     if (built_ready_.load(std::memory_order_acquire)) TakeBuilt();
     uint64_t key = Hash64(&k, sizeof(k));
     auto it = pipelines_.find(key);
@@ -3517,6 +3541,7 @@ ID3D12PipelineState* D3D12Backend::FindPipeline(const PipelineKey& k, const Vari
     BuiltPipeline b{k, {vs.dxil.data(), vs.dxil.size()}};
     if (ps) b.ps = {ps->dxil.data(), ps->dxil.size()};
     if (Async()) {
+        if (waiting) *waiting = true;
         if (!building_.insert(key).second) return nullptr;
         if (diag::Perf()) g_perf.pipelines++;
         Post([this, b]() mutable {
@@ -4532,12 +4557,12 @@ bool D3D12Backend::BindTargets(const State& s, const ShaderInfo& ps, PipelineKey
     k.samples = HostSamples(SurfaceSamples(s));
     for (uint32_t i = 0; i < 4; i++) {
         if (!(ps.exports >> i & 1) || !Bits(s.Reg(kRbColorMask), 4 * i, 4)) continue;
-        Target* t = ColorTarget(s, i, height);
+        auto* t = ColorTarget(s, i, height);
         if (!t) continue;
         ApplySpanClear(*t);
         Transition(t->res.Get(), t->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
         if (!b.rt) b.rt = t;
-        if (i == 0) b.rt0 = t;
+        b.color[i] = t;
         k.rt_formats[i] = t->fmt;
         while (count < i) {
             k.rt_formats[count] = kNullRtvFormat;
@@ -4545,7 +4570,7 @@ bool D3D12Backend::BindTargets(const State& s, const ShaderInfo& ps, PipelineKey
         }
         rtv[count++] = Rtv(t->view);
     }
-    Target* ds = nullptr;
+    DrawTarget* ds = nullptr;
     if (Bits(s.Reg(kRbDepthControl), 0, 3)) {
         ds = DepthTarget(s, height);
         if (ds) {
@@ -6271,7 +6296,7 @@ bool D3D12Backend::LayeredDrawEligible(const State& s, const DrawArgs& a, const 
 }
 
 void D3D12Backend::BindLayeredTargets(PipelineKey& k, Bound& b) {
-    b = {layered_w_, layered_h_, layered_rt_->scale, layered_rt_, layered_ds_, layered_rt_};
+    b = {layered_w_, layered_h_, layered_rt_->scale, layered_rt_, layered_ds_, {layered_rt_}};
     k.samples = layered_rt_->samples;
     k.rt_formats[0] = layered_rt_->fmt;
     k.ds_format = layered_ds_->fmt;
@@ -6309,13 +6334,14 @@ bool D3D12Backend::InstallLayeredTile(const State& clear, uint32_t i) {
     State s = clear;
     if (!LocalizeTiledState(s, MakeReplayTile(layered_tiles_[i]))) return false;
     uint32_t h = TargetHeight(s);
-    Target* rt = ColorTarget(s, 0, h);
-    Target* ds = DepthTarget(s, h);
+    auto* rt = ColorTarget(s, 0, h);
+    auto* ds = DepthTarget(s, h);
     if (!rt || !ds || !SameLayeredShape(layered_color_.array.Get(), rt->res.Get()) ||
         !SameLayeredShape(layered_depth_.array.Get(), ds->res.Get())) return false;
     auto timing = serial_timing_.Measure(L().cl.Get(), SerialTiming::Kind::TileRestore);
-    auto install = [&](Target& dest, LayeredSurface& source, UINT planes) {
+    auto install = [&](DrawTarget& dest, LayeredSurface& source, UINT planes) {
         ApplySpanClear(dest);
+        dest.draws = DrawTarget::Drawn;
         Transition(source.array.Get(), source.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
         Transition(dest.res.Get(), dest.state, D3D12_RESOURCE_STATE_COPY_DEST);
         for (UINT p = 0; p < planes; ++p) {
@@ -6479,17 +6505,23 @@ void D3D12Backend::Draw(const State& s, const DrawArgs& a) {
     ShaderOptions vs_opt, ps_opt;
     auto* words = combined_renderer_ && !ext_ && !cap_ ? L().draw_texture_words : nullptr;
     DrawShaderOptions(s, vs_opt, ps_opt, words);
-    Variant* vs = EnsureVariant(s.vs, vs_opt);
+    bool waiting = false;
+    Variant* vs = EnsureVariant(s.vs, vs_opt, &waiting);
     // no pixel shader: a depth only draw
-    Variant* ps = s.ps ? EnsureVariant(s.ps, ps_opt) : nullptr;
+    Variant* ps = s.ps ? EnsureVariant(s.ps, ps_opt, &waiting) : nullptr;
+    static const ShaderInfo kNoPixelShader;
     if (!vs || (s.ps && !ps) || (!vs->info.fetches.empty() && !a.streams)) {
+        if (waiting && !layered_recording_ && (a.streams || s.vs->info.fetches.empty())) {
+            PipelineKey k;
+            Bound bound;
+            if (BindDrawTargets(s, s.ps ? s.ps->info : kNoPixelShader, k, bound)) bound.Note(DrawTarget::Waiting);
+        }
         RejectExtended(QueryStatus::Failed, "shader or vertex streams unavailable");
         return;
     }
     if (vs->info.unknown || vs->info.memexport) {
         RejectExtended(QueryStatus::Unsupported, "unsupported vertex shader variant");
     }
-    static const ShaderInfo kNoPixelShader;
     const ShaderInfo& ps_info = ps ? ps->info : kNoPixelShader;
     const bool share_upload = !OnRenderThread() && !ext_ && !cap_ && !a.fenced && a.snapshot &&
         !vs->info.unknown && !vs->info.memexport && vs->info.fetches.size() <= kConstBytes / sizeof(VertexFetchConstant);
@@ -6607,8 +6639,9 @@ void D3D12Backend::Draw(const State& s, const DrawArgs& a) {
             if (pso) { k = enhanced; ps = ui; }
         }
     }
-    if (!pso) pso = layered_recording_ ? LayeredPipeline(k, *vs, *ps) : EnsurePipeline(k, *vs, ps);
+    if (!pso) pso = layered_recording_ ? LayeredPipeline(k, *vs, *ps) : EnsurePipeline(k, *vs, ps, &waiting);
     if (!pso) {
+        if (waiting) bound.Note(DrawTarget::Waiting);
         RejectExtended(QueryStatus::Failed, "draw pipeline unavailable");
         return;
     }
@@ -6687,6 +6720,7 @@ void D3D12Backend::Draw(const State& s, const DrawArgs& a) {
     if (Latch(L().binds.topology, topo)) L().cl->IASetPrimitiveTopology(topo);
     uint32_t pair = total_pso && extended_queries_.Measuring() ? extended_queries_.Record(fence_value_ + 1)
                                                             : OcclusionQueries::kNoSlot;
+    bool submitted = true;
     if (pair != OcclusionQueries::kNoSlot) {
         uint32_t first = pair * 2;
         L().cl->SetPipelineState(total_pso);
@@ -6712,10 +6746,14 @@ void D3D12Backend::Draw(const State& s, const DrawArgs& a) {
             L().cl->DrawIndexedInstanced(count, 1, 0, 0, 0);
             L().cl->EndQuery(cap_sample_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, slot);
         } else if (!outside) L().cl->DrawIndexedInstanced(count, 1, 0, 0, 0);
-        else if (diag::Enabled()) ++L().outside_draws;
+        else {
+            submitted = false;
+            if (diag::Enabled()) ++L().outside_draws;
+        }
     }
     L().binds.valid = true;
     if (layered_recording_) ++L().layered_completed;
+    else if (submitted) bound.Note(DrawTarget::Drawn);
     if (cap_) {
         uint32_t rt = bound.rt ? bound.rt->surface.base : 0;
         uint32_t ds = bound.ds ? bound.ds->surface.base : 0;
@@ -6776,7 +6814,7 @@ void D3D12Backend::Clear(const State& s, uint32_t flags, const float color[4], f
                      color[0], color[1], color[2], color[3], z, stencil, r.x1, r.y1, r.x2, r.y2);
         CapState(s);
     }
-    auto clear = [&](Target* t, uint32_t which) {
+    auto clear = [&](DrawTarget* t, uint32_t which) {
         if (!t) return;
         if (cap_ && !t->depth) CapStep(t);
         D3D12_RECT host = HostRect(r, t->scale);
@@ -6797,7 +6835,7 @@ void D3D12Backend::Clear(const State& s, uint32_t flags, const float color[4], f
         if (app::kGame.zero_depth_alias(s, r, alias, rows)) {
             // ClearSpan only knows existing targets of the same type. Materialize this alias even on
             // the first frame. An allocation reused by a shorter tile can be taller than the cleared rect.
-            if (Target* ds = EnsureTarget(alias, true, alias.pitch, rows)) {
+            if (auto* ds = EnsureTarget(alias, true, alias.pitch, rows)) {
                 D3D12_RECT region = HostRect({0, 0, int32_t(alias.pitch), int32_t(rows)}, ds->scale);
                 ClearTarget(*ds, kClearZ | kClearStencil, color, 0, 0, &region, 1);
                 if (cap_) std::fprintf(cap_, "     depth alias %u %ux%u z 0 stencil 0\n", alias.base, alias.pitch, rows);
@@ -6813,7 +6851,7 @@ void D3D12Backend::Resolve(const State& s, const ResolveArgs& args) {
     if (!ClipResolveToTiles(r, s.predicated)) return;
     if (diag::Perf()) g_perf.resolves++;
     uint32_t height = std::max<uint32_t>(TargetHeight(s), uint32_t(r.rect.y2));
-    Target* src = r.source < 4 ? ColorTarget(s, r.source, height) : DepthTarget(s, height);
+    auto* src = r.source < 4 ? ColorTarget(s, r.source, height) : DepthTarget(s, height);
     if (src) ApplySpanClear(*src);
     const xenos::FormatInfo& fi = xenos::Info(xenos::TexFormat(r.dst_format));
     if (src && src->range != 1 && ext_) ext_->Resolve(*this, *src);
@@ -6828,13 +6866,21 @@ void D3D12Backend::Resolve(const State& s, const ResolveArgs& args) {
         std::snprintf(name, sizeof(name), "%04u_resolve_%08X", cap_i_++, r.dst_base);
         CapSave(*src, name, 1);
     }
+    const bool waiting = src && src->WaitingOnly();
+    if (src) src->draws = 0;
     if (src && fi.block == 1 && fi.convert != xenos::Convert::Unsupported) {
         uint32_t w = std::max(r.dst_pitch, 1u);
         uint32_t h = std::max(r.dst_height, 1u);
         const float dst_scale = !ext_ ? src->scale : scale_;
         Resolved& dst = EnsureResolved(WorldResolveKey(r.dst_base, src->key), fi.host, w, h, r.dst_faces, dst_scale);
-        dst.copied = -1;
-        if (dst.res) CopyResolve(*src, dst, r);
+        // Keep only a previously resolved slice. CPU-visible copies must still feed the guest.
+        auto read = cpu_reads_.find(r.dst_base);
+        const bool keep = waiting && read == cpu_reads_.end() && r.dst_face < 6 &&
+                          (dst.resolved_faces & (1u << r.dst_face));
+        if (!keep) {
+            dst.copied = -1;
+            if (dst.res) CopyResolve(*src, dst, r);
+        }
         if (cap_ && dst.res) CapRaw(dst, std::to_string(cap_i_ - 1) + "_raw_" + std::to_string(r.dst_base));
         if (cap_ && dst.res && cap_resolve_base_ && r.dst_base == cap_resolve_base_ && dst.faces == 1 &&
             cap_resolve_images_ < 8) {
@@ -6846,7 +6892,6 @@ void D3D12Backend::Resolve(const State& s, const ResolveArgs& args) {
             // after copy, including unchanged texels outside the copied rectangle. No display gamma or swizzle.
             CapSave(dst.res.Get(), dst.state, dst.format, 1, false, uint32_t(desc.Width), desc.Height, 1, name);
         }
-        auto read = cpu_reads_.find(r.dst_base);
         if (read != cpu_reads_.end()) ReadBackResolve(read->second, dst);
     } else if (src) {
         static bool logged = false;
@@ -6977,6 +7022,7 @@ void D3D12Backend::Copy(const CopyArgs& c) {
 
 // from's rect over to's, filtered as D3DX's linear and box filters do
 void D3D12Backend::CopyResolved(Resolved& from, Resolved& to, const Rect& src, const Rect& dst) {
+    to.resolved_faces = 0;
     to.revision = ++resolve_revision_;
     Transition(from.res.Get(), from.state, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
     Transition(to.res.Get(), to.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -7107,11 +7153,13 @@ void D3D12Backend::ResolvePair(const State& s, const ResolveArgs& depth, const R
     auto timing = serial_timing_.Measure(L().cl.Get(), SerialTiming::Kind::Resolve);
     ApplySpanClear(*ds);
     ApplySpanClear(*rt);
+    if (ds->WaitingOnly() || rt->WaitingOnly()) return separate();
     auto& z = EnsureResolved(WorldResolveKey(depth.dst_base, ds->key), DXGI_FORMAT_R32_FLOAT,
                              depth.dst_pitch, depth.dst_height, 1, scale_);
     auto& dst = EnsureResolved(WorldResolveKey(color.dst_base, rt->key), DXGI_FORMAT_R8G8B8A8_UNORM,
                               color.dst_pitch, color.dst_height, 1, scale_);
     if (!z.res || !dst.res || !CopyResolve(*rt, dst, color, ds, &z)) return separate();
+    rt->draws = ds->draws = 0;
     z.copied = dst.copied = -1;
     if (diag::Perf()) g_perf.resolves += 2;
     if (++paired_resolves_ <= 3 || paired_resolves_ % 900 == 0)
@@ -7170,7 +7218,11 @@ bool D3D12Backend::CopyResolve(Target& src, Resolved& dst, const ResolveArgs& r,
     L().cl->SetGraphicsRootDescriptorTable(kRootPsViews, ViewGuest(views));
     L().cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     L().cl->DrawInstanced(4, 1, 0, 0);
-    if (z) z->revision = ++resolve_revision_;
+    if (z) {
+        z->resolved_faces = 1;
+        z->revision = ++resolve_revision_;
+    }
+    if (r.dst_face < 6) dst.resolved_faces |= uint8_t(1u << r.dst_face);
     dst.revision = ++resolve_revision_;
     Unbind();
     return true;
@@ -8260,7 +8312,7 @@ void D3D12Backend::CapPixel(const Bound& bound, uint32_t step) {
         ++cap_pixel_skips_[reason];
         std::fprintf(cap_, "     pixel skip %s\n", text);
     };
-    Target* t = bound.rt0;
+    Target* t = bound.color[0];
     if (!t || !t->res) return skip(0, "no-used-RT0");
     if (t->samples != 1) return skip(2, "MSAA");
     const D3D12_RESOURCE_DESC desc = t->res->GetDesc();

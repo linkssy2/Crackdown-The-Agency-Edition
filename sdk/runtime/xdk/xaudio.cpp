@@ -13,6 +13,7 @@
 #include <memory>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -742,7 +743,19 @@ bool XmaReady(Voice& v, uint32_t f) {
     while (v.pcm.size() / v.channels <= f) {
         if (v.xma_packet >= packets || !v.xma_budget) return false;
         v.xma_budget--;
+        const bool first = v.pcm.empty();
         v.xma->Packet(static_cast<const uint8_t*>(HostPtr(p.buffer + v.xma_packet++ * kXmaPacketBytes)), v.pcm);
+        // Multistream XMA can emit nothing at first. Estimate once PCM appears to avoid copying a long
+        // sound under the mixer lock. Only the speculative allocation is capped, never the sound.
+        if (first && !v.pcm.empty() && v.xma_packet < packets) {
+            constexpr size_t limit = (8u << 20) / sizeof(float);
+            const uint64_t estimate = uint64_t(v.pcm.size()) * packets * 2 / v.xma_packet;
+            try {
+                v.pcm.reserve(size_t(std::min<uint64_t>(estimate, limit)));
+            } catch (const std::bad_alloc&) {
+                // Keep growing normally if there is no room for the estimate.
+            }
+        }
     }
     return true;
 }
@@ -1285,36 +1298,66 @@ void RunCallbacks(PPCContext& ctx) {
     for (const Callback& c : list) CallGuest(ctx, c.fn, {c.context});
 }
 
-// the host side: a frame at a time into the host's voice, keeping a few frames queued; the clock paces it without
-// a device
+struct MixerPacing {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point next{}, due{}, changed{};
+    uint32_t target = kQueueMin, least = kQueueMin, starves = 0;
+    bool silent = false, starving = false;
+
+    bool Ready(audio::OutputQueue output, Clock::time_point now) {
+        using namespace std::chrono_literals;
+        if (output.paused) {
+            silent = false;
+            changed = now;
+            next = now + 1ms;
+            return false;
+        }
+        // Even after a stall the game needs time to refill packets between mix callbacks.
+        next = now + 2ms;
+        if (!output.ready) {
+            if (!silent) due = now;
+            silent = true;
+            due = std::max(due, now - 50ms) + std::chrono::microseconds(1000000ull * kFrame / kRate);
+            next = std::max(next, due);
+            return true;
+        }
+        silent = false;
+        if (!output.fed) {
+            target = least = kQueueMin;
+            starving = false;
+            changed = now;
+        } else {
+            least = std::min(least, output.queued);
+            if (!output.queued && !starving) {
+                if (TraceAudio() && starves++ < 32)
+                    LOGR("audio-trace: host queue empty episode=%u target=%u", starves, target);
+                target = std::min(target + 1, kQueueMax);
+                least = target;
+                changed = now;
+            } else if (now - changed >= 2min) {
+                // Keep one buffer of margin over the worst dip seen in this interval.
+                if (least > 1) target = std::max(kQueueMin, target - (least - 1));
+                least = target;
+                changed = now;
+            }
+            starving = !output.queued;
+        }
+        if (output.queued < target) return true;
+        next = now + 1ms;
+        return false;
+    }
+};
+
 void StartMixer() {
     StartHostThread("xaudio", [](PPCContext& ctx) {
-        bool host = audio::OpenOutput();
+        audio::OpenOutput();
         static_assert(kMasterChannels == audio::kChannels);
         std::vector<float> frame(size_t(kFrame) * kMasterChannels);
-        uint32_t target = kQueueMin;
-        uint32_t starves = 0;
-        bool primed = false, starving = false;
-        auto deadline = std::chrono::steady_clock::now();
+        MixerPacing pacing;
         for (;;) {
-            if (host) {
-                uint32_t queued = audio::QueuedBuffers();
-                if (queued) starving = false;
-                if (queued >= kQueueMin) primed = true;
-                if (!queued && primed && !starving) {
-                    starving = true;
-                    if (TraceAudio() && starves++ < 32)
-                        LOGR("audio-trace: host queue empty episode=%u target=%u", starves, target);
-                }
-                if (queued == 0 && target < kQueueMax) target++;
-                if (queued >= target) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                    continue;
-                }
-            } else {
-                deadline += std::chrono::microseconds(1000000ull * kFrame / kRate);
-                std::this_thread::sleep_until(deadline);
-            }
+            std::this_thread::sleep_until(pacing.next);
+            const auto output = audio::PollOutput();
+            if (!pacing.Ready(output, MixerPacing::Clock::now())) continue;
             RunCallbacks(ctx);
             MixFrame(ctx, frame.data());
             std::vector<Done> done;

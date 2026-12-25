@@ -9,9 +9,14 @@ constexpr uint32_t kOutputRate = 48000;
 // the console's master: front left, front right, centre, sub, back left, back right
 constexpr uint32_t kChannels = 6;
 
-// false and silent when no device opens
+// Polling the queue retries failed devices, including a failed initial open.
 bool OpenOutput();
-uint32_t QueuedBuffers();
+struct OutputQueue {
+    uint32_t queued;
+    bool ready, paused, fed;
+};
+OutputQueue PollOutput();
+inline uint32_t QueuedBuffers() { return PollOutput().queued; }
 // interleaved float frames of kChannels, played as the audio output setting says
 void Submit(const float* samples, uint32_t frames);
 // stereo float frames on the front pair, for game copies of the XAudio HLE that fold to stereo themselves

@@ -1,13 +1,13 @@
 # Install Crackdown: The Agency Edition
 
-[Project home](../README.md) · [Linux requirements](LINUX.md) · [Controls](../CONTROLS.md) · [0.1.6 release notes](RELEASE_NOTES_0.1.6.md)
+[Project home](../README.md) · [Linux requirements](LINUX.md) · [Controls](../CONTROLS.md) · [0.1.7 release notes](RELEASE_NOTES_0.1.7.md)
 
-If you downloaded the [0.1.6 Windows ZIP or experimental Linux archive](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.6), extract the entire archive into a new writable folder and skip to [Gather your files](#gather-your-files). If you cloned the project or used **Code → Download ZIP**, follow the [main branch instructions](#install-from-the-main-branch). Keep the included compiler and support folders together with the launcher. Allow **10 GB of free space** beyond your original game files, plus room for saves and caches.
+If you downloaded the [0.1.7 Windows ZIP or experimental Linux archive](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.7), extract the entire archive into a new writable folder and skip to [Gather your files](#gather-your-files). If you cloned the project or used **Code → Download ZIP**, follow the [main branch instructions](#install-from-the-main-branch). Keep the included compiler and support folders together with the launcher. Allow **10 GB of free space** beyond your original game files, plus room for saves and caches.
 
 On Linux, choose a native filesystem such as ext4 that allows executables. In WSL, use your Linux home directory. Windows-mounted drives can lack the atomic rename operation that setup needs to finish. Keep the bundled `lib/` folder with the game. Check the [Linux requirements](LINUX.md#requirements) before launch.
 
 > [!IMPORTANT]
-> **Already playing?** Close the game and [back up your saves, settings and mods](#saves-and-updates). In the refreshed 0.1.5 launcher choose **Settings → Check for updates → Install**, then [prepare the updated files](#future-standalone-updates). If you only see a link, [upgrade in place](#upgrade-in-place) or [install in a fresh folder](#manual-installation).
+> **Already playing?** Close the game and [back up your saves, settings and mods](#saves-and-updates). In the 0.1.6 or refreshed 0.1.5 launcher, choose **Settings → Check for updates → Install**, then [prepare the updated files](#future-standalone-updates). If you only see a link, [upgrade in place](#upgrade-in-place) or [install in a fresh folder](#manual-installation).
 
 ## Install from the main branch
 
@@ -15,7 +15,7 @@ On Linux, choose a native filesystem such as ext4 that allows executables. In WS
 2. On **Windows**, double-click `Install Crackdown.cmd`. On **Linux**, run `bash install.sh` with Bash, curl, tar, sha256sum and Python 3.10+ available.
 3. Open the newly created **Crackdown Windows** or **Crackdown Linux** folder. Use the `assets/` folder and `recomplauncher.json` inside it. The top-level source manifest is a build input.
 
-The installer fetches only your platform package from the [0.1.6 release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.6) and verifies its SHA-256 before extraction. For offline setup, place that exact ZIP or tar.gz beside the installer with its original filename. Existing installation folders are left alone. If your system blocks scripts, extract the platform package directly.
+The installer fetches only your platform package from the [0.1.7 release](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.7) and verifies its SHA-256 before extraction. For offline setup, place that exact ZIP or tar.gz beside the installer with its original filename. Existing installation folders are left alone. If your system blocks scripts, extract the platform package directly.
 
 ## Gather your files
 
@@ -85,7 +85,7 @@ If you selected another instance in the Linux launcher, back up its folder inste
 
 ### Upgrade in place
 
-If **Check for updates** only shows a release link, use the helper in the [0.1.6 Source ZIP](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.6/Crackdown-The-Agency-Edition-0.1.6-Source.zip) once. This applies to standalone 0.1.3 and the original 0.1.5 download. If the launcher offers **Install**, follow the [standalone update steps](#future-standalone-updates) instead.
+If **Check for updates** only shows a release link, use the helper in the [0.1.7 Source ZIP](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.7/Crackdown-The-Agency-Edition-0.1.7-Source.zip) once. This applies to standalone 0.1.3 and the original 0.1.5 download. If the launcher offers **Install**, follow the [standalone update steps](#future-standalone-updates) instead.
 
 1. Back up your saves, settings and mods. Close the game and launcher. Extract the Source ZIP separately.
 2. In your existing installation, create a folder named `Crackdown-Update` beside `recomplauncher.json`. Copy only `check_updates.py` and `incremental.py` from the extracted source’s `launcher/` folder into it.
@@ -109,19 +109,19 @@ When the update finishes, reopen the launcher and choose **Game files → Prepar
 
 Use this method to start fresh or replace an earlier 0.1.5 download. Keep your previous installation and a separate backup until you have checked your progress in the new version.
 
-1. Download the [0.1.6 Windows ZIP or Linux archive](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.6) and extract it into a new writable folder. Leave the old installation intact.
+1. Download the [0.1.7 Windows ZIP or Linux archive](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.7) and extract it into a new writable folder. Leave the old installation intact.
 2. For an independent installation, [supply your original inputs](#gather-your-files) or copy your complete hidden `assets/.installed/` folder to the same location in the new package. To share an existing complete `assets/` folder instead, put the extracted package folder and that `assets/` folder side by side under the same parent. Leave the new package’s own `assets/SETUP.txt` in place. Keep the shared folder in place for as long as you use it.
 3. Run [standalone setup](#standalone-launcher) in the new folder to build the matching game module and menus. Close the launcher before pressing **Play**.
 4. Copy the backed-up save folder and settings file to the [matching locations](#saves-and-updates) in the new installation. If you had [Judge Dredd](#optional-mod) installed, copy that folder too. Keep your other mods backed up until you confirm compatibility.
 5. Reopen the launcher. If you use another Linux instance, select it under **Settings → Profile** and choose **Apply and return**. Choose **Play** and check your progress and settings.
 
-**RecompLauncher** manages catalog installations separately. When 0.1.6 is available in your catalog, update through RecompLauncher and run setup again.
+**RecompLauncher** manages catalog installations separately. When 0.1.7 is available in your catalog, update through RecompLauncher and run setup again.
 
 ### Future standalone updates
 
-Close the game, open **Settings → Check for updates** and choose **Install** when a newer version is available. For 0.1.6, the launcher downloads and verifies the full platform archive. It keeps unchanged files in place, removes obsolete unmodified package files and preserves saves, settings, installed mods and imported game assets. A conflict with a file you edited stops the update. Back up that file and move it aside before retrying.
+Close the game, open **Settings → Check for updates** and choose **Install** when a newer version is available. For 0.1.7, the launcher downloads and verifies the full platform archive. It keeps unchanged files in place, removes obsolete unmodified package files and preserves saves, settings, installed mods and imported game assets. A conflict with a file you edited stops the update. Back up that file and move it aside before retrying.
 
-Windows restarts the launcher automatically. Reopen it on Linux. After updating to 0.1.6, select **Game files → Prepare files** on Windows or **Game files → Prepare from assets** on Linux. Keep the included `support/SHA256SUMS` file in place.
+Windows restarts the launcher automatically. Reopen it on Linux. After updating to 0.1.7, select **Game files → Prepare files** on Windows or **Game files → Prepare from assets** on Linux. Keep the included `support/SHA256SUMS` file in place.
 
 If your launcher only shows a link to the release, use the [one-time helper](#upgrade-in-place) or [install in a new folder](#manual-installation).
 

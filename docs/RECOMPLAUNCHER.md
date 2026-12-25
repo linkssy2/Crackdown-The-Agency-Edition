@@ -23,7 +23,7 @@ The standalone launcher checks your disc, update and both packs before installat
 
 Setup verifies each disc file and the three packages. New imports go to `assets/.installed/`. Keep this hidden folder. Failed imports leave the original inputs intact. If setup reports a damaged installation, move the incomplete folder aside, restore the original inputs and run setup again. The first setup compiles 129 files. When it finishes, use **Play** or **Play Crackdown.exe** on Windows. A repeated setup reuses a verified, unchanged module.
 
-Before upgrading, close the game and back up your saves, settings and mods. After installing 0.1.6, run **Prepare files** on Windows or **Prepare from assets** on Linux to rebuild the game module with the matching compiler.
+Before upgrading, close the game and back up your saves, settings and mods. After installing 0.1.7, run **Prepare files** on Windows or **Prepare from assets** on Linux to rebuild the game module with the matching compiler.
 
 ## Optional Judge Dredd appearance
 
@@ -75,7 +75,7 @@ An existing tree with `assets/default.xex`, the disc directories, `assets/title-
 
 The package root contains `recomplauncher.json`. Windows uses `game/` and the bundled Python in `support/payload/python/`. The Linux runtime sits beside `Crackdown.sh` and uses system Python 3.10 or later. RecompLauncher manages catalog installations separately.
 
-**Standalone updates.** From the refreshed 0.1.5 launcher, close the game and choose **Settings → Check for updates → Install**. The launcher downloads and verifies the full platform archive, then replaces only changed package files. It keeps your saves, settings, mods and game assets. Windows restarts the launcher automatically. Reopen it on Linux. Prepare the game files once after updating to 0.1.6.
+**Standalone updates.** In the 0.1.6 or refreshed 0.1.5 launcher, close the game and choose **Settings → Check for updates → Install**. The launcher downloads and verifies the full platform archive, then replaces only changed package files. It keeps your saves, settings, mods and game assets. Windows restarts the launcher automatically. Reopen it on Linux. Prepare the game files once after updating to 0.1.7.
 
 **Manual installation.** If the launcher only shows a download link, extract the full platform package into a new writable folder. Copy your complete `assets/.installed/` folder into the new package or supply your original game files. Run setup, close the launcher and copy your saves and settings to the locations below. Keep the previous installation until you have checked your progress.
 

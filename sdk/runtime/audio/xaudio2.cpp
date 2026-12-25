@@ -36,16 +36,28 @@ constexpr uint32_t kMaxFrames = 1024;
 
 using Slot = std::array<float, kMaxFrames * kChannels>;
 
-struct Device {
+struct Device : IXAudio2EngineCallback {
     ComPtr<IXAudio2> x2;
     IXAudio2MasteringVoice* master = nullptr;
     IXAudio2SourceVoice* voice = nullptr;
     std::vector<Slot> ring = std::vector<Slot>(kRing);
     uint32_t next = 0;
+    bool callbacks = false, fed = false;
+    std::atomic<bool> lost{false};
+
+    void STDMETHODCALLTYPE OnProcessingPassStart() noexcept override {}
+    void STDMETHODCALLTYPE OnProcessingPassEnd() noexcept override {}
+    // Do not lock or destroy voices on the engine callback thread.
+    void STDMETHODCALLTYPE OnCriticalError(HRESULT) noexcept override { lost = true; }
+    ~Device() {
+        if (callbacks) x2->UnregisterForCallbacks(this);
+    }
 };
 
 std::mutex g_lock;
 Device* g_device = nullptr;
+bool g_paused = false;
+uint64_t g_retry_after = 0;
 std::atomic<uint32_t> g_mode{kOutputAuto};
 std::atomic<bool> g_mode_changed{false};
 
@@ -247,6 +259,7 @@ void Queue(Device& d, const float* slot, uint32_t frames) {
     b.pAudioData = reinterpret_cast<const BYTE*>(slot);
     HRESULT hr = d.voice->SubmitSourceBuffer(&b);
     if (FAILED(hr)) {
+        d.lost = true;
         static uint32_t failures = 0;
         static const bool trace = [] {
             const char* value = std::getenv("XEX_AUDIO_TRACE");
@@ -254,33 +267,53 @@ void Queue(Device& d, const float* slot, uint32_t frames) {
         }();
         if (trace && failures++ < 16)
             LOGR("audio-trace: host SubmitSourceBuffer failed hr=%08X frames=%u", uint32_t(hr), frames);
-    }
+    } else d.fed = true;
 }
 
-}  // namespace
+void CloseDevice(Device* d) {
+    if (d->voice) d->voice->DestroyVoice();
+    if (d->master) d->master->DestroyVoice();
+    delete d;
+}
 
-bool OpenOutput() {
-    std::lock_guard lock(g_lock);
-    if (g_device) return true;
-    auto d = std::make_unique<Device>();
-    WAVEFORMATEXTENSIBLE f = FloatFormat(kChannels);
-    if (FAILED(XAudio2Create(&d->x2, 0, XAUDIO2_DEFAULT_PROCESSOR)) || FAILED(d->x2->CreateMasteringVoice(&d->master)) ||
-        FAILED(d->x2->CreateSourceVoice(&d->voice, &f.Format)) || FAILED(d->voice->Start())) {
-        LOGE("audio: the host audio device could not be opened, the game runs silent");
-        return false;
+bool EnsureOutput() {
+    if (g_device) {
+        if (!g_device->lost) return true;
+        LOGR("audio: output device lost, reopening");
+        CloseDevice(std::exchange(g_device, nullptr));
     }
+    const uint64_t now = GetTickCount64();
+    if (now < g_retry_after) return false;
+    g_retry_after = now + 1000;
+    std::unique_ptr<Device, decltype(&CloseDevice)> d(new Device, CloseDevice);
+    WAVEFORMATEXTENSIBLE f = FloatFormat(kChannels);
+    if (FAILED(XAudio2Create(&d->x2, 0, XAUDIO2_DEFAULT_PROCESSOR))) return false;
+    if (FAILED(d->x2->RegisterForCallbacks(d.get()))) return false;
+    d->callbacks = true;
+    if (FAILED(d->x2->CreateMasteringVoice(&d->master)) ||
+        FAILED(d->x2->CreateSourceVoice(&d->voice, &f.Format)) ||
+        (!g_paused && FAILED(d->voice->Start()))) return false;
     g_mode_changed = false;
     ApplyMatrix(*d);
     g_device = d.release();
     return true;
 }
 
-uint32_t QueuedBuffers() {
+}  // namespace
+
+bool OpenOutput() {
     std::lock_guard lock(g_lock);
-    if (!g_device) return 0;
+    if (EnsureOutput()) return true;
+    LOGE("audio: host audio unavailable, retrying while the game runs silently");
+    return false;
+}
+
+OutputQueue PollOutput() {
+    std::lock_guard lock(g_lock);
+    if (!EnsureOutput()) return {0, false, g_paused, false};
     XAUDIO2_VOICE_STATE st{};
     g_device->voice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-    return st.BuffersQueued;
+    return {st.BuffersQueued, true, g_paused, g_device->fed};
 }
 
 void Submit(const float* samples, uint32_t frames) {
@@ -309,9 +342,10 @@ void SetOutputMode(uint32_t mode) {
 
 void SetPaused(bool paused) {
     std::lock_guard lock(g_lock);
+    g_paused = paused;
     if (!g_device) return;
-    if (paused) g_device->voice->Stop();
-    else g_device->voice->Start();
+    HRESULT hr = paused ? g_device->voice->Stop() : g_device->voice->Start();
+    if (FAILED(hr)) g_device->lost = true;
 }
 
 std::unique_ptr<Reverb> MakeReverb(uint32_t in_channels, uint32_t out_channels, uint32_t frames) {

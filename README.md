@@ -4,21 +4,21 @@ Return to Pacific City in an unofficial native PC recompilation of **Crackdown**
 
 Built with **[Xbox360XEXRecomp](https://github.com/TGP482/Xbox360XEXRecomp)** by **[TGP482](https://github.com/TGP482)** and contributors. [Full credits](docs/CREDITS.md)
 
-**[Downloads](#downloads)** · **[Installation](docs/INSTALL.md)** · **[Controls](CONTROLS.md)** · **[Source and build notes](SOURCE.md)** · **[Linux](docs/LINUX.md)** · **[0.1.6 release notes](docs/RELEASE_NOTES_0.1.6.md)** · **[Report a bug](https://github.com/linkssy2/Crackdown-The-Agency-Edition/issues)**
+**[Downloads](#downloads)** · **[Installation](docs/INSTALL.md)** · **[Controls](CONTROLS.md)** · **[Source and build notes](SOURCE.md)** · **[Linux](docs/LINUX.md)** · **[0.1.7 release notes](docs/RELEASE_NOTES_0.1.7.md)** · **[Report a bug](https://github.com/linkssy2/Crackdown-The-Agency-Edition/issues)**
 
-## What’s changed in 0.1.6
+## What’s changed in 0.1.7
 
-- **City driving.** DX12 prepares texture memory earlier to reduce frame spikes around busy streets and bridge exits. Building detail, draw distance and lighting stay the same.
-- **Water.** The black gap at the East Coast Ferry dock is fixed. Reflections now reach the shoreline.
-- **Achievements.** Unlocks show the award picture, name and Gamerscore in an animated banner with a new chime.
-- **Diagnostics.** Extra frame and input checks run only when you opt in for a session. [See the release notes](docs/RELEASE_NOTES_0.1.6.md) for details.
+- **Stability.** Fixed a shutdown race in the renderer and added support for three Xbox background task functions used by Crackdown.
+- **Direct3D 12.** While shaders compile, the renderer can keep the previous image for a surface that would otherwise briefly appear empty.
+- **Windows audio.** The game retries the audio output if a device disconnects. You can keep playing while the device is unavailable.
+- **Audio buffering.** The mixer adjusts its queue as playback stabilizes. Preparing space for decoded audio earlier also reduces repeated allocations.
 
 ![The animated Windows launcher showing Agency Tower and the Play, Game files and Settings buttons](docs/images/launcher.png)
 
 > [!IMPORTANT]
-> **0.1.6 is an early build.** You need your own supported Xbox 360 disc, Title Update 6, Free-For-All and Four-Play. Native Linux support is experimental.
+> **0.1.7 is an early build.** You need your own supported Xbox 360 disc, Title Update 6, Free-For-All and Four-Play. Native Linux support is experimental.
 
-**Updating from 0.1.5?** Close the game, [back up your saves, settings and mods](docs/INSTALL.md#saves-and-updates), then choose **Settings → Check for updates → Install**. Reopen the launcher on Linux. Under **Game files**, choose **Prepare files** on Windows or **Prepare from assets** on Linux before playing.
+**Updating from 0.1.6?** Close the game, [back up your saves, settings and mods](docs/INSTALL.md#saves-and-updates), then choose **Settings → Check for updates → Install**. Reopen the launcher on Linux. Under **Game files**, choose **Prepare files** on Windows or **Prepare from assets** on Linux before playing.
 
 If your launcher only shows a release link, follow the [one-time upgrade instructions](docs/INSTALL.md#upgrade-in-place) or [install in a fresh folder](docs/INSTALL.md#manual-installation). For catalog installations, update through RecompLauncher.
 
@@ -28,15 +28,15 @@ Choose your platform to play. The source ZIP is for developers.
 
 | Package | Choose it for |
 | --- | --- |
-| [Crackdown-The-Agency-Edition-0.1.6-Windows.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.6/Crackdown-The-Agency-Edition-0.1.6-Windows.zip) | Windows x64 with Direct3D 12 by default, or the Windows companion for [Proton on Linux](docs/LINUX.md) |
-| [Crackdown-The-Agency-Edition-0.1.6-Linux-experimental.tar.gz](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.6/Crackdown-The-Agency-Edition-0.1.6-Linux-experimental.tar.gz) | Native x86-64 Linux with Vulkan |
-| [Crackdown-The-Agency-Edition-0.1.6-Source.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.6/Crackdown-The-Agency-Edition-0.1.6-Source.zip) | Reviewed project source and selected developer tools |
+| [Crackdown-The-Agency-Edition-0.1.7-Windows.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.7/Crackdown-The-Agency-Edition-0.1.7-Windows.zip) | Windows x64 with Direct3D 12 by default, or the Windows companion for [Proton on Linux](docs/LINUX.md) |
+| [Crackdown-The-Agency-Edition-0.1.7-Linux-experimental.tar.gz](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.7/Crackdown-The-Agency-Edition-0.1.7-Linux-experimental.tar.gz) | Native x86-64 Linux with Vulkan |
+| [Crackdown-The-Agency-Edition-0.1.7-Source.zip](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.7/Crackdown-The-Agency-Edition-0.1.7-Source.zip) | Reviewed project source and selected developer tools |
 
 **Optional mod** — After setup, open **Mods → Download and install** to add [Judge Dredd](docs/INSTALL.md#optional-mod). The launcher verifies the original mod package and builds the appearance locally.
 
 ### Already cloned the repository or used Code → Download ZIP?
 
-Open the extracted project folder and double-click **Install Crackdown.cmd** on Windows or run `bash install.sh` on Linux. The installer downloads and verifies the 0.1.6 package, then creates **Crackdown Windows** or **Crackdown Linux** in that folder. Open the new folder and start at step 2 below. [Offline setup and troubleshooting](docs/INSTALL.md#install-from-the-main-branch)
+Open the extracted project folder and double-click **Install Crackdown.cmd** on Windows or run `bash install.sh` on Linux. The installer downloads and verifies the 0.1.7 package, then creates **Crackdown Windows** or **Crackdown Linux** in that folder. Open the new folder and start at step 2 below. [Offline setup and troubleshooting](docs/INSTALL.md#install-from-the-main-branch)
 
 ## First run
 
@@ -55,7 +55,7 @@ Open the extracted project folder and double-click **Install Crackdown.cmd** on 
 
 ## What’s been tested
 
-We recommend **Direct3D 12** for city driving on Windows. We tested campaign driving and the ferry fix in Windows development builds. The 0.1.6 packages passed clean setup and upgrades from the refreshed 0.1.5 launcher on Windows and on native Linux under WSL. We have yet to verify gameplay in the final packages, a full playthrough, all DLC activities, physical Linux hardware, Steam Deck or Proton.
+We recommend **Direct3D 12** for city driving on Windows. We tested the 0.1.7 fixes on the Windows campaign route in a development build. A full playthrough, all DLC activities, physical Linux hardware, Steam Deck and Proton remain unverified.
 
 Press **F10** for the RexLiveless Guide. Solo play works offline. Local co-op tests used two clients and a test service. Public matchmaking remains unverified, and the game can show a sign-in warning even after Guide login. Player voice chat is unavailable.
 

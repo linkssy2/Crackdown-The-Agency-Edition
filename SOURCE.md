@@ -1,6 +1,6 @@
-# Crackdown: The Agency Edition 0.1.6 · Source
+# Crackdown: The Agency Edition 0.1.7 · Source
 
-This branch includes the reviewed 0.1.6 source for the [PC project](https://github.com/linkssy2/Crackdown-The-Agency-Edition). For a playable installation, use a [platform package](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases) and your own game files. See [installation](docs/RECOMPLAUNCHER.md), [controls](CONTROLS.md) and [credits](docs/CREDITS.md).
+This branch includes the reviewed 0.1.7 source for the [PC project](https://github.com/linkssy2/Crackdown-The-Agency-Edition). For a playable installation, use a [platform package](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases) and your own game files. See [installation](docs/RECOMPLAUNCHER.md), [controls](CONTROLS.md) and [credits](docs/CREDITS.md).
 
 ## What is here
 
@@ -15,17 +15,17 @@ This branch includes the reviewed 0.1.6 source for the [PC project](https://gith
 
 The source tree excludes original game files, the title icon, translated guest code, generated modules, development build directories, saves, private tests and captures. The Windows and Linux packages build the title module from the player’s verified inputs. The source snapshot requires a prepared development environment. A complete rebuild of the published packages from this snapshot alone has not been verified.
 
-## Changes in 0.1.6
+## Changes in 0.1.7
 
-Water now reaches the dock beside the East Coast Ferry tunnel. The renderer uses the game's clipping planes to keep water out of the tunnel while preserving reflections along the shoreline.
+The runtime implements XamTaskSchedule, XamTaskCloseHandle and XamTaskShouldExit. The render thread also avoids accessing the renderer after the shutdown job releases it.
 
-The Direct3D 12 renderer prepares texture memory ahead of time when the adapter has room. The host also limits particle data copies, decodes tiled textures faster and reduces time spent holding the rendering queue lock. These changes keep the existing city loader, graphics settings and lighting.
+Direct3D 12 preserves a previous resolve when every draw for that target is waiting for an asynchronous shader or pipeline. Fresh destinations and CPU readbacks still receive their normal copies.
 
-Achievement notifications now expand from the award picture and play a synthesized chime. The build embeds `third_party/rexliveless/assets/sounds/achievement.wav`. To reproduce it, run `python tools/make_achievement_chime.py achievement.wav`. The game supplies each award picture from the player's own files.
+The mixer adapts queue depth and reserves space for XMA decoding. On Windows, the audio backend retries lost output devices. The existing achievement banner and chime remain enabled.
 
-## Updating to 0.1.6
+## Updating to 0.1.7
 
-In the refreshed 0.1.5 standalone launcher, close the game and choose **Settings → Check for updates → Install** when the update is available. The launcher downloads the full platform archive, verifies its contents and keeps unchanged files in place.
+In the 0.1.6 or refreshed 0.1.5 standalone launcher, close the game and choose **Settings → Check for updates → Install** when the update is available. The launcher downloads the full platform archive, verifies its contents and keeps unchanged files in place.
 
 Rebuild the Title Update 6 module with the matching host and XEXRecomp files. The launcher uses the host, build script and `sdk/runtime/cpu/ppc_vmx.h` hashes to check whether a previous module can be reused. Setup also regenerates menu files.
 

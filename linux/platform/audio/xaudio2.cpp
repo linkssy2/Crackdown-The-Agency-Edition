@@ -87,7 +87,7 @@ struct Device :
     std::vector<Slot> ring = std::vector<Slot>(kRing);
     uint32_t next = 0;
     uint64_t check_layout_after = 0;
-    bool callbacks = false;
+    bool callbacks = false, fed = false;
     std::atomic<HRESULT> critical{S_OK};
 #ifdef _WIN32
     void STDMETHODCALLTYPE OnProcessingPassStart() noexcept override {}
@@ -402,7 +402,7 @@ void Queue(Device& d, const float* slot, uint32_t frames) {
         g_status.ready = false;
         d.critical.store(hr);
         LOGE("audio: buffer submission failed %08X", uint32_t(hr));
-    }
+    } else d.fed = true;
 }
 
 bool CreateOutput() {
@@ -459,16 +459,16 @@ bool OpenOutput() {
     return EnsureOutput();
 }
 
-uint32_t QueuedBuffers() {
+OutputQueue PollOutput() {
     std::lock_guard lock(g_lock);
-    if (!EnsureOutput()) return 0;
+    if (!EnsureOutput()) return {0, false, g_paused, false};
     XAUDIO2_VOICE_STATE st{};
 #ifdef _WIN32
     g_device->voice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
 #else
     FAudioSourceVoice_GetState(g_device->voice, &st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
 #endif
-    return st.BuffersQueued;
+    return {st.BuffersQueued, true, g_paused, g_device->fed};
 }
 
 void Submit(const float* samples, uint32_t frames) {
