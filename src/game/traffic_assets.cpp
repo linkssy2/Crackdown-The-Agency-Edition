@@ -15,7 +15,7 @@ bool MountTraffic() {
     const auto& image = kernel::LoadedImage();
     if (image.title_id != 0x4D5307DC || image.base != 0x82000000 ||
         image.entry != ImageValue(0x82745DA8, 0x827CF278)) return false;
-    const auto folder = app::ExeDir() / "max-traffic";
+    const auto folder = app::StorageDir() / "max-traffic";
     if (!fs::is_directory(folder) || fs::is_symlink(folder)) return false;
     for (const auto& entry : fs::directory_iterator(folder)) {
         if (entry.path().filename() != "crowdConcat.ccf" || entry.is_symlink() ||

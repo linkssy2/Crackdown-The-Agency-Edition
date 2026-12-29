@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cwchar>
 #include <thread>
 
@@ -23,6 +24,7 @@
 #include "core/input.h"
 #include "core/log.h"
 #include "gpu/backend.h"
+#include "gpu/dxgi_hdr.h"
 #include "image_symbols.h"
 #include "kernel/kernel.h"
 
@@ -37,7 +39,7 @@ constexpr UINT kApplyDisplay = WM_APP + 1, kOpenWindow = WM_APP + 2;
 bool g_mode_changed = false;
 bool g_apply_posted = false;  // a display apply is waiting in the queue or running
 
-// crash dump in CrashDumps beside the exe
+// crash dump in the writable game directory
 LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
     // the dump holds no guest memory: the guest registers and return addresses go to the log
     if (kernel::Thread* t = kernel::Current(); e && t && t->ctx) {
@@ -50,7 +52,7 @@ LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
         }
         kernel::LogGuestStack(*t->ctx, 64);
     }
-    auto dir = ExeDir() / "CrashDumps";
+    auto dir = StorageDir() / "CrashDumps";
     CreateDirectoryW(dir.c_str(), nullptr);
     SYSTEMTIME t;
     GetLocalTime(&t);
@@ -135,6 +137,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (diag::kDebug) WriteCrashDump(nullptr);  // host stacks too, for hangs
             }
             return 0;
+        case WM_DISPLAYCHANGE:
+            gpu::dxgi_hdr::display_generation.fetch_add(1, std::memory_order_relaxed);
+            break;
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE) {
                 // a changed display mode steps aside for the desktop, minimized, and comes back on return; not while
@@ -255,6 +260,10 @@ void Pace() {
 }  // namespace app
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+    if (!app::StorageValid()) {
+        std::fputs("The configured game data directory is unavailable or not an absolute path.\n", stderr);
+        return 2;
+    }
     if (diag::Enabled()) {
         SetUnhandledExceptionFilter(app::WriteCrashDump);
         std::signal(SIGABRT, [](int) { app::WriteCrashDump(nullptr); });
@@ -265,7 +274,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool relaunched = std::wcsstr(GetCommandLineW(), L"--relaunched") != nullptr;
     std::string log = app::kGame.log;
     if (app::Instance() > 1) log += "-" + std::to_string(app::Instance());
-    logx::Init((app::ExeDir() / "logs").string(), log, relaunched);
+    logx::Init((app::StorageDir() / "logs").string(), log, relaunched);
     app::Load();
     app::ApplyLaunchRenderer(GetCommandLineW());
     if (app::kGame.init) app::kGame.init();
@@ -309,7 +318,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     input::Init();
     if (app::kGame.window) app::kGame.window(app::g_hwnd);
     std::wstring hdd = app::Instance() > 1 ? L"hdd" + std::to_wstring(app::Instance()) : L"hdd";
-    const std::filesystem::path portable_data_dir = app::ExeDir() / hdd;
+    const std::filesystem::path portable_data_dir = app::StorageDir() / hdd;
     std::filesystem::path data_dir = portable_data_dir;
     std::string storage_error;
     if (app::kGame.data_dir && !app::kGame.data_dir(portable_data_dir, data_dir, storage_error)) {

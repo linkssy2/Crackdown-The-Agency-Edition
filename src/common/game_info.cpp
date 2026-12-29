@@ -227,8 +227,8 @@ void Loaded() {
     crackdown::tu6 = kernel::LoadedImage().entry == 0x827CF278;
     std::error_code ec;
     const bool native = std::filesystem::is_regular_file(
-        std::filesystem::symlink_status(app::ExeDir() / "NativeWorld.txt", ec));
-    const auto marker = std::filesystem::symlink_status(app::ExeDir() / "CityDetail.txt", ec);
+        std::filesystem::symlink_status(app::StorageDir() / "NativeWorld.txt", ec));
+    const auto marker = std::filesystem::symlink_status(app::StorageDir() / "CityDetail.txt", ec);
     if ((native || std::filesystem::is_regular_file(marker)) && crackdown::DistantLayoutMatches({
             {0x8233AD58, 0x8236FF90, 0x80EB0004},
             {0x8233AD5C, 0x8236FF94, 0x4837F29D, 0x483D33FD},
@@ -305,7 +305,7 @@ const app::GameInfo app::kGame = {
     .short_title = L"Crackdown",               // message boxes
     .name = L"Crackdown",                      // window classes, crash dumps, handover event
     .log = "crackdown",                        // log file prefix
-    .settings = "settings.toml",          // settings file beside the exe
+    .settings = "settings.toml",
     .splash = L"splash",                  // optional splash.png or splash.bmp beside the exe
     .missing = L"Put the game in the assets folder: its disc image (.iso), or default.xex with its folders beside it.",
     .images = {{"default.xex", "Crackdown"}},  // each recompiled xex and its exe, for title launches

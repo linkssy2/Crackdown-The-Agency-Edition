@@ -14,7 +14,7 @@ namespace crackdown {
 namespace {
 std::atomic<bool> assets_ready{false};
 std::mutex initialization;
-constexpr NativeMenuPackage kFreeForAllMenu{"Scene_CommonDLC.xzp", 15809753, "e81789b580eaed3fa377abf7452d5b5a5c1542bc"};
+constexpr NativeMenuPackage kFreeForAllMenu{"Scene_CommonDLC.xzp", 15809825, "528ad92146dcc8fcc5a9f84e4c001e061f4bb5dc"};
 
 bool Verified(const std::filesystem::path& path, const NativeMenuPackage& package) {
     if (std::filesystem::is_symlink(path)) return false;
@@ -34,7 +34,7 @@ bool NativeMenuAssetsReady() { return assets_ready.load(std::memory_order_acquir
 void MountFreeForAllMenus(const std::string& folder) {
     if (!NativeMenuAssetsReady()) return;
     try {
-        const auto sidecar = app::ExeDir() / "native-menus" / kFreeForAllMenu.path;
+        const auto sidecar = app::StorageDir() / "native-menus" / kFreeForAllMenu.path;
         if (!Verified(sidecar, kFreeForAllMenu)) {
             LOGE("native settings: missing or invalid Free-For-All menus; retaining original DLC controls");
             return;
@@ -50,7 +50,7 @@ void MountFreeForAllMenus(const std::string& folder) {
 void InitializeNativeMenuAssets() {
     std::lock_guard lock(initialization);
     if (NativeMenuAssetsReady()) return;
-    const auto folder = app::ExeDir() / "native-menus";
+    const auto folder = app::StorageDir() / "native-menus";
     try {
         for (const auto& package : kNativeMenuPackages) {
             if (!Verified(folder / package.path, package)) {

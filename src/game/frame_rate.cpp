@@ -65,6 +65,10 @@ constexpr struct Signature { uint32_t address, word, updated_address, updated_wo
         {0x823308E0, 0xEC0D0032, 0x82365AA8, 0xEC0D0032},
         {0x823FF534, 0xC1AAF2B4, 0x8244D8D4, 0xC1AA27E0},
         {0x823FF538, 0xEC00682A, 0x8244D8D8, 0xEC00682A},
+        {0x822A9EA0, 0xFEE00890, 0x822D27C8, 0xFEE00890},
+        {0x822AB39C, 0x14000190, 0x822D3C78, 0x14000190},
+        {0x822AB3AC, 0xD0130000, 0x822D3C88, 0xD0130000},
+        {0x822AB3B0, 0xFF006800, 0x822D3C8C, 0xFF006800},
         {0x822B5634, 0xEC00A024, 0x822DBB30, 0xEC00A024},
         {0x822B5638, 0xFC000050, 0x822DBB34, 0xFC000050},
         {0x822B563C, 0xD0180004, 0x822DBB38, 0xD0180004},
@@ -255,6 +259,16 @@ void ScaleAnimationStep(PPCContext& ctx, uint8_t*) {
 void ScaleCosmeticStep(PPCContext& ctx, uint8_t*) {
     const uint32_t ms = frame_rate::frame_ms.load(std::memory_order_relaxed);
     if (ms) ctx.f[13] = float(ms) * .001f;
+}
+void ScaleStationaryDistanceSquared(PPCContext& ctx, uint8_t*) {
+    // After half a second of tiny steps the controller can assume ground contact.
+    // Normalize the measured distance squared once, using the step that produced
+    // it. Both the current and next tick test it against fixed 30 Hz thresholds.
+    const float dt = float(ctx.f[23]);
+    if (!crackdown::HighFrameRateActive() || !(dt > 0 && dt < frame_rate::kStockStep)) return;
+    const float scale = dt * 30.0f;
+    const float distance2 = float(ctx.f[0]);
+    if (distance2 > 0 && scale * scale > 0) ctx.f[0] = distance2 / (scale * scale);
 }
 void ScaleGroundSnap(PPCContext& ctx, uint8_t*) {
     const float dt = float(ctx.f[20]);

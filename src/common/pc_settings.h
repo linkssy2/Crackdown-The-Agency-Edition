@@ -23,7 +23,7 @@ struct PcOptionsSnapshot {
     bool active = false;
     uint32_t fov_percent = 0;
     std::array<PcOptionControl, 9> controls;
-    std::array<PcOptionControl, 29> input_rows;
+    std::array<PcOptionControl, 32> input_rows;
     std::string status;
 };
 // Native XUI callbacks enqueue values only. The host frame owns settings and recovery.

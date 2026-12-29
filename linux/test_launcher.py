@@ -3,6 +3,8 @@ import hashlib
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 import tempfile
@@ -14,6 +16,9 @@ import launcher
 
 class LaunchTests(unittest.TestCase):
     def setUp(self):
+        env = patch.dict(os.environ, RECOMPLAUNCHER="", RECOMPLAUNCHER_DATA="", CRACKDOWN_DATA="", CRACKDOWN_APPIMAGE="")
+        env.start()
+        self.addCleanup(env.stop)
         temp = tempfile.TemporaryDirectory(prefix="Agency test ")
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name).resolve()
@@ -39,6 +44,114 @@ class LaunchTests(unittest.TestCase):
         guard = patch.object(launcher, "PACKS", cases)
         guard.start()
         self.addCleanup(guard.stop)
+
+    def managed_copy(self):
+        data = self.base / "Managed data 雪"
+        shutil.copytree(self.assets, data / "assets/.installed")
+        shutil.copy2(self.ready, data / self.ready.relative_to(self.root))
+        shutil.copy2(self.root / "Crackdown.update.so", data)
+        (data / "settings.toml").write_text("skip_intro = false\n")
+        (data / "linux-launcher.json").write_text(json.dumps(dict(renderer="d3d12", skip_intro=False)))
+        return data
+
+    def test_managed_command_uses_data_and_waits_for_child(self):
+        import setup_backend
+        data = self.managed_copy()
+        other = self.base / "AppImage data"
+        (self.root / "Crackdown.update.so").unlink()
+        self.ready.unlink()
+        (self.root / "linux-launcher.json").write_text(json.dumps(dict(skip_intro=True)))
+        overlays = Mock()
+        def run(command, *, cwd, env, pass_fds):
+            self.assertEqual(command, [str(self.native), "--instance", "7"])
+            self.assertEqual(cwd, data)
+            self.assertEqual(env["RECOMPLAUNCHER_DATA"], str(data))
+            self.assertEqual(env["XEX_SKIP_INTRO"], "0")
+            self.assertEqual(env["RECOMPLAUNCHER_MODE"], "bigpicture")
+            self.assertEqual(env["RECOMPLAUNCHER_PAD"], "xbox")
+            self.assertTrue(Path(f"/proc/self/fd/{pass_fds[0]}").samefile(data / ".launcher.lock"))
+            with self.assertRaisesRegex(ValueError, "already running"):
+                launcher.launch(self.root, self.opts)
+            return 23
+        with patch.dict(os.environ, RECOMPLAUNCHER="1", RECOMPLAUNCHER_DATA=str(data),
+                        RECOMPLAUNCHER_MODE="bigpicture", RECOMPLAUNCHER_PAD="xbox", CRACKDOWN_DATA=str(other)), \
+                patch.dict(sys.modules, {"overlays": overlays}), patch.object(launcher, "ROOT", self.root), \
+                patch.object(setup_backend, "prepared_build", return_value=True) as ready, \
+                patch.object(sys, "argv", ["launcher", "--play"]), patch.object(subprocess, "call", side_effect=run):
+            self.assertFalse(launcher.native_skip_intro(self.root))
+            self.assertEqual(launcher.main(), 23)
+            ready.assert_called_once_with(self.root)
+            overlays.prepare_overlays.assert_called_once_with(data / "assets/.installed", data)
+            with setup_backend.exclusive(self.root) as fds:
+                self.assertEqual(setup_backend.launch(self.root, False, fds), 23)
+            self.assertFalse((self.root / ".launcher.lock").exists() or other.exists())
+
+    def test_managed_requires_current_receipt_and_own_assets(self):
+        import setup_backend
+        data = self.managed_copy()
+        with patch.dict(os.environ, RECOMPLAUNCHER_DATA=str(data)), \
+                patch.object(setup_backend, "prepared_build", return_value=False) as check, \
+                patch.object(subprocess, "call") as child:
+            with self.assertRaisesRegex(ValueError, "Prepare from assets"):
+                launcher.launch(self.root, self.opts)
+            check.assert_called_once_with(self.root)
+            check.return_value = True
+            (data / "assets/.installed").rename(data / "offline")
+            with self.assertRaisesRegex(ValueError, "Prepare from assets"):
+                launcher.prepare(self.root, self.opts)
+            (data / "assets/.installed").symlink_to(self.assets)
+            with self.assertRaisesRegex(ValueError, "Prepare from assets"):
+                launcher.prepare(self.root, self.opts)
+            (data / "Crackdown.update.so").unlink()
+            with self.assertRaisesRegex(ValueError, "Crackdown.update.so"):
+                launcher.prepare(self.root, self.opts)
+            child.assert_not_called()
+
+    def test_managed_and_appimage_no_arguments_open_ui(self):
+        for variable, flag in (("RECOMPLAUNCHER_DATA", "RECOMPLAUNCHER"), ("CRACKDOWN_DATA", "CRACKDOWN_APPIMAGE")):
+            data = self.base / (variable + " first run")
+            frontend = Mock()
+            frontend.show.return_value = 0
+            with self.subTest(launch=flag), patch.dict(os.environ, {variable:str(data), flag:"1"}), \
+                    patch.dict(sys.modules, {"frontend":frontend}), patch.object(launcher, "ROOT", self.root), \
+                    patch.object(sys, "argv", ["launcher"]), patch.object(subprocess, "call") as child:
+                self.assertEqual(launcher.main(), 0)
+                self.assertEqual(frontend.show.call_args.args[2], data / "linux-launcher.json")
+                self.assertEqual(frontend.show.call_args.args[1].renderer, "vulkan")
+                self.opts.renderer = "d3d12"
+                with self.assertRaisesRegex(ValueError, "native Vulkan"):
+                    launcher.prepare(self.root, self.opts)
+                child.assert_not_called()
+                self.assertFalse(data.exists())
+
+    def test_packaged_entrypoints_preserve_arguments_and_status(self):
+        scripts = Path(__file__).resolve().parent
+        entry = self.root / "linux/recomplauncher.sh"
+        entry.parent.mkdir()
+        (self.root / "payload").mkdir()
+        shutil.copyfile(scripts / entry.name, entry)
+        entry.chmod(0o700)
+        standalone = self.root / "Crackdown.sh"
+        shutil.copyfile(scripts / standalone.name, standalone)
+        fixture = ("import json, os, sys\nassert sys.flags.isolated and sys.dont_write_bytecode\n"
+                   "print(json.dumps([sys.argv, os.getenv('RECOMPLAUNCHER')]))\nsys.exit(27)\n")
+        ui = entry.with_name("launcher.py")
+        backend = self.root / "payload/setup_backend.py"
+        for target in (ui, backend):
+            target.write_text(fixture)
+        inputs = [f"--{name}=/test folder 雪/{name}" for name in ("game", "tu", "dlc1", "dlc2")]
+        for script, args in ((entry, []), (entry, ["prepare", *inputs]), (entry, ["prepare"]),
+                             (entry, ["launch"]), (standalone, ["launch"]), (standalone, [])):
+            with self.subTest(entry=script.name, action=args[:1]):
+                result = subprocess.run(["/bin/sh", script, *args], cwd=self.base, text=True,
+                                        capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 27, result.stderr)
+                argv, managed = json.loads(result.stdout)
+                self.assertEqual(managed, "1" if script == entry or args else "")
+                expected = [str(backend), f"--root={self.root}", "--recomplauncher", *args] if args else [str(ui)]
+                self.assertEqual(argv, expected)
+        self.assertEqual(subprocess.run(["/bin/sh", entry, "update"], cwd=self.base, timeout=10,
+                                        capture_output=True).returncode, 2)
 
     def test_incremental_update_blocks_stale_game_build(self):
         (self.root / "support").mkdir()

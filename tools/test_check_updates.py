@@ -41,6 +41,10 @@ class ReleaseChecks(unittest.TestCase):
         os.environ["RECOMPLAUNCHER"] = "1"
         self.assertIn("RecompLauncher", self.run_check())
         del os.environ["RECOMPLAUNCHER"]
+        with patch.dict(os.environ, RECOMPLAUNCHER_DATA="managed"):
+            self.assertIn("RecompLauncher", self.run_check())
+        with patch.dict(os.environ, CRACKDOWN_APPIMAGE="1"):
+            self.assertIn("AppImage", self.run_check())
         self.config.unlink()
         self.assertIn("first GitHub release", self.run_check())
         self.connect.assert_not_called()
@@ -53,8 +57,11 @@ class ReleaseChecks(unittest.TestCase):
         release = root / "launcher/release.json"
         with patch.object(packaging, "ROOT", root):
             for windows, base in ((True, "support/payload/"), (False, "payload/")):
-                manifest = (root if windows else root / "linux") / "recomplauncher.json"
-                manifest.write_text('{"format":1}')
+                manifest = root / "recomplauncher.json"
+                program = ["Crackdown-The-Agency-Edition-0.9.0-Linux-x86_64.AppImage",
+                           "Play Crackdown.exe", "linux/recomplauncher.sh"]
+                profile = dict(format=1, repo="team/agency", prepare=dict(program=program), start=dict(program=program))
+                manifest.write_text(json.dumps(profile))
                 name = manifest.name
                 self.assertNotIn(base + "release.json", dict(packaging.payload(windows)))
                 with packaging.package_stream(name, manifest) as stream:
@@ -63,8 +70,11 @@ class ReleaseChecks(unittest.TestCase):
                 files = dict(packaging.payload(windows))
                 self.assertEqual(files[base + "release.json"], release)
                 with packaging.package_stream(name, files[name]) as stream:
-                    self.assertEqual(json.load(stream), {"format": 1, "repo": "team/agency"})
-                self.assertEqual(manifest.read_text(), '{"format":1}')
+                    self.assertEqual(stream.read(), manifest.read_bytes())
+                self.assertEqual(json.loads(manifest.read_bytes()), profile)
+                manifest.write_text(json.dumps(dict(profile, start={"program": ["stale.AppImage"]})))
+                with self.assertRaisesRegex(ValueError, "program names"):
+                    packaging.package_stream(name, manifest)
                 manifest.write_text('{"repo":"another/project"}')
                 with self.assertRaises(ValueError):
                     packaging.package_stream(name, manifest)

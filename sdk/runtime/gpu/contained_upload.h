@@ -24,16 +24,18 @@ public:
     Entry& Slot(uint64_t parent, uintptr_t source, uint64_t first, uint32_t stride) {
         return entries_[Hash(parent, source, first, stride) >> 52];
     }
+    template <unsigned Alignment = 16>
     static bool Offset(const Entry& entry, uint64_t parent, uintptr_t source,
                        uint64_t first, uint64_t end, uint32_t stride, uint64_t epoch,
                        const void* resource, uint64_t extent, uint64_t& result, bool allow_equal = false) {
+        static_assert(Alignment == 4 || Alignment == 16);
         if (!parent || entry.parent != parent || entry.epoch != epoch || entry.resource != resource ||
             !resource || entry.stride != stride || first < entry.first || end > entry.end || first >= end ||
             (!allow_equal && entry.first == first && entry.end == end) || source < entry.source ||
             source - entry.source != first - entry.first || entry.end <= entry.first ||
             entry.offset > extent || entry.end - entry.first > extent - entry.offset) return false;
         const uint64_t offset = entry.offset + (first - entry.first);
-        if (offset % 16 || offset > UINT32_MAX || end - first > UINT32_MAX - offset) return false;
+        if (offset % Alignment || offset > UINT32_MAX || end - first > UINT32_MAX - offset) return false;
         result = offset;
         return true;
     }

@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 if HERE.name == "launcher":  # Source checkout
     sys.path.insert(0, str(ROOT / "tools"))
 from disc_import import MANIFEST_SHA256, import_disc, xdvdfs
-from game_files import PACKS, asset_directory, launch_environment, verify_assets, verify_file, verify_stream
+from game_files import PACKS, asset_directory, data_root, launch_environment, managed, verify_assets, verify_file, verify_stream
 
 MANIFEST = HERE / "disc-manifest.json" if HERE.name == "payload" else ROOT / "out/launcher/disc-manifest.json"
 READY = ".crackdown-ready-v3.json"
@@ -70,6 +70,8 @@ def game_running(kernel):
 
 @contextmanager
 def exclusive(root):
+    root = data_root(root)
+    root.mkdir(parents=True, exist_ok=True)
     if not WINDOWS:
         import fcntl
         with local(root / ".launcher.lock").open("a") as file:
@@ -107,6 +109,8 @@ def exclusive(root):
 
 
 def disc_candidates(assets):
+    if (assets / "default.xex").is_file():
+        return [assets]
     return [p for p in assets.iterdir() if not p.name.startswith(".") and
             ((p.is_file() and p.suffix.lower() == ".iso") or
              (p.is_dir() and any(x.name.lower() == "default.xex" for x in p.iterdir())))]
@@ -220,21 +224,29 @@ def saved_build(marker):
     return None
 
 
+def game_paths(root):
+    runtime = local(root / "game") if WINDOWS else root
+    data = data_root(root)
+    return runtime, runtime if data == root else data
+
+
 def prepare_runtime(root, assets, marker, say, log):
     from build_game import build_guest
     from overlays import prepare_overlays, prepare_world
     previous = saved_build(marker)
-    game = local(root / "game") if WINDOWS else root
+    runtime, game = game_paths(root)
+    # An interrupted rebuild must not leave a stale Easy Setup completion flag.
+    marker.unlink(missing_ok=True)
     say("progress 0.955 Preparing menus and traffic")
     prepare_overlays(assets, game)
     prepare_world(assets, game, say)
-    build = build_guest(assets, game, say, previous, log)
+    build = build_guest(assets, game, say, previous, log, runtime=runtime)
     return build, build is previous
 
 
-def installation_target(assets, selected=None):
+def installation_target(assets, selected=None, *, separate=False):
     target = local(assets / ".installed")
-    if target.exists():
+    if separate or target.exists():
         return target
     if (assets / "default.xex").is_file():
         return assets
@@ -247,11 +259,12 @@ def installation_target(assets, selected=None):
 
 
 def install(root, args, say, log=None):
-    assets = local(root / "assets")
-    assets.mkdir(exist_ok=True)
+    data = data_root(root)
+    assets = local(data / "assets")
+    assets.mkdir(parents=True, exist_ok=True)
     if WINDOWS and (root / "game/assets").exists():
         raise ValueError("Move the extra game/assets directory aside.")
-    target = installation_target(assets, args.game)
+    target = installation_target(assets, args.game, separate=data != root)
     if target.exists() and not (target / "default.xex").is_file():
         raise ValueError("Incomplete assets/.installed directory. Move it aside and prepare again.")
     if target not in (assets, assets / ".installed"):
@@ -302,7 +315,7 @@ def install(root, args, say, log=None):
             json.dump({"disc": MANIFEST_SHA256, "format": 3, "directory": target.name, "build": build}, temp)
         try:
             os.replace(temp.name, marker)
-            pending = local(root / PENDING)
+            pending = local(data / PENDING)
             if pending.is_file() and pending.read_bytes() == b"Prepare game files after updating.\n":
                 pending.unlink()
         finally:
@@ -321,35 +334,36 @@ def windows_intro_preference(root):
 
 
 def launch(root, dry_run, fds, *, instance=7, renderer=None, diagnostic=False, deck=False, skip_intro=None):
-    if local(root / PENDING).exists():
+    data = data_root(root)
+    if local(data / PENDING).exists():
         raise ValueError("Select Prepare files to finish updating the game.")
     if WINDOWS:
-        marker = local(root / "assets" / READY)
-        if not marker.is_file() or not marker.stat().st_size:
+        marker = local(data / "assets" / READY)
+        if not marker.is_file() or not marker.stat().st_size or (managed() and not prepared_build(root)):
             raise ValueError("Select Prepare files to build the game for this version.")
-        directory = local(root / "game")
+        runtime, directory = game_paths(root)
         for name in ("Crackdown.exe", "Crackdown.update.dll", "dxcompiler.dll", "dxil.dll",
                      "avcodec-62.dll", "avutil-60.dll", "swresample-6.dll"):
-            file = local(directory / name)
+            file = local((directory if name == "Crackdown.update.dll" else runtime) / name)
             if not file.is_file() or not file.stat().st_size:
                 raise ValueError(f"Restore the runtime file {file}")
-        if (directory / "assets").exists():
+        if (runtime / "assets").exists():
             raise ValueError("Move the extra game/assets directory aside.")
         profile = "hdd" if instance == 1 else f"hdd{instance}"
         for name in (profile, profile + "/profile.bin", "settings.toml"):
             file = local(directory / name)
             if file.is_file() and file.stat().st_nlink > 1:
                 raise ValueError(f"Refusing redirected data at {file}")
-        assets = local(root / "assets")
-        verify_assets(local(asset_directory(assets)), PACKS)
-        command = [str(directory / "Crackdown.exe"), "--instance", str(instance)]
+        assets = local(data / "assets")
+        verify_assets(local(assets / ".installed" if data != root else asset_directory(assets)), PACKS)
+        command = [str(runtime / "Crackdown.exe"), "--instance", str(instance)]
         if deck:
             command.append("--deck")
         if renderer:
             command += ["--renderer", renderer]
         env = launch_environment()
         if skip_intro is None:
-            skip_intro = windows_intro_preference(root)
+            skip_intro = windows_intro_preference(data)
         if skip_intro is not None:
             env["XEX_SKIP_INTRO"] = "1" if skip_intro else "0"
         if diagnostic:
@@ -367,13 +381,14 @@ def launch(root, dry_run, fds, *, instance=7, renderer=None, diagnostic=False, d
 
 def prepared_build(root):
     """Check the platform's local module identity and generated overlays without preparing them."""
-    if local(root / PENDING).exists():
+    data = data_root(root)
+    if local(data / PENDING).exists():
         return False
     from build_game import guest_identity
     from overlays import overlays_ready
-    game = local(root / "game") if WINDOWS else root
-    previous = saved_build(local(root / "assets" / READY))
-    return isinstance(previous, dict) and guest_identity(game, previous) is previous and overlays_ready(game)
+    runtime, game = game_paths(root)
+    previous = saved_build(local(data / "assets" / READY))
+    return isinstance(previous, dict) and guest_identity(game, previous, runtime=runtime) is previous and overlays_ready(game)
 
 
 def scan_package(pack, target, assets, sources):
@@ -406,8 +421,9 @@ def scan_assets(root, report=None):
             report(key, state)
 
     try:
-        assets = local(root / "assets")
-        target = installation_target(assets)
+        data = data_root(root)
+        assets = local(data / "assets")
+        target = installation_target(assets, separate=data != root)
     except (OSError, ValueError):
         for key in states:
             result(key, "missing" if key == "build" else "invalid")
@@ -462,6 +478,7 @@ def main():
     parser.add_argument("--recomplauncher", action="store_true")
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("scan", help="Verify available setup files without installing them")
+    actions.add_parser("ready", help="Check the build receipt without modifying files")
     prepare = actions.add_parser("prepare")
     prepare.add_argument("--diagnostic", action="store_true")
     prepare.add_argument("--game", "--iso", "--game-folder", type=Path)
@@ -480,6 +497,8 @@ def main():
     if args.recomplauncher:
         os.environ["RECOMPLAUNCHER"] = "1"
     root = args.root.resolve(strict=True)
+    if args.action == "ready":
+        return 0 if prepared_build(root) else 1
     if args.action == "scan":
         scan_assets(root, lambda key, state: print(f"asset {key} {state}", flush=True))
         return 0
@@ -490,7 +509,7 @@ def main():
             return launch(root, args.dry_run, fds)
         output = nullcontext()
         if args.diagnostic:
-            logs = local(root / "launcher/logs")
+            logs = local(data_root(root) / "launcher/logs")
             logs.mkdir(parents=True, exist_ok=True)
             path = local(logs / "prepare.log")
             if path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
@@ -511,6 +530,7 @@ def main():
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     try:
         sys.exit(main())
     except (OSError, ValueError) as error:

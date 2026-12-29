@@ -28,6 +28,8 @@ struct InputPreferences {
     bool mouse_look = true, invert_y = false;
     float mouse_sensitivity = .002f;
     bool vehicle_auto_center = false;
+    int controller_sensitivity = 100;  // right stick, percent
+    int left_stick_deadzone = -1, right_stick_deadzone = -1;  // -1 preserves the native thresholds
     bool operator==(const InputPreferences&) const = default;
 };
 constexpr InputPreferences DefaultInputPreferences() {
@@ -40,6 +42,12 @@ constexpr bool BindableKey(uint32_t key) {
                        key != 0x5B && key != 0x5C && key != 0x12 && key != 0xA4 && key != 0xA5);
 }
 inline bool ValidateInput(const InputPreferences& value, std::string* error = nullptr) {
+    if (value.controller_sensitivity < 25 || value.controller_sensitivity > 200 ||
+        value.left_stick_deadzone < -1 || value.left_stick_deadzone > 50 ||
+        value.right_stick_deadzone < -1 || value.right_stick_deadzone > 50) {
+        if (error) *error = "Controller sensitivity or dead zone is outside its supported range.";
+        return false;
+    }
     if (!std::isfinite(value.mouse_sensitivity) || value.mouse_sensitivity < .0001f || value.mouse_sensitivity > .02f) {
         if (error) *error = "Mouse sensitivity is outside its supported range.";
         return false;
@@ -55,6 +63,18 @@ inline bool ValidateInput(const InputPreferences& value, std::string* error = nu
         }
     }
     return true;
+}
+// The title removes a fixed dead zone from each axis before quantizing.
+// Encode the requested response back into that range so it is applied once.
+inline int16_t ControllerAxis(int16_t value, int native, int percent, int sensitivity = 100) {
+    if (percent == -1 && sensitivity == 100) return value;
+    const int full = value < 0 ? 32768 : 32767;
+    const int cutoff = percent < 0 ? native : (full * percent + 50) / 100;
+    const int magnitude = std::abs(int(value));
+    if (magnitude <= cutoff || magnitude <= 1) return 0;  // SDL flips a centered Y to -1.
+    const float fraction = float(magnitude - cutoff) / (full - cutoff) * (sensitivity * .01f);
+    const int output = fraction >= 1.f ? full : native + int((full - native) * fraction + .5f);
+    return int16_t(value < 0 ? -output : output);
 }
 constexpr uint16_t KeyboardButtons(const InputPreferences& value, uint32_t key) {
     uint16_t buttons = 0;

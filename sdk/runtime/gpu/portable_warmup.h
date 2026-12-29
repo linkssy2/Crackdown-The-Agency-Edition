@@ -74,6 +74,15 @@ public:
         }
     }
 
+    // A pipeline can be built early only for an unambiguous recipe. Take
+    // still verifies the complete source and options before use in a draw.
+    const std::vector<uint8_t>* Prepared(uint64_t key, ShaderStage stage) const {
+        auto [it, end] = entries_.equal_range(key);
+        if (it == end || it->second.stage != stage) return nullptr;
+        const auto& bytes = it->second.bytes;
+        return ++it == end ? &bytes : nullptr;
+    }
+
     bool Take(const Shader& shader, const ShaderOptions& opt, uint64_t key,
               ShaderInfo& info, std::vector<uint8_t>& bytes) {
         auto [it, end] = entries_.equal_range(key);

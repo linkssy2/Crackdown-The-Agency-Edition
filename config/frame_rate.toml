@@ -1,4 +1,4 @@
-# Base-disc live frame limits through120 FPS. Every callback is inert unless image validation
+# Base-disc live frame limits. Every callback is inert unless image validation
 # succeeds and the frame boundary applies the request. The shared 1/30 stays unchanged.
 [[hook]]
 # After native floating-point mode setup, before any simulation work.
@@ -118,6 +118,12 @@ regs = ["f0"]
 at = 0x823FF538
 call = "ScaleCosmeticStep"
 regs = ["f13"]
+
+[[hook]]
+# Compare character movement in 30 Hz units before the stationary timer uses it.
+at = 0x822AB3AC
+call = "ScaleStationaryDistanceSquared"
+regs = ["f0", "f23"]
 
 [[hook]]
 at = 0x822B5638

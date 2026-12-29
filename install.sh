@@ -2,9 +2,9 @@
 set -euo pipefail
 CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
-archive=Crackdown-The-Agency-Edition-0.1.7-Linux-experimental.tar.gz
-url="https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.7/$archive"
-sha=6c167efb367307f8ef165cf333e217327c57a17013d80704cafcda58446c5222
+archive=Crackdown-The-Agency-Edition-0.1.8-Linux-x86_64.AppImage
+url="https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.8/$archive"
+sha=90904d0cc418c66232490d5a30269c96309cc66a1d26176bfce9d1910fda16cc
 target='Crackdown Linux'
 
 if [[ -e $target || -L $target ]]; then
@@ -24,8 +24,9 @@ else
 fi
 printf '%s  %s\n' "$sha" "$work/$archive" | sha256sum --check -
 mkdir "$work/game"
-tar -xzf "$work/$archive" -C "$work/game" --strip-components=1 --no-same-owner
-if [[ ! -x $work/game/Crackdown.sh || ! -d $work/game/assets ]]; then
+chmod +x "$work/$archive"
+mv -- "$work/$archive" "$work/game/$archive"
+if [[ ! -x $work/game/$archive ]]; then
     echo 'Check that the installation folder allows executables.' >&2
     exit 1
 fi
@@ -41,5 +42,5 @@ if libc.renameat2(-100, os.fsencode(sys.argv[1]), -100, os.fsencode(sys.argv[2])
 PY
 
 echo "Installed in $PWD/$target"
-echo "Put your Xbox 360 ISO or complete disc folder, Title Update 6 and both DLC packs in '$target/assets/'."
-echo "From the installer folder, run './Crackdown Linux/Crackdown.sh' and choose Install → Prepare from assets."
+echo "Put your disc, Title Update 6 and both DLC packs in '${XDG_DATA_HOME:-$HOME/.local/share}/Crackdown/assets/'."
+echo "Run './$target/$archive' and choose Install → Prepare from assets."

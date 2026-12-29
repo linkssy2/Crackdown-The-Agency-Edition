@@ -1,6 +1,6 @@
-# Crackdown: The Agency Edition 0.1.7 · Source
+# Crackdown: The Agency Edition 0.1.8 · Source
 
-This branch includes the reviewed 0.1.7 source for the [PC project](https://github.com/linkssy2/Crackdown-The-Agency-Edition). For a playable installation, use a [platform package](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases) and your own game files. See [installation](docs/RECOMPLAUNCHER.md), [controls](CONTROLS.md) and [credits](docs/CREDITS.md).
+This branch includes the reviewed 0.1.8 source for the [PC project](https://github.com/linkssy2/Crackdown-The-Agency-Edition). For a playable installation, use a [platform package](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases) and your own game files. See [installation](docs/RECOMPLAUNCHER.md), [controls](CONTROLS.md) and [credits](docs/CREDITS.md).
 
 ## What is here
 
@@ -15,21 +15,27 @@ This branch includes the reviewed 0.1.7 source for the [PC project](https://gith
 
 The source tree excludes original game files, the title icon, translated guest code, generated modules, development build directories, saves, private tests and captures. The Windows and Linux packages build the title module from the player’s verified inputs. The source snapshot requires a prepared development environment. A complete rebuild of the published packages from this snapshot alone has not been verified.
 
-## Changes in 0.1.7
+## Changes in 0.1.8
 
-The runtime implements XamTaskSchedule, XamTaskCloseHandle and XamTaskShouldExit. The render thread also avoids accessing the renderer after the shutdown job releases it.
+Vulkan prepares more shader pipelines at startup, reuses matching samplers and reduces repeated work on world geometry, shader constants and shadows. These changes target frame pacing during city traversal and district briefings. Draw distance, lighting and shadow settings are unchanged.
 
-Direct3D 12 preserves a previous resolve when every draw for that target is waiting for an asynchronous shader or pipeline. Fresh destinations and CPU readbacks still receive their normal copies.
+On a Steam Deck using its 1280×800 display in widescreen mode, native Vulkan now uses the 1280×720 game area as the basis for render scaling. At 100% this avoids rendering extra pixels that would be scaled down for the display.
 
-The mixer adapts queue depth and reserves space for XMA decoding. On Windows, the audio backend retries lost output devices. The existing achievement banner and chime remain enabled.
+The Controls menu adds right-stick sensitivity and separate left and right stick dead zones. Existing input behavior remains the default. Graphics page 5 adds optional HDR output. It expands the original SDR image for scRGB on Direct3D and HDR10 on Vulkan, with SDR fallback. Apply and restart to change HDR.
 
-## Updating to 0.1.7
+At high frame rates, the movement check could mistake a short step near the top of a jump for standing still. The check now accounts for frame time so the agent can land normally after jumping against a wall.
 
-In the 0.1.6 or refreshed 0.1.5 standalone launcher, close the game and choose **Settings → Check for updates → Install** when the update is available. The launcher downloads the full platform archive, verifies its contents and keeps unchanged files in place.
+Campaign performance was measured on Windows Vulkan. Steam Deck performance and physical HDR displays remain unverified.
+
+## Updating to 0.1.8
+
+RecompLauncher uses one profile for Windows and native Linux. It keeps game files, saves, settings and caches in its managed data directory. Back up your four save entries before upgrading and restore them after setup.
+
+On standalone Windows choose **Settings → Check for updates → Install** in the 0.1.7, 0.1.6 or refreshed 0.1.5 launcher when the update is available. On Linux, 0.1.8 ships as an AppImage. Follow the [manual Linux migration guide](docs/RECOMPLAUNCHER.md#moving-from-linux-017) to retain existing data.
 
 Rebuild the Title Update 6 module with the matching host and XEXRecomp files. The launcher uses the host, build script and `sdk/runtime/cpu/ppc_vmx.h` hashes to check whether a previous module can be reused. Setup also regenerates menu files.
 
-Run setup once after updating. A successful setup writes `assets/.crackdown-ready-v3.json`. Keep it and any imported `assets/.installed/` files in place. For future releases the standalone updater accepts a platform archive with a GitHub SHA-256 digest. When a separate update index is present, it can fetch only the changed files.
+Run setup once after updating. A successful setup writes `assets/.crackdown-ready-v3.json`. Keep it and any imported `assets/.installed/` files in place. For future releases the standalone Windows updater accepts a platform archive with a GitHub SHA-256 digest. When a separate update index is present, it can fetch only the changed files.
 
 The former `distant_lod` setting seeds any missing `distant_terrain`, `distant_cars` and `distant_npcs` entries. Extended preserves the original car and pedestrian models. Max carries across all three. Applying graphics settings saves the individual choices.
 

@@ -37,7 +37,8 @@ constexpr uintptr_t kDisplayTimer = 0xCD01;
 constexpr std::array<size_t, std::size(kBindings)> kControlRows = {
     14,15,16,17, 1,2,3,4, 22,23,6,7, 18,19,20,21, 0,5,8,9, 10,11,12,13
 };
-constexpr int kFirstBindingRow = 5;
+constexpr int kFirstBindingRow = 8;
+constexpr int kStickDeadZones[] = {-1,0,2,5,10,15,20,25,30,35,40,45,50};
 static_assert(std::size(kControlRows) + kFirstBindingRow == std::tuple_size_v<decltype(PcOptionsSnapshot::input_rows)>);
 std::atomic<bool> captured{false};
 bool opened = false, preview = false, draft_fps = false, previous_fps = false;
@@ -99,6 +100,7 @@ void WriteSettings(const app::Settings& value, const InputPreferences& input, bo
     current.render_percent = value.render_percent;
     current.aniso = value.aniso; current.msaa = value.msaa;
     current.vsync = value.vsync; current.fps_cap = value.fps_cap;
+    current.hdr = value.hdr;
     current.pause_on_focus_loss = value.pause_on_focus_loss;
     current.custom_textures = value.custom_textures;
     current.audio_output = value.audio_output;
@@ -143,6 +145,7 @@ void Persist() {
     if (app::Save(&error, renderer_edited)) {
         renderer_edited = false;
         status = "Settings saved.";
+        if (previous.hdr != draft.hdr) status += " Restart to apply HDR.";
         // The saloon and van meshes come from an archive mounted only at startup.
         const auto max_traffic = [](const GraphicsQuality& q) { return q.distant_cars == 2 && q.view_distance == 2; };
         if (!CityDetailExperiment() && max_traffic(previous_quality) != max_traffic(saved_quality))
@@ -265,6 +268,7 @@ std::string RowText(int row) {
                 std::to_string(draft_quality.shadow_resolution) : std::string("Automatic"));
         case 17: return std::string("Texture sharpness: ") + (draft_quality.texture_sharpness == 1 ?
             "Sharper" : draft_quality.texture_sharpness == 2 ? "Softer" : "Original");
+        case 18: return "HDR output: " + OnOff(draft.hdr);
         case 20:
             switch (draft.aspect_ratio) {
             case app::AspectRatio::Display: return "Aspect ratio: Match display";
@@ -293,7 +297,13 @@ std::string InputRowText(size_t row) {
     case 1: return "Invert mouse Y: " + OnOff(controls.invert_y);
     case 2: { char value[48]; std::snprintf(value,sizeof(value),"Mouse sensitivity: %.2fx",controls.mouse_sensitivity * 500.f); return value; }
     case 3: return "Controller vibration: " + OnOff(controls.vibration);
-    default: return "Vehicle camera auto-center: " + OnOff(controls.vehicle_auto_center);
+    case 4: return "Vehicle camera auto-center: " + OnOff(controls.vehicle_auto_center);
+    case 5: return "Controller sensitivity: " + std::to_string(controls.controller_sensitivity) + "%";
+    default: {
+        const int zone = row == 6 ? controls.left_stick_deadzone : controls.right_stick_deadzone;
+        return std::string(row == 6 ? "Left stick dead zone: " : "Right stick dead zone: ") +
+               (zone == -1 ? "Original" : std::to_string(zone) + "%");
+    }
     }
 }
 void ChangeInputRow(int row) {
@@ -306,6 +316,9 @@ void ChangeInputRow(int row) {
         case 2: Cycle(controls.mouse_sensitivity,{.0001f,.00025f,.0005f,.001f,.0015f,.002f,.003f,.004f,.006f,.008f,.012f,.016f,.02f}); break;
         case 3: controls.vibration = !controls.vibration; break;
         case 4: controls.vehicle_auto_center = !controls.vehicle_auto_center; break;
+        case 5: Cycle(controls.controller_sensitivity,{25,50,75,90,100,110,125,150,175,200}); break;
+        case 6: Cycle(controls.left_stick_deadzone,kStickDeadZones); break;
+        case 7: Cycle(controls.right_stick_deadzone,kStickDeadZones); break;
     }
     status = binding >= 0 ? "Press a key or mouse button. Esc or gamepad B cancels. Delete clears." : "Select Apply to save changes.";
 }
@@ -349,6 +362,7 @@ void ChangeRow(int row) {
             Cycle(draft_quality.shadow_resolution,{0u,512u,1024u,2048u,4096u});
             break;
         case 17: Cycle(draft_quality.texture_sharpness,{0u,1u,2u}); break;
+        case 18: draft.hdr = !draft.hdr; status = "Apply and restart. Unsupported displays use SDR."; return;
         case 20:
             Cycle(draft.aspect_ratio, {app::AspectRatio::Original, app::AspectRatio::Display,
                                        app::AspectRatio::Ratio21x9, app::AspectRatio::Ratio32x9});
@@ -378,6 +392,7 @@ void ResetCategory() {
         draft.aspect_ratio = defaults.aspect_ratio; draft.fov_percent = defaults.fov_percent;
         draft.render_percent = defaults.render_percent; draft.aniso = defaults.aniso; draft.msaa = defaults.msaa;
         draft.vsync = defaults.vsync; draft.fps_cap = defaults.fps_cap; draft_fps = false;
+        draft.hdr = defaults.hdr;
         draft.pause_on_focus_loss = defaults.pause_on_focus_loss; draft.custom_textures = defaults.custom_textures;
         draft_quality = {};
     } else if (page == 1) draft.audio_output = defaults.audio_output;
@@ -415,7 +430,7 @@ void Publish() {
     next.category = opened ? page : -1;
     if (ViewPage()) next.fov_percent = draft.fov_percent;
     next.controls[0] = {page == 0 ? "Page " + std::to_string(subpage+1) + " of " + std::to_string(Pages()) :
-        page == 2 ? "Mouse and keyboard" : "",false};
+        page == 2 ? "Mouse, keyboard and controller" : "",false};
     if (page == 0 && show_page_buttons)
         next.controls[0].text = "LB Previous    " + next.controls[0].text + "    RB Next";
     for (int row = 0; row < 4; ++row) {
@@ -441,7 +456,7 @@ void Publish() {
     } else if (next.status.empty()) {
         if (page == 0 && subpage == 2) next.status = "HD UI sharpens menus, text and the map at higher resolutions.";
         else if (page == 0 && subpage == 3) next.status = "Set distant detail separately for scenery, cars and people.";
-        else if (page == 0 && subpage == 4) next.status = "Higher shadow resolutions use more video memory.";
+        else if (page == 0 && subpage == 4) next.status = "HDR requires a compatible display and a restart.";
         else if (ViewPage()) next.status = "Drag the slider or use Left and Right. 100% keeps the original gameplay view.";
         else if (page == 0) next.status = "Display refresh follows the monitor showing the game.";
         else if (page == 1) {

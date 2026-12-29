@@ -138,6 +138,8 @@ int Choose(const wchar_t* heading,const std::vector<std::wstring>& choices) {
 void Pace() {
     using Clock=std::chrono::steady_clock;static auto next=Clock::now();
     auto cap=Get().fps_cap;if(cap==kFpsCapRefresh)cap=uint32_t(refresh.load());
+    // Credit the swap even on Unlimited so the title can skip its redundant delay.
+    if(kGame.frame_limit)cap=kGame.frame_limit(cap);
     const auto now=Clock::now();if(!cap){next=now;return;}
     const auto period=std::chrono::nanoseconds(1000000000ull/cap);next+=period;
     if(next<now-period)next=now;
@@ -161,6 +163,10 @@ void HostUiNewFrame() {
 }
 
 int main(int argc,char** argv) {
+    if (!app::StorageValid()) {
+        std::fputs("The configured game data directory is unavailable or not an absolute path.\n", stderr);
+        return 2;
+    }
     if(argc==2 && !std::strcmp(argv[1],"--check")) {
         app::GameFiles game;
         if(!app::FindGame(game) || !app::PrepareGameCode(game)) return 1;
@@ -179,7 +185,7 @@ int main(int argc,char** argv) {
         }
     }
     auto log=std::string(app::kGame.log);if(app::Instance()>1)log+="-"+std::to_string(app::Instance());
-    logx::Init(app::ExeDir()/"logs",log,relaunched);
+    logx::Init(app::StorageDir()/"logs",log,relaunched);
     if(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_EVENTS)){LOGE("SDL: %s",SDL_GetError());return 1;}
     app::ObserveDesktop(SDL_GetPrimaryDisplay());
     app::Load();
@@ -210,7 +216,7 @@ int main(int argc,char** argv) {
     if(!ImGui_ImplSDL3_InitForVulkan(app::window)){app::Error("The native UI could not start.");return 1;}
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual,nullptr,0);
     input::Init();if(app::kGame.window)app::kGame.window(app::window);
-    auto portable=app::ExeDir()/(app::Instance()>1?"hdd"+std::to_string(app::Instance()):"hdd"),data=portable;
+    auto portable=app::StorageDir()/(app::Instance()>1?"hdd"+std::to_string(app::Instance()):"hdd"),data=portable;
     std::string error;
     if(app::kGame.data_dir&&!app::kGame.data_dir(portable,data,error)){app::Error(error.c_str());return 1;}
     if(!kernel::Boot(game.xex,game.update,IMAGE_XEX,game.dir.string(),data.string(),&error)){

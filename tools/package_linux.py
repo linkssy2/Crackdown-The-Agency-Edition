@@ -44,10 +44,10 @@ def compiler_inputs(compiler=OVERLAYS / "compiler", generated=ROOT / "generated"
 
 def payload(windows=False):
     base = "support/payload/" if windows else "payload/"
-    yield "recomplauncher.json", (ROOT if windows else ROOT / "linux") / "recomplauncher.json"
+    yield "recomplauncher.json", ROOT / "recomplauncher.json"
     yield ("support/Read me.md" if windows else "RECOMPLAUNCHER.md"), ROOT / "docs/RECOMPLAUNCHER.md"
     yield "assets/SETUP.txt", ROOT / "launcher/SETUP.txt"
-    for name in ("game_files.py", "setup_backend.py", "rar_reader.py", "disc_import.py",
+    for name in ("game_files.py", "setup_backend.py", "rar_reader.py", "disc_import.py", "title_art.py",
                  "check_updates.py", "incremental.py", "build_game.py"):
         yield base + name, ROOT / "launcher" / name
     yield "mods/Read me.txt", ROOT / "launcher/MODS.txt"
@@ -69,7 +69,7 @@ def payload(windows=False):
 
 
 def package_stream(name, file):
-    """Give both managed manifests the same public identity as the standalone checker."""
+    """Ship the shared profile verbatim after checking its release identity."""
     release = ROOT / "launcher/release.json"
     trimmed = recipe_bytes(file)
     if trimmed is not None:
@@ -77,12 +77,16 @@ def package_stream(name, file):
     if name != "recomplauncher.json" or not release.is_file():
         return file.open("rb")
     from check_updates import release_info
-    repo, _, _ = release_info(release)
-    manifest = json.loads(file.read_text(encoding="utf-8"))
-    if manifest.get("repo", repo) != repo:
+    repo, version, _ = release_info(release)
+    raw = file.read_bytes()
+    manifest = json.loads(raw)
+    if manifest.get("repo") != repo:
         raise ValueError("RecompLauncher and standalone release repositories disagree.")
-    manifest["repo"] = repo
-    return io.BytesIO((json.dumps(manifest, indent=2) + "\n").encode())
+    programs = [f"Crackdown-The-Agency-Edition-{version}-Linux-x86_64.AppImage",
+                "Play Crackdown.exe", "linux/recomplauncher.sh"]
+    if any(manifest[key]["program"] != programs for key in ("prepare", "start")):
+        raise ValueError("Update the RecompLauncher program names for this release.")
+    return io.BytesIO(raw)
 
 
 def shared_notices():

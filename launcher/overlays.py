@@ -16,7 +16,7 @@ DLC = MENU / "Scene_CommonDLC.xzp"
 TRAFFIC = Path("max-traffic/crowdConcat.ccf")
 FILES = [MENU / rel for rel in menus.SOURCES] + [DLC, TRAFFIC]
 # SHA-256 of the ordered SHA-256 digests of the known-good PC runtime files.
-EXPECTED = "e9266ea07abe985b31c583a03071b250b77d23828ab47fd110912a836d1b40d8"
+EXPECTED = "4a5ec431408ad7acdb0c6a799a5268717b3a49da0526fd4c1716c338799563cc"
 WORLD = Path("cache/world-v1.bin")
 WORLD_SIZE = 1028202496
 WORLD_SHA256 = "a34224e99fa733ba75add3eb4ee6e1efec56829c2c17be972f222f1c3d771549"

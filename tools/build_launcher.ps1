@@ -32,7 +32,7 @@ if (Test-Path -LiteralPath $icon -PathType Leaf) {
 foreach ($assembly in 'System','System.Core','System.Xaml','WPF/PresentationFramework','WPF/PresentationCore','WPF/WindowsBase') {
     $argsList += "/reference:$framework/$assembly.dll"
 }
-$files = @("$source/Launcher.cs","$source/Runtime.cs")
+$files = @("$source/Launcher.cs","$source/Runtime.cs","$source/Title.cs")
 $shortcutArgs = $argsList
 $argsList += "/reference:$framework/System.Drawing.dll"
 $argsList += "/resource:$source/MainWindow.xaml,PacificCity.MainWindow"

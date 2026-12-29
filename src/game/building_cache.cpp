@@ -134,7 +134,7 @@ bool ReadGeometry(BuildingCache& ready) {
 
 bool ReadPrepared(BuildingCache& ready) {
     namespace fs = std::filesystem;
-    const auto folder = app::ExeDir() / "cache";
+    const auto folder = app::StorageDir() / "cache";
     const auto path = folder / "world-v1.bin";
     std::error_code ec;
     if (!fs::is_directory(fs::symlink_status(folder, ec)) || !fs::is_regular_file(fs::symlink_status(path, ec)))

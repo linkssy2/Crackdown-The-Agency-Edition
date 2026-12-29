@@ -44,6 +44,22 @@
    </Setter.Value></Setter>
    <Setter Property="Background" Value="Transparent"/>
   </Style>
+  <ControlTemplate x:Key="GameAction" TargetType="Button">
+   <Grid Cursor="Hand">
+    <Path Fill="#EB000F47" Stretch="Fill" Data="M0,12 L12,0 177,0 177,33 0,33 Z"/>
+    <Image Source="{DynamicResource DiscAction}" Stretch="Fill" Opacity=".55" RenderOptions.BitmapScalingMode="HighQuality"/>
+    <Image x:Name="Highlight" Source="{DynamicResource DiscGlow}" Stretch="Fill" Opacity="0"/>
+    <ContentPresenter Margin="26,0,12,1" VerticalAlignment="Center" RecognizesAccessKey="True">
+     <ContentPresenter.Effect><DropShadowEffect BlurRadius="3" ShadowDepth="1" Color="#000526"/></ContentPresenter.Effect>
+    </ContentPresenter>
+   </Grid>
+   <ControlTemplate.Triggers>
+    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Highlight" Property="Opacity" Value=".95"/></Trigger>
+    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Highlight" Property="Opacity" Value=".95"/></Trigger>
+    <Trigger Property="IsPressed" Value="True"><Setter TargetName="Highlight" Property="Opacity" Value=".4"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".53"/></Trigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate>
   <Style x:Key="Menu" TargetType="Button">
    <Setter Property="Height" Value="54"/><Setter Property="Width" Value="358"/>
    <Setter Property="HorizontalAlignment" Value="Left"/><Setter Property="Margin" Value="0,0,0,12"/>
@@ -102,7 +118,7 @@
  </Window.Resources>
  <Viewbox Stretch="Uniform">
   <Grid Width="1200" Height="704" x:Name="Surface" ClipToBounds="True">
-   <Grid IsHitTestVisible="False" ClipToBounds="True">
+   <Grid x:Name="Poster" IsHitTestVisible="False" ClipToBounds="True">
     <Canvas x:Name="Skyline">
      <Rectangle Width="1200" Height="640">
       <Rectangle.Fill>
@@ -166,8 +182,21 @@
      <Rectangle.OpacityMask><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#FFFFFFFF"/><GradientStop Offset="1" Color="#00FFFFFF"/></LinearGradientBrush></Rectangle.OpacityMask>
     </Rectangle>
    </Grid>
+   <Image x:Name="City" Visibility="Collapsed" IsHitTestVisible="False" Source="{DynamicResource DiscBackground}"
+          Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
    <Grid x:Name="Home" KeyboardNavigation.TabNavigation="Continue">
-    <StackPanel Width="420" Margin="48,136,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
+    <Grid x:Name="DiscTitle" Visibility="Collapsed" VerticalAlignment="Top" Margin="0,7,0,0" IsHitTestVisible="False">
+     <Image Source="{DynamicResource DiscLogo}" Width="840" Height="472.5" Stretch="Fill" Margin="0,-43,0,0"
+            RenderOptions.BitmapScalingMode="HighQuality">
+      <Image.OpacityMask>
+       <RadialGradientBrush RadiusX=".48" RadiusY=".5">
+        <GradientStop Color="White" Offset="0"/><GradientStop Color="White" Offset=".59"/>
+        <GradientStop Color="#8DFFFFFF" Offset=".75"/><GradientStop Color="#00FFFFFF" Offset="1"/>
+       </RadialGradientBrush>
+      </Image.OpacityMask>
+     </Image>
+    </Grid>
+    <StackPanel x:Name="PosterTitle" Width="420" Margin="48,136,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
      <Path Fill="#62DAFF" Data="M0 10 H138 L152 0 H252 L266 10 H404 L399 14 H261 L247 5 H157 L143 14 H5Z" HorizontalAlignment="Center"/>
      <Viewbox Width="418" Height="107">
       <TextBlock x:Name="Wordmark" FontFamily="Bahnschrift Condensed, Impact, Segoe UI" FontWeight="Black"
@@ -180,7 +209,7 @@
       </TextBlock>
      </Viewbox>
     </StackPanel>
-    <Grid Width="404" Height="42" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="56,276,0,0" IsHitTestVisible="False">
+    <Grid x:Name="PosterEdition" Width="404" Height="42" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="56,276,0,0" IsHitTestVisible="False">
      <Path Data="M12,0 H392 L373,41 H31 Z" Fill="#FF000611" Stroke="#000511" StrokeThickness="4"/>
      <Path Data="M12,0 H392 L373,41 H31 Z" Fill="{StaticResource Glass}" Stroke="{StaticResource Edge}" StrokeThickness="1.5"/>
      <Path Data="M30,7 L42,34 M38,7 L50,34 M366,7 L354,34 M374,7 L362,34" Stroke="#67DDFF" StrokeThickness="3"/>
@@ -193,7 +222,7 @@
       <TextBlock.Effect><DropShadowEffect ShadowDepth="2" BlurRadius="2" Color="#000718"/></TextBlock.Effect>
      </TextBlock>
     </Grid>
-    <Grid VerticalAlignment="Bottom" Margin="0,0,0,89">
+    <Grid x:Name="ChoiceArea" VerticalAlignment="Bottom" Margin="0,0,0,89">
      <StackPanel x:Name="Choices" HorizontalAlignment="Left" Margin="81,0,0,0" KeyboardNavigation.DirectionalNavigation="Cycle">
       <Button x:Name="Play" Style="{StaticResource Menu}" Height="62" FontSize="28" Background="{StaticResource Electric}" Content="Play" Tag="&#xE768;" IsDefault="True"/>
       <Button x:Name="Files" Style="{StaticResource Menu}" Content="Game files" Tag="&#xED25;"/>
@@ -217,6 +246,7 @@
      <Button x:Name="Back" Style="{StaticResource Link}" HorizontalAlignment="Left" ToolTip="Back to main menu (Esc)" AutomationProperties.Name="Back to main menu">
       <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72B;" VerticalAlignment="Center" Foreground="#79DDFF"/><TextBlock Text="Main menu" Margin="10,0,0,0"/></StackPanel>
      </Button>
+     <Image Grid.Row="1" x:Name="PageStrip" Source="{DynamicResource DiscHeader}" Stretch="Fill" Margin="0,4,10,14" Visibility="Collapsed"/>
      <TextBlock Grid.Row="1" x:Name="Heading" FontSize="41" FontFamily="Segoe UI Semibold" Margin="10,2,0,14"/>
      <StackPanel x:Name="ModsPage" Grid.Row="2" Visibility="Collapsed" Width="533" HorizontalAlignment="Left" Margin="12,0,0,0">
       <DockPanel>
@@ -249,6 +279,8 @@
       <Border BorderThickness="0,1,0,0" BorderBrush="#415CB4E5" Margin="12,2,0,6" Padding="0,6,0,0">
        <TextBlock FontSize="15" Foreground="#A4BEDC" Text="Change graphics, audio and controls in the game's Options menu."/>
       </Border>
+      <TextBlock x:Name="ManagedUpdates" Style="{StaticResource Explanation}" Visibility="Collapsed"
+                 Text="RecompLauncher manages updates for this installation."/>
       <Button x:Name="CheckUpdates" Style="{StaticResource Link}" HorizontalAlignment="Left" Visibility="Collapsed"
               AutomationProperties.Name="Check for updates" ToolTip="Check GitHub for a newer version of The Agency Edition">
        <StackPanel Orientation="Horizontal">
@@ -277,7 +309,7 @@
      </StackPanel>
     </Grid>
    </Grid>
-   <Grid VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,42,94" IsHitTestVisible="False">
+   <Grid x:Name="PosterCaption" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,42,94" IsHitTestVisible="False">
     <Grid.Effect><DropShadowEffect BlurRadius="8" Opacity=".92" ShadowDepth="1"/></Grid.Effect>
     <StackPanel Orientation="Horizontal">
      <Grid Width="35" Height="35" VerticalAlignment="Center">
@@ -290,7 +322,15 @@
      </StackPanel>
     </StackPanel>
    </Grid>
-   <Border VerticalAlignment="Bottom" Height="67" BorderThickness="0,1,0,0" BorderBrush="#6667C7FF">
+   <Grid x:Name="GameBar" Visibility="Collapsed" VerticalAlignment="Bottom" Height="98" IsHitTestVisible="False">
+    <Rectangle Fill="#DB000D38" Margin="0,0,0,16"/>
+    <Image Source="{DynamicResource DiscBar}" Stretch="Fill" Opacity=".76"/>
+    <Grid Width="246" Height="42" Margin="0,3,0,0" VerticalAlignment="Top">
+     <Image Source="{DynamicResource DiscButton}" Stretch="Fill"/>
+     <TextBlock x:Name="GameTab" Text="Main Menu" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="22"/>
+    </Grid>
+   </Grid>
+   <Border x:Name="StatusArea" VerticalAlignment="Bottom" Height="67" BorderThickness="0,1,0,0" BorderBrush="#6667C7FF">
     <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
      <GradientStop Color="#E5082757" Offset="0"/><GradientStop Color="#F4021434" Offset=".12"/><GradientStop Color="#FF000C24" Offset="1"/>
     </LinearGradientBrush></Border.Background>

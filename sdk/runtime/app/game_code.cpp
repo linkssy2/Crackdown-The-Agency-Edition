@@ -147,8 +147,8 @@ std::vector<Image> Images(bool updated) {
     return images;
 }
 
-fs::path WorkDir(const Image& image) { return CompilerDir() / "work" / image.code; }
-fs::path CodeDll(const Image& image) { return ExeDir() / (image.code + L".dll"); }
+fs::path WorkDir(const Image& image) { return StorageDir() / "compiler" / "work" / image.code; }
+fs::path CodeDll(const Image& image) { return StorageDir() / (image.code + L".dll"); }
 fs::path StampFile(const Image& image) { return WorkDir(image) / "built.txt"; }
 bool IsThisExe(const Image& image) {
     wchar_t self[MAX_PATH];
@@ -156,7 +156,7 @@ bool IsThisExe(const Image& image) {
     return _wcsicmp(fs::path(self).stem().c_str(), image.exe.c_str()) == 0;
 }
 std::wstring Quote(const fs::path& path) { return L"\"" + path.wstring() + L"\""; }
-fs::path CompileLog() { return ExeDir() / "logs" / "compile.log"; }
+fs::path CompileLog() { return StorageDir() / "logs" / "compile.log"; }
 
 // keeps the failed step for the message the player sees; false, to return
 bool RecordFailure(const std::wstring& what) {
@@ -979,7 +979,8 @@ bool PrepareGameCode(const GameFiles& game) {
     g_others_unbuilt = others != stale.end();
     stale.erase(others, stale.end());
     for (const Target& target : stale) LOGR("Game code: building %ls.dll", target.image->code.c_str());
-    bool built = stale.empty() || BuildWithWindow(stale);
+    // A managed install is prepared and verified by the launcher. Its toolchain may be read-only.
+    bool built = stale.empty() || (StorageOverride().empty() && BuildWithWindow(stale));
     ReleaseMutex(lock);
     CloseHandle(lock);
     if (!built) return false;

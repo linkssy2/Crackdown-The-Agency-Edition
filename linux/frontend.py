@@ -1,5 +1,6 @@
 """GTK 3 launcher. Keep GUI imports out of headless checks."""
 import ctypes
+from contextlib import ExitStack
 from copy import copy
 import json
 import os
@@ -13,9 +14,11 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
-from launcher import RENDERERS, manage_mod, native_skip_intro, proton_status  # noqa: E402
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
+from launcher import RENDERERS, manage_mod, native_only, native_skip_intro, proton_status  # noqa: E402
+from game_files import managed  # noqa: E402
 import setup_backend  # noqa: E402
+import title_art  # noqa: E402
 
 RENDERER_NAMES = {"vulkan": "Vulkan (native)", "d3d12": "Direct3D 12 (Proton)", "d3d11": "Direct3D 11 (Proton)"}
 ASSETS = {"game": "Game disc", "update": "Title Update 6", "dlc1": "Free-For-All Pack",
@@ -95,6 +98,127 @@ def gamepad(library, window, stack, navigate):
     sync()
 
 
+def title_logo(raw, compact):
+    # The original title frame has a black surround. Feather the four edges
+    # outside the emblem so the skyline remains visible on either side.
+    loader = GdkPixbuf.PixbufLoader.new_with_type("png")
+    width = 144 if compact else 416
+    loader.set_size(width, width * 9 // 16)
+    loader.write(raw)
+    loader.close()
+    image = loader.get_pixbuf().add_alpha(False, 0, 0, 0)
+    width, height = image.get_width(), image.get_height()
+    stride = image.get_rowstride()
+    pixels = bytearray(image.get_pixels())
+    fade = width // 11
+    edge = [max(0, min(x, width - 1 - x) - width // 8) * 255 // fade for x in range(width)]
+    for y in range(height):
+        opacity = min(255, 255 * min(y, height - 1 - y) // fade)
+        for x in range(width):
+            i = y * stride + 4 * x
+            light = max(pixels[i], pixels[i + 1], pixels[i + 2])
+            pixels[i + 3] = min(opacity, edge[x], 4 * light)
+    result = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(pixels)), GdkPixbuf.Colorspace.RGB,
+                                            True, 8, width, height, stride)
+    return result.new_subpixbuf(width // 8, 0, width * 3 // 4, height)
+
+
+def menu_theme(images, handles):
+    # GTK 3 needs file URLs for CSS textures. Keep the verified PNGs in
+    # anonymous memory until the style is removed, including across resizes.
+    def texture(key):
+        file = handles.enter_context(os.fdopen(os.memfd_create("crackdown-menu"), "wb"))
+        file.write(images[key])
+        file.flush()
+        return f'url("file:///proc/self/fd/{file.fileno()}")'
+
+    action = texture("action")
+    css = Gtk.CssProvider()
+    css.load_from_data(f"""
+        #agency.native {{ background-image: linear-gradient(to right, rgba(0,9,38,.16),
+          rgba(0,8,30,.60), rgba(0,9,38,.16)), {texture("background")};
+          background-size: cover; background-position: center; border: none; }}
+        #agency.native button.action, #agency.native #start {{
+          background: linear-gradient(145deg, transparent 11px, rgba(0,14,75,.76) 12px) padding-box,
+            {action} center / 100% 100% no-repeat border-box;
+          padding: 3px 20px; border: 2px solid transparent; transition: none; }}
+        #agency.native #home button label {{ color: white; font: 17px Sans;
+          text-shadow: 0 1px 2px #00123f; }}
+        #agency.native button.action:focus, #agency.native button.action:hover,
+        #agency.native #start:focus, #agency.native #start:hover {{
+          background: {action} center / 100% 100% no-repeat border-box;
+          outline: 2px solid #91eaff; outline-offset: -2px; }}
+        #agency.native #home button:focus label, #agency.native #home button:hover label {{
+          color: #fff991; font-weight: bold; }}
+        #agency.native #footer {{ background: {texture("bar")} center / 100% 100% no-repeat;
+          border: none; }}
+        #agency.native #footer label {{ color: white; text-shadow: 0 1px 2px #00123f; }}
+        #agency.native #footer #tab {{ background: {texture("button")} center / 134% 196% no-repeat;
+          padding: 0 30px; font: bold 15px Sans; }}
+        #agency.native #subpage {{ background: {texture("header")} left top / 100% 15px no-repeat,
+          {texture("footer")} left bottom / 100% 15px no-repeat, rgba(2,12,43,.91); padding: 26px 18px; }}
+        #agency.native.compact #subpage {{ padding: 14px 12px; background-size: 100% 8px; }}
+        #agency.native.compact #home button {{ padding: 0 14px; }}
+        #agency.native.compact #home button label {{ font-size: 15px; }}
+        #agency.native #home #ready, #agency.native #home #warning {{ text-shadow: 0 1px 3px black; }}
+    """.encode())
+    return css
+
+
+def watch_title(window, assets, compact, apply):
+    screen = window.get_screen()
+    resources = ExitStack()
+    previous = ()
+    loading = closed = False
+
+    def ready(stamp, images, logo):
+        nonlocal loading, resources, previous
+        loading = False
+        if closed or stamp != title_art.signature(assets):
+            return
+        previous = stamp
+        with ExitStack() as new:
+            if images:
+                try:
+                    css = menu_theme(images, new)
+                    Gtk.StyleContext.add_provider_for_screen(screen, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+                    new.callback(Gtk.StyleContext.remove_provider_for_screen, screen, css)
+                except (OSError, AttributeError, GLib.Error):
+                    logo = None
+                else:
+                    resources.close()
+                    resources = new.pop_all()
+            if not logo:
+                resources.close()
+            apply(logo)
+
+    def refresh():
+        nonlocal loading
+        if not loading:
+            stamp = title_art.signature(assets)
+            if stamp != previous:
+                def load():
+                    try:
+                        images = title_art.artwork(assets)
+                        logo = title_logo(images["logo"], compact) if images else None
+                    except (OSError, ValueError, KeyError, GLib.Error):
+                        images, logo = {}, None
+                    GLib.idle_add(ready, stamp, images, logo)
+                loading = True
+                Thread(target=load, daemon=True).start()
+        return True
+
+    def stop(*_):
+        nonlocal closed
+        closed = True
+        GLib.source_remove(timer)
+        resources.close()
+
+    timer = GLib.timeout_add_seconds(2, refresh)
+    window.connect("destroy", stop)
+    refresh()
+
+
 def show(root, options, prefs, saved, prepare, launch, window=None):
     if not Gtk.init_check()[0]:
         raise ValueError("A desktop is required for the launcher. Use --check for headless verification.")
@@ -144,7 +268,12 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
         #agency.compact spinbutton { padding: 0; }
         #agency.compact entry { padding: 0 7px; }
     """ % sky).encode())
-    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    gtk = window.get_settings()
+    contrast = "highcontrast" in gtk.get_property("gtk-theme-name").lower()
+    motion = gtk.get_property("gtk-enable-animations")
+    if not contrast:
+        Gtk.StyleContext.add_provider_for_screen(window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        window.connect("destroy", lambda *_: Gtk.StyleContext.remove_provider_for_screen(window.get_screen(), css))
 
     def box(vertical=True, spacing=5 if compact else 10):
         return Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL,
@@ -158,6 +287,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
 
     def button(text, action):
         item = Gtk.Button.new_with_mnemonic(text)
+        item.get_style_context().add_class("action")
         item.connect("clicked", action)
         return item
 
@@ -180,8 +310,15 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
         settings.set_spacing(2)
     # On short screens the Settings and Installation headings replace the masthead.
     heading = home if compact else main
-    heading.add(label("CRACKDOWN", "title"))
-    heading.add(label("THE AGENCY EDITION", "edition"))
+    title_text = label("CRACKDOWN", "title")
+    edition = label("THE AGENCY EDITION", "edition")
+    heading.add(title_text)
+    heading.add(edition)
+    logo = Gtk.Image()
+    logo.set_no_show_all(True)
+    logo.get_accessible().set_name("Crackdown: The Agency Edition")
+    home.add(logo)
+    home.set_name("home")
     stack = Gtk.Stack()
     stack.set_margin_top(0 if compact else 24)
     # A long error should scroll its own page, without stretching the others.
@@ -195,6 +332,9 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     version.set_margin_top(4 if compact else 12)
     version.set_margin_bottom(4 if compact else 12)
     footer.pack_start(version, True, True, 12)
+    tab = label("", "tab")
+    tab.set_no_show_all(True)
+    footer.set_center_widget(tab)
     footer.pack_end(label("LINUX    /    TU6"), False, False, 20)
     for page, key in ((home, "home"), (settings, "settings"), (files, "files"), (mods, "mods")):
         stack.add_named(page, key)
@@ -236,7 +376,8 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
 
     renderer_button = button("", lambda *_: change_renderer(1))
     change_renderer(0)
-    settings.add(renderer_button)
+    if not native_only():
+        settings.add(renderer_button)
     files.add(label("Installation", "edition"))
     report = label("", "detail")
     report.set_line_wrap(True)
@@ -303,7 +444,8 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
                     valid = all(inputs[k] in ("ready", "installed") for k in ASSETS if k != "build")
                     prepare_button.set_sensitive(valid)
                     if not valid:
-                        detail = "Put your disc and one copy of each package in assets, then refresh. TU6 and DLC can be loose files, ZIPs or RARs."
+                        folder = prefs.parent / "assets" if prefs.parent != root else "assets"
+                        detail = f"Put your disc and one copy of each package in {folder}, then refresh. TU6 and DLC can be loose files, ZIPs or RARs."
                     if detail:
                         report.set_text(report.get_text() + "\n" + detail)
                 else:
@@ -323,7 +465,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
                     inputs = setup_backend.scan_assets(root, lambda k, s: GLib.idle_add(report_rows, k, s))
                     built = all(value in ("ready", "installed") for value in inputs.values())
                 else:
-                    built = not native or not backend.is_file() or setup_backend.prepared_build(root)
+                    built = native_only() or not native or not backend.is_file() or setup_backend.prepared_build(root)
                 if built:
                     result = prepare(root, run_options)
                     ready = True
@@ -364,7 +506,8 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
                     skip_intro=skip_intro.get_active(), renderer=selected)
         path = None
         try:
-            with tempfile.NamedTemporaryFile(dir=root, mode="w", delete=False) as file:
+            prefs.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=prefs.parent, mode="w", delete=False) as file:
                 path = file.name
                 json.dump(data, file)
             os.replace(file.name, prefs)
@@ -493,7 +636,9 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
             GLib.idle_add(finished, str(error), False)
 
     checker = root / "payload/check_updates.py"
-    if checker.is_file():
+    if native_only():
+        settings.add(label("Updates via RecompLauncher" if managed() else "Replace the AppImage to update", "detail"))
+    elif checker.is_file():
         update_tag = None
 
         def update_finished(message, ok):
@@ -597,7 +742,8 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     refresh_button = button("_Refresh", open_files)
     files.add(refresh_button)
     files.add(button("_Back", back))
-    stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+    if motion:
+        stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
     stack.set_transition_duration(170)
     last = None
 
@@ -655,5 +801,38 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     window.show_all()
     back()
     window.set_focus_visible(True)
+    if not contrast:
+        def title_page(*_):
+            page = stack.get_visible_child_name()
+            tab.set_text({"home": "Main Menu", "mods": "Mods", "files": "Game Files", "settings": "Settings"}[page])
+            stack.set_name("subpage" if page != "home" else "actions")
+
+        def title_changed(pixels):
+            native = pixels is not None
+            style = view.get_style_context()
+            (style.add_class if native else style.remove_class)("native")
+            title_text.set_visible(not native)
+            edition.set_visible(not native)
+            logo.set_from_pixbuf(pixels)
+            logo.set_visible(native)
+            tab.set_visible(native)
+            main.set_halign(Gtk.Align.CENTER if native else Gtk.Align.START)
+            main.set_margin_start(0 if native else 20 if compact else 46)
+            main.set_margin_top(0 if native else 6 if compact else 30)
+            main.set_margin_bottom(6 if native or compact else 22)
+            stack.set_margin_top(0 if native or compact else 24)
+            stack.set_hhomogeneous(not native)
+            stack.set_size_request(260 if native else 334, -1 if native or compact else 290)
+            home.set_spacing((3 if compact else 5) if native else (5 if compact else 10))
+            status.set_xalign(.5 if native else 0)
+            for item in home.get_children():
+                if isinstance(item, Gtk.Button):
+                    item.set_halign(Gtk.Align.CENTER if native else Gtk.Align.FILL)
+                    item.set_size_request(260 if native else -1, -1)
+                    item.get_child().set_xalign(0 if native else .5)
+
+        title_page()
+        stack.connect("notify::visible-child-name", title_page)
+        watch_title(window, prefs.parent / "assets", compact, title_changed)
     Gtk.main()
     return 0

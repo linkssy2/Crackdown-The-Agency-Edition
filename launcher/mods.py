@@ -16,7 +16,7 @@ import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_updates import RELEASE, release_info
 from dredd import DREDD_RESULTS as FILES, rebuild
-from game_files import PACKS, asset_directory, verify_assets
+from game_files import PACKS, asset_directory, data_root, verify_assets
 from setup_backend import ROOT, exclusive, local, prepared_build, xdvdfs
 
 NAME = "judge-dredd"
@@ -140,7 +140,8 @@ def install(folder, path, assets, report):
 
 
 def manage(root, action, report):
-    mods = local(root / "mods")
+    data = data_root(root)
+    mods = local(data / "mods")
     folder = local(mods / NAME)
     state = inspect(folder)
     if action == "disable" and state == "enabled":
@@ -158,11 +159,11 @@ def manage(root, action, report):
             if state == "repair":
                 return "repair|Mod files are missing or damaged. Reinstall to repair them."
             return "available|Download from GitHub and add Judge Dredd to the Agent roster."
-        install(folder, path, local(asset_directory(root / "assets")), report)
+        install(folder, path, local(asset_directory(data / "assets")), report)
     elif action != "enable":
         return "disabled|Enable Judge Dredd to add him back to the Agent roster."
     else:
-        verify_assets(local(asset_directory(root / "assets")))
+        verify_assets(local(asset_directory(data / "assets")))
     with tempfile.TemporaryDirectory(dir=mods, prefix=".dredd-") as temp:
         flag = Path(temp) / "enabled"
         flag.write_bytes(FLAG)

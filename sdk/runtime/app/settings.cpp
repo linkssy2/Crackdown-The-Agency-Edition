@@ -1,4 +1,4 @@
-// the settings file beside the exe
+// the settings file in the writable game directory
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -10,6 +10,8 @@
 #include <shellapi.h>
 #else
 #include "app/host_window.h"
+#include <cstdlib>
+#include <cstring>
 #include <unistd.h>
 #endif
 
@@ -38,9 +40,10 @@ const char* kModes[] = {"fullscreen", "borderless", "windowed"};
 const char* kRenderers[] = {"d3d11", "d3d12", "vulkan"};  // by Renderer
 bool save_deferred = false, save_pending = false;  // UiLock
 bool launch_renderer = false;
+bool big_picture_override = false;
 std::atomic<float> presentation_aspect{kOriginalAspect};
 
-std::filesystem::path File() { return ExeDir() / kGame.settings; }
+std::filesystem::path File() { return StorageDir() / kGame.settings; }
 
 #ifdef _WIN32
 bool deck_launch = false;
@@ -171,6 +174,7 @@ void ApplyLaunchRenderer(const wchar_t* command_line) {
 
 void Load() {
     launch_renderer = false;
+    big_picture_override = false;
     Settings& s = Get();
     toml::table t;
     try {
@@ -181,6 +185,10 @@ void Load() {
     std::string mode = t["display_mode"].value_or(std::string(kModes[uint32_t(s.display_mode)]));
     for (uint32_t i = 0; i < 3; i++)
         if (mode == kModes[i]) s.display_mode = DisplayMode(i);
+    const auto* ui = std::getenv("RECOMPLAUNCHER_MODE");
+    big_picture_override = s.display_mode == DisplayMode::Windowed && ManagedLaunch() &&
+                           ui && std::string_view(ui) == "bigpicture";
+    if (big_picture_override) s.display_mode = DisplayMode::Borderless;
     s.width = t["width"].value_or(s.width);
     s.height = t["height"].value_or(s.height);
     const auto aspect = t["aspect_ratio"].value_exact<int64_t>().value_or(0);
@@ -191,6 +199,7 @@ void Load() {
     s.render_percent = t["render_percent"].value_or(s.render_percent);
     s.fps_cap = t["fps_cap"].value_or(s.fps_cap);
     s.vsync = t["vsync"].value_or(s.vsync);
+    s.hdr = t["hdr"].value_or(s.hdr);
 #ifdef _WIN32
     std::string renderer = t["renderer"].value_or(std::string(kRenderers[uint32_t(s.renderer)]));
     for (uint32_t i = 0; i < 3; i++)
@@ -230,6 +239,7 @@ toml::table Table() {
                   {"render_percent", int64_t(s.render_percent)},
                   {"fps_cap", int64_t(s.fps_cap)},
                   {"vsync", s.vsync},
+                  {"hdr", s.hdr},
                   {"renderer", kRenderers[uint32_t(s.renderer)]},
                   {"anisotropic_filtering", int64_t(s.aniso)},
                   {"msaa", int64_t(s.msaa)},
@@ -286,6 +296,7 @@ bool Save(std::string* error, bool keep_renderer) {
         auto settings = Table();
         // A launch choice and any automatic fallback are temporary until an explicit Keep.
         if (launch_renderer && !keep_renderer) settings.erase("renderer");
+        if (big_picture_override && Get().display_mode == DisplayMode::Borderless) settings.erase("display_mode");
         merge(merge, contents, settings);
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
         output << contents << '\n';
@@ -300,6 +311,7 @@ bool Save(std::string* error, bool keep_renderer) {
         std::filesystem::rename(temporary, file);
 #endif
         if (keep_renderer) launch_renderer = false;
+        if (Get().display_mode != DisplayMode::Borderless) big_picture_override = false;
         return true;
     } catch (const std::exception& failure) {
         std::error_code ignored;
@@ -404,14 +416,28 @@ float RenderScale(uint32_t guest_height) {
     return ScaleToHeight(guest_height, CachedOutput().height);
 }
 
-#ifdef _WIN32
-float D3D12RenderScale(uint32_t guest_height, Mode swap) {
+float RenderScale(uint32_t guest_height, Mode swap) {
+#ifndef _WIN32
+    // Steam sets the launch flag. Native desktop launches can identify the LCD and OLED models directly.
+    static const bool deck_launch = [] {
+        if (const char* value = std::getenv("SteamDeck")) return std::strcmp(value, "1") == 0;
+        std::string vendor, model;
+        return std::getline(std::ifstream("/sys/class/dmi/id/sys_vendor"), vendor) && vendor == "Valve" &&
+               std::getline(std::ifstream("/sys/class/dmi/id/product_name"), model) &&
+               (model == "Jupiter" || model == "Galileo");
+    }();
+#endif
     const Mode output = CachedOutput();
     // On the handheld panel BlitToSwap fits the 16:9 game into 1280x720.
     if (deck_launch && swap.width == 1280 && swap.height == 800 &&
         output.width == 1280 && output.height == 800 && Widescreen())
         return ScaleToHeight(guest_height, 720);
     return ScaleToHeight(guest_height, output.height);
+}
+
+#ifdef _WIN32
+float D3D12RenderScale(uint32_t guest_height, Mode swap) {
+    return RenderScale(guest_height, swap);
 }
 #endif
 

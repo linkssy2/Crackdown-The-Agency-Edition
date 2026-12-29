@@ -6,6 +6,7 @@
 #include "gpu/ui_textures.h"
 #include "gpu/ui_art.h"
 #include "gpu/d3d11_stacked.h"
+#include "gpu/dxgi_hdr.h"
 #include "gpu/backend_common.h"
 #include "gpu/compiler.h"
 #include "gpu/ext.h"
@@ -404,7 +405,7 @@ struct PassConstants {
     float colour[4] = {};
 };
 
-enum class Pass : uint32_t { Resolve, ResolveMs, ResolveFilter, Blit, ClearDepth, Display, Count };
+enum class Pass : uint32_t { Resolve, ResolveMs, ResolveFilter, Blit, ClearDepth, Display, Hdr, Count };
 
 // Summarize each second of rendering in diagnostic sessions.
 struct Perf {
@@ -559,7 +560,8 @@ private:
                  const RECT& scissor);
     void RunPass(Pass p, ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* src, const PassConstants& c,
                  const D3D11_VIEWPORT& vp, const RECT& scissor);
-    void ResizeSwap();
+    bool SetSwapBuffers(uint32_t w, uint32_t h, bool initial);
+    bool ResizeSwap();
     void BlitToSwap(ID3D11ShaderResourceView* src, uint32_t swizzle, uint32_t w, uint32_t h);
     std::unordered_map<uint64_t, ComPtr<ID3D11ShaderResourceView>> ui_textures_;
     void RenderUi();
@@ -591,6 +593,12 @@ private:
     std::shared_ptr<latency::FrameFence> latency_fence_;
     ComPtr<IDXGISwapChain1> swap_;
     ComPtr<ID3D11RenderTargetView> bb_rtv_;
+    dxgi_hdr::Output hdr_;
+    struct HdrLayer {
+        ComPtr<ID3D11RenderTargetView> target;
+        ComPtr<ID3D11ShaderResourceView> view;
+    };
+    HdrLayer hdr_game_, hdr_ui_;
     ComPtr<ID3D11Query> frame_done_[kFrames];
     bool frame_issued_[kFrames] = {};
     bool started_ = false;  // Init went through
@@ -826,9 +834,37 @@ bool D3D11Backend::CreateSwapChain() {
         return false;
     }
     factory_->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
-    ComPtr<ID3D11Texture2D> bb;
-    swap_->GetBuffer(0, IID_PPV_ARGS(&bb));
-    dev_->CreateRenderTargetView(bb.Get(), nullptr, &bb_rtv_);
+    hdr_.requested = app::Get().hdr;
+    return SetSwapBuffers(swap_w_, swap_h_, true);
+}
+
+bool D3D11Backend::SetSwapBuffers(uint32_t w, uint32_t h, bool initial) {
+    const auto release = [&] { hdr_game_ = {}; hdr_ui_ = {}; };
+    const auto prepare = [&] {
+        if (!EnsurePass(Pass::Hdr)) return false;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = w;
+        desc.Height = h;
+        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Format = kSwapFormat;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        for (auto* layer : {&hdr_game_, &hdr_ui_}) {
+            ComPtr<ID3D11Texture2D> texture;
+            if (FAILED(dev_->CreateTexture2D(&desc, nullptr, &texture)) ||
+                FAILED(dev_->CreateRenderTargetView(texture.Get(), nullptr, &layer->target)) ||
+                FAILED(dev_->CreateShaderResourceView(texture.Get(), nullptr, &layer->view))) return false;
+        }
+        return true;
+    };
+    const auto acquire = [&] {
+        ComPtr<ID3D11Texture2D> bb;
+        return SUCCEEDED(swap_->GetBuffer(0, IID_PPV_ARGS(&bb))) &&
+               SUCCEEDED(dev_->CreateRenderTargetView(bb.Get(), nullptr, &bb_rtv_));
+    };
+    if (!hdr_.Configure(swap_.Get(), static_cast<HWND>(app::Window()), w, h,
+                        tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0, initial, kSwapFormat, prepare, acquire, release))
+        return false;
+    if (initial && hdr_.requested) LOGR("D3D11: HDR requested, presenting %s", hdr_.active ? "scRGB" : "SDR");
     return true;
 }
 
@@ -1306,7 +1342,8 @@ bool D3D11Backend::EnsurePass(Pass p) {
         if (!CompileHlsl(defs + "#define vs main\n" + kPassHlsl, L"vs_5_0", code, ShaderTarget::Dxbc)) return false;
         if (FAILED(dev_->CreateVertexShader(code.data(), code.size(), nullptr, &pass_vs_))) return false;
     }
-    std::string ps = defs + "#define " + kEntries[size_t(p)] + " main\n" + kPassHlsl;
+    std::string ps = p == Pass::Hdr ? "#define composite main\n" + dxgi_hdr::Shader()
+                                   : defs + "#define " + kEntries[size_t(p)] + " main\n" + kPassHlsl;
     if (!CompileHlsl(ps, L"ps_5_0", code, ShaderTarget::Dxbc)) return false;
     return SUCCEEDED(dev_->CreatePixelShader(code.data(), code.size(), nullptr, &pass_ps_[size_t(p)]));
 }
@@ -1341,11 +1378,13 @@ void D3D11Backend::RunPass(Pass p, ID3D11RenderTargetView* rtv, ID3D11ShaderReso
     // the target first: a source still bound as one would be dropped from the shader
     ctx_->OMSetRenderTargets(1, &rtv, nullptr);
     SetPass(p, src, c, vp, scissor);
+    if (p == Pass::Hdr) ctx_->PSSetShaderResources(1, 1, hdr_ui_.view.GetAddressOf());
     ctx_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     ctx_->OMSetDepthStencilState(pass_depth_[0].Get(), 0);
     ctx_->Draw(4, 0);
     ID3D11ShaderResourceView* none = nullptr;
     ctx_->PSSetShaderResources(0, 1, &none);
+    if (p == Pass::Hdr) ctx_->PSSetShaderResources(1, 1, &none);
     Unbind();
 }
 
@@ -2422,23 +2461,21 @@ void D3D11Backend::CopyResolve(Target& src, Resolved& dst, const ResolveArgs& r)
 
 // Present
 
-void D3D11Backend::ResizeSwap() {
+bool D3D11Backend::ResizeSwap() {
     HWND hwnd = static_cast<HWND>(app::Window());
     RECT rc;
     GetClientRect(hwnd, &rc);
     uint32_t w = std::max<LONG>(rc.right - rc.left, 1);
     uint32_t h = std::max<LONG>(rc.bottom - rc.top, 1);
-    if (w == swap_w_ && h == swap_h_) return;
+    if (w == swap_w_ && h == swap_h_ && !hdr_.Changed(hwnd)) return true;
     ctx_->OMSetRenderTargets(0, nullptr, nullptr);
     bb_rtv_.Reset();
     ctx_->Flush();
-    swap_->ResizeBuffers(kFrames, w, h, kSwapFormat, tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
-    ComPtr<ID3D11Texture2D> bb;
-    swap_->GetBuffer(0, IID_PPV_ARGS(&bb));
-    dev_->CreateRenderTargetView(bb.Get(), nullptr, &bb_rtv_);
+    if (!SetSwapBuffers(w, h, false)) return false;
     swap_w_ = w;
     swap_h_ = h;
     Unbind();
+    return true;
 }
 
 void D3D11Backend::BlitToSwap(ID3D11ShaderResourceView* src, uint32_t swizzle, uint32_t w, uint32_t h) {
@@ -2450,7 +2487,7 @@ void D3D11Backend::BlitToSwap(ID3D11ShaderResourceView* src, uint32_t swizzle, u
     RECT sc{0, 0, LONG(swap_w_), LONG(swap_h_)};
     const auto frame = presentation_.Frame(float(swap_w_), float(swap_h_), sc);
     D3D11_VIEWPORT vp{frame.x, frame.y, frame.width, frame.height, 0, 1};
-    RunPass(Pass::Display, bb_rtv_.Get(), src, c, vp, sc);
+    RunPass(Pass::Display, hdr_.active ? hdr_game_.target.Get() : bb_rtv_.Get(), src, c, vp, sc);
 }
 
 uint64_t D3D11Backend::MakeUiTexture(uint32_t width, uint32_t height, const uint8_t* rgba) {
@@ -2480,7 +2517,12 @@ void D3D11Backend::RenderUi() {
     if (app::kGame.ui) app::kGame.ui(fps_);
     ImGui::Render();
     EndUiTextures(ImGui::GetDrawData());
-    ctx_->OMSetRenderTargets(1, bb_rtv_.GetAddressOf(), nullptr);
+    auto* target = hdr_.active ? hdr_ui_.target.Get() : bb_rtv_.Get();
+    if (hdr_.active) {
+        constexpr float clear[4] = {};
+        ctx_->ClearRenderTargetView(target, clear);
+    }
+    ctx_->OMSetRenderTargets(1, &target, nullptr);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     Unbind();
 }
@@ -2488,7 +2530,7 @@ void D3D11Backend::RenderUi() {
 // the frame and the UI into the back buffer, then shown
 void D3D11Backend::ShowFrame(const xenos::TextureFetch& t) {
     float black[4] = {0, 0, 0, 1};
-    ctx_->ClearRenderTargetView(bb_rtv_.Get(), black);
+    ctx_->ClearRenderTargetView(hdr_.active ? hdr_game_.target.Get() : bb_rtv_.Get(), black);
     auto resolved = resolved_.find(ResolvedKey(t.base, 0));
     if (resolved != resolved_.end() && resolved->second.srv) {
         Resolved& r = resolved->second;
@@ -2506,8 +2548,14 @@ void D3D11Backend::ShowFrame(const xenos::TextureFetch& t) {
         BlitToSwap(tex->views[0].Get(), Swizzle(t), t.width, t.height);
     }
     RenderUi();
+    if (hdr_.active) {
+        D3D11_VIEWPORT vp{0, 0, float(swap_w_), float(swap_h_), 0, 1};
+        RECT sc{0, 0, LONG(swap_w_), LONG(swap_h_)};
+        RunPass(Pass::Hdr, bb_rtv_.Get(), hdr_game_.view.Get(), {}, vp, sc);
+    }
     bool vsync = app::Get().vsync;
     HRESULT hr = swap_->Present(vsync ? 1 : 0, !vsync && tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    if (FAILED(hr) && hdr_.active) hdr_.requested = false;
     if (FAILED(hr) && !std::exchange(present_failed_, true)) {
         uint32_t why = uint32_t(dev_->GetDeviceRemovedReason());
         LOGE("D3D11: present failed %08X, device removed for %08X", uint32_t(hr), why);
@@ -2524,7 +2572,11 @@ void D3D11Backend::Present(const uint32_t front[6]) {
     } else if (g_capture.exchange(false)) {
         StartCapture();
     }
-    ResizeSwap();
+    if (!ResizeSwap()) {
+        LOGE("D3D11: could not restore swap buffers");
+        lost_ = true;
+        return;
+    }
     Unmap();
     ShowFrame(t);
     uint32_t f = uint32_t(frame_ % kFrames);
@@ -2584,7 +2636,7 @@ void D3D11Backend::ApplySettings() {
 void D3D11Backend::StartCapture() {
     // without XEX_CAPTURE_DIR, beside the exe
     std::filesystem::path root = diag::CaptureDir();
-    if (root.empty()) root = app::ExeDir() / "captures";
+    if (root.empty()) root = app::StorageDir() / "captures";
     cap_dir_ = root / ("frame_" + std::to_string(presents_));
     std::error_code ec;
     std::filesystem::create_directories(cap_dir_, ec);

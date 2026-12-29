@@ -100,7 +100,7 @@ def allowed(name, windows):
         r"licenses/(.+/)?(LICENSE(-LLVM|-MS|-MIT)?(\.txt|\.md|\.MIT)?|[\w-]+\.copyright|"
         r"(Apache-2\.0|MIT|LLVM-LICENSE|FFmpeg-LICENSE|Xenia|BLOODIER_EDITION_LICENSE)\.txt|sdk_license\.rtf|"
         r"OFL\.txt|README\.md|INTEGRATION_CREDITS\.md|sdk_third_party_notices\.rtf|THIRD_PARTY\.txt|COPYING\.LGPLv2\.1)|"
-        r"payload/((mods|dredd|game_files|setup_backend|rar_reader|disc_import|check_updates|incremental|build_game|overlays|build_native_options|"
+        r"payload/((mods|dredd|game_files|setup_backend|rar_reader|disc_import|title_art|check_updates|incremental|build_game|overlays|build_native_options|"
         r"build_tu6_options|prepare_traffic_lod|extract_xdvdfs)\.py|(release|native_menu_sources|disc-manifest)\.json|"
         r"xui_format/(LICENSE|(__init__|edit|schema|xus|xur|xzp)\.py))|"
         r"compiler/(config/([a-z0-9_]+\.toml|game\.overrides)|include/(cpu/ppc_(context|ops|vmx)\.h|exports\.h|"
@@ -121,7 +121,7 @@ def audit(path, banned, art):
     notice = ("support/" if windows else "") + "licenses/libarchive/LICENSE.txt"
     required = {"recomplauncher.json", "assets/SETUP.txt", payload + "disc-manifest.json",
                 reader, notice, payload + "rar_reader.py",
-                payload + "setup_backend.py", payload + "overlays.py", payload + "build_game.py"}
+                payload + "setup_backend.py", payload + "overlays.py", payload + "build_game.py", payload + "title_art.py"}
     required |= WIN_APPS if windows else LINUX_APPS | {"linux/agency.png", "linux/skyline.svg"}
     required |= {"mods/Read me.txt", payload + "mods.py", payload + "dredd.py"}
     if not windows:

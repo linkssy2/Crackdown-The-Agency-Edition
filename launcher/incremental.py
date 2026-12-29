@@ -515,7 +515,9 @@ def main():
     actions.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--wait-pid", type=int, default=0)
     args = parser.parse_args()
-    require(os.environ.get("RECOMPLAUNCHER") != "1", "RecompLauncher manages updates for this installation.")
+    require(os.environ.get("RECOMPLAUNCHER") != "1" and not os.environ.get("RECOMPLAUNCHER_DATA"),
+            "RecompLauncher manages updates for this installation.")
+    require(os.environ.get("CRACKDOWN_APPIMAGE") != "1", "Replace the AppImage to update Crackdown.")
     require(HERE.name in ("payload", "Crackdown-Update"), "Run this in an extracted standalone package.")
     sys.path.insert(0, str(local(ROOT, PAYLOAD)))
     from setup_backend import exclusive

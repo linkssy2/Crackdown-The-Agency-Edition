@@ -2,11 +2,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -61,6 +63,7 @@ struct Settings {
     uint32_t render_percent = 100;   // of the output height
     uint32_t fps_cap = kFpsCapRefresh;  // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
     bool vsync = true;
+    bool hdr = false;
     Renderer renderer = DefaultRenderer();  // one that fails to start, or loses the GPU, gives way to the others
     uint32_t aniso = 0;              // forced on every texture in place of the game's, 0 off
     uint32_t msaa = 0;               // samples of the title's multisampled targets, 0 off
@@ -96,6 +99,7 @@ Mode Desktop();
 Mode Output();
 Mode CachedOutput();  // Output for every frame: looked up again only when the setting or the window's monitor changes
 float RenderScale(uint32_t guest_height);
+float RenderScale(uint32_t guest_height, Mode swap);
 #ifdef _WIN32
 float D3D12RenderScale(uint32_t guest_height, Mode swap);
 #endif
@@ -122,6 +126,32 @@ inline Viewport GuestViewport(float width, float height) {
 }
 
 std::filesystem::path ExeDir();
+// The launcher supplies an existing absolute directory. Keep programs and compiler inputs beside the host.
+inline const std::filesystem::path& StorageOverride() {
+    static const auto path = [] {
+#ifdef _WIN32
+        const auto* value = _wgetenv(L"RECOMPLAUNCHER_DATA");
+#else
+        const auto* value = std::getenv("RECOMPLAUNCHER_DATA");
+        if (!value || !*value) value = std::getenv("CRACKDOWN_DATA");
+#endif
+        return value && *value ? std::filesystem::path(value).lexically_normal() : std::filesystem::path{};
+    }();
+    return path;
+}
+inline bool StorageValid() {
+    const auto& path = StorageOverride();
+    std::error_code ec;
+    return path.empty() || (path.is_absolute() && path != path.root_path() && std::filesystem::is_directory(path, ec));
+}
+inline std::filesystem::path StorageDir() {
+    const auto& path = StorageOverride();
+    return path.empty() ? ExeDir() : path;
+}
+inline bool ManagedLaunch() {
+    const char* value = std::getenv("RECOMPLAUNCHER");
+    return value && std::string_view(value) == "1";
+}
 // the game in assets (game_files.cpp): its folder and this executable's xex, from the extracted files or a disc
 // image (.iso), which it mounts as game:; false after telling the player what is missing
 struct GameFiles {

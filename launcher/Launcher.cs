@@ -20,9 +20,9 @@ using WpfPath = System.Windows.Shapes.Path;
 
 namespace PacificCity
 {
-    internal sealed class Launcher
+    internal sealed partial class Launcher
     {
-        readonly string root, game, preferences;
+        readonly string root, data, game, preferences;
         readonly bool portable;
         internal readonly Window Window;
         readonly Button play;
@@ -50,8 +50,16 @@ namespace PacificCity
         internal Launcher(string basePath)
         {
             root = basePath;
-            game = Runtime.GameDirectory(root);
+            string managed = Runtime.ManagedData(root);
+            data = managed ?? root;
+            game = managed ?? Runtime.GameDirectory(root);
             portable = Runtime.Portable(root);
+            if (portable && managed != null)
+            {
+                // Skip Easy Setup opens this UI before the manager has copied any inputs.
+                Directory.CreateDirectory(Path.Combine(data, "assets"));
+                Directory.CreateDirectory(Path.Combine(data, "mods"));
+            }
             preferences = Runtime.PreferencesPath(root);
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("PacificCity.MainWindow"))
                 Window = (Window)XamlReader.Load(stream);
@@ -100,8 +108,16 @@ namespace PacificCity
                 Key("Refresh").Width = 252;
                 Key("Prepare").Visibility = Visibility.Visible;
                 Key("Prepare").Click += delegate { PrepareFiles(); };
-                Key("CheckUpdates").Visibility = Visibility.Visible;
-                Key("CheckUpdates").Click += delegate { CheckUpdates(); };
+                if (!Runtime.Managed)
+                {
+                    Key("CheckUpdates").Visibility = Visibility.Visible;
+                    Key("CheckUpdates").Click += delegate { CheckUpdates(); };
+                }
+                else
+                {
+                    Key("CheckUpdates").IsEnabled = false;
+                    Find<TextBlock>("ManagedUpdates").Visibility = Visibility.Visible;
+                }
                 Key("ModAction").Click += delegate { ManageMod(modAction); };
             }
             Key("Folder").Click += delegate { Open(FolderPath()); };
@@ -133,6 +149,7 @@ namespace PacificCity
                 if (started) return;
                 started = true;
                 watch.Start();
+                RefreshTitle();
                 UpdateMotion();
                 (play.IsEnabled ? play : Key("Files")).Focus();
             };
@@ -262,6 +279,7 @@ namespace PacificCity
 
         void EnvironmentChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
+            if (e.PropertyName == "HighContrast") RefreshTitle();
             if (e.PropertyName == "ClientAreaAnimation" || e.PropertyName == "HighContrast") UpdateMotion();
         }
 
@@ -350,6 +368,7 @@ namespace PacificCity
                 Find<FrameworkElement>(key+"Page").Visibility = key == page ? Visibility.Visible : Visibility.Collapsed;
             var old = current;
             current = page;
+            Find<TextBlock>("GameTab").Text = main ? "Main Menu" : Key(page).Content.ToString();
             if (main)
             {
                 home.UpdateLayout();
@@ -371,6 +390,7 @@ namespace PacificCity
 
         void Poll()
         {
+            RefreshTitle();
             if (loading || checking || modOperation != null) return;
             bool active = Runtime.IsRunning();
             if (active == running) return;
@@ -381,8 +401,8 @@ namespace PacificCity
 
         string FolderPath()
         {
-            if (portable && current == "Mods") return Path.Combine(root, "mods");
-            return portable && (current == "Files" || NeedsInstall) ? Path.Combine(root, "assets") : game;
+            if (portable && current == "Mods") return Path.Combine(data, "mods");
+            return portable && (current == "Files" || NeedsInstall) ? Path.Combine(data, "assets") : game;
         }
 
         void ShowStatus()
@@ -523,7 +543,7 @@ namespace PacificCity
             catch (Exception e) { Error("Could not prepare game files.", e); }
             finally
             {
-                if (trace) log = Path.Combine(root, @"launcher\logs\prepare.log");
+                if (trace) log = Path.Combine(data, @"launcher\logs\prepare.log");
                 loading = false;
                 if (finished && current == "Files") Navigate("Home");
                 CheckFiles();
@@ -603,7 +623,7 @@ namespace PacificCity
         async void CheckUpdates()
         {
             var button = Key("CheckUpdates");
-            if (!button.IsEnabled) return;
+            if (Runtime.Managed || !button.IsEnabled) return;
             var result = Find<TextBox>("UpdateResult");
             button.IsEnabled = false;
             result.Visibility = Visibility.Visible;

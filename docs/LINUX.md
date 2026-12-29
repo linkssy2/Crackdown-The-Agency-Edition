@@ -4,26 +4,25 @@ This x86-64 Linux build uses Vulkan. Setup needs your own disc, Title Update 6, 
 
 ## Start the game
 
-1. Extract the archive to a writable native Linux filesystem such as ext4 with execute permission. Setup uses an atomic rename that prevents overwriting existing files. In WSL, use your Linux home directory. Setup failed on a Windows drive mounted under `/mnt/`. Open the extracted folder and run `sha256sum -c support/SHA256SUMS`.
-2. Put your disc image or extracted disc folder in `assets/`, outside the archives. Add TU6 and both DLC packs in any mix of loose files, ZIPs and RARs. Archives must be unencrypted and single-volume. The bundled reader supports non-solid RAR4 and RAR5. Package files can be in subfolders inside each archive. An existing extracted `assets` tree next to the package also works. See `RECOMPLAUNCHER.md` for file names.
-3. Run `./Crackdown.sh` and choose **Install**. Check the disc and all three packages, then select **Prepare from assets**. After translation and compilation, **Install** becomes **Play**. For headless setup run `./linux/recomplauncher.sh prepare`. Keep `assets/.installed` and the readiness marker after setup.
-4. Choose **Play**. To verify files from a terminal run `./Crackdown.sh --check`. To start directly run `./Crackdown.sh --play --instance 7`.
+1. Make the AppImage executable and run it. Its default data directory is `~/.local/share/Crackdown`. RecompLauncher uses its own managed data directory. The launcher reads the original menus from a supported ISO or extracted disc in the active `assets/` folder, or from the installed files. Setup remains available without the artwork.
+2. Put your disc ISO or extracted folder, TU6 and both DLC packs in the data directory's `assets/` folder. Choose **Install → Prepare from assets**. Alternatively use RecompLauncher Easy Setup to select the four inputs directly.
+3. Choose **Play**. To play directly pass `--play` to the AppImage. For headless installation use `prepare`.
+
+### Moving from Linux 0.1.7
+
+The 0.1.7 Linux updater expects a tarball. Download the AppImage manually. Close the game and keep the old folder as a backup. The standalone AppImage stores data in `$XDG_DATA_HOME/Crackdown` or, by default, `~/.local/share/Crackdown`.
+
+1. Create the new data directory on a writable native Linux filesystem. Copy your old `assets/.installed` into its `assets/` directory, including the leading dot. If you used a separate disc folder, select it again during setup.
+2. Copy your `hdd` and numbered `hdd2` through `hdd8` folders, `settings.toml`, `linux-launcher.json` and any installed `mods/` into the data directory. Copy only what exists and back up any conflicts first.
+3. Make the AppImage executable and open it. Run **Prepare from assets** once to rebuild the matching game module. Verify your profile and progress before removing the old installation. Future manual updates can replace the AppImage while retaining the data directory.
 
 To add Judge Dredd on native Vulkan, finish setup with both packs, close the game and choose **Mods → Download and install**. Choose the last Agent in Campaign. Select a standard Agent before disabling the mod. Proton uses its own copy of the mod, installed through the Windows launcher. Keep the mod ZIP out of `assets/`.
 
 ## Steam Deck and controllers
 
-For a Steam shortcut, select `Crackdown.sh` and leave Steam's forced compatibility tool off. Add `--play` to use the launcher's saved renderer directly. **Vulkan (native)** is the default. At 1280×800 the native game centers its 16:9 image with a 40-pixel border above and below it.
+For a Steam shortcut, select the AppImage and leave Steam's forced compatibility tool off. Add `--play` to use the launcher's saved renderer directly. **Vulkan (native)** is the default. At 1280×800 the native game centers its 16:9 image with a 40-pixel border above and below it.
 
-### Direct3D 11 and 12 via Proton (experimental)
-
-1. Finish native setup first. Extract the matching Windows ZIP and put its package folder inside this Linux folder as `windows`. Check that `windows/game/Crackdown.exe` and `windows/support/payload/python/python.exe` exist. The Windows helper can read a prepared `assets/.installed` here. It builds a separate Windows module on first play. For an existing separate Windows installation with its own assets, set `CRACKDOWN_WINDOWS_ROOT` to its full path.
-2. Install [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) and a [Proton](https://github.com/ValveSoftware/Proton) compatibility tool. The launcher looks for `umu-run` on PATH and Proton under Steam. Set `UMU_RUN` to the full executable path and `PROTONPATH` to the Proton directory if needed. The prefix lives in `.proton-prefix` in this Linux folder.
-3. In **Settings → Renderer**, use left or right to choose **Direct3D 11 (Proton)** or **Direct3D 12 (Proton)**. Choose **Apply and return**, then **Play**. Check **Options → Graphics → page 3** for the renderer that started. Windows may fall back if your selection is unavailable.
-
-The launcher passes `--deck` to the Windows game automatically. With both output and window set to 1280×800, Direct3D 12 uses the visible 1280×720 picture as the basis for your **Render scale** percentage.
-
-**Saves and settings are separate.** Both Direct3D modes use the Windows package's `game/hdd*` and `game/settings.toml`. Switch back to Vulkan to resume native saves. To start with a different choice once, use `--play --renderer vulkan`, `--play --renderer d3d11` or `--play --renderer d3d12`. A Proton `--dry-run` checks the local launcher dependencies and prints the command. Windows verifies game files on Play. To use Steam's own Proton shortcut with only the Windows package, see `RECOMPLAUNCHER.md`. Physical Deck gameplay is unverified.
+The AppImage and RecompLauncher use native Vulkan. Direct3D requires a separate Windows installation under Proton. Its settings and saves are separate.
 
 ### Controls
 
@@ -41,8 +40,8 @@ Use an x86-64-v2 CPU, glibc 2.35 or compatible, a C++ runtime compatible with GC
 
 ## Portable data
 
-Each instance has separate local saves in `hdd`, `hdd2` through `hdd8` beside the Linux binary. Instance 7 starts a separate Linux profile. The launcher does not import Windows saves or settings. The local graphics and controls file is `settings.toml`. Keep your save folders when updating. Use a private writable location because first launch also builds caches and extracts owned content.
+Each instance has separate local saves in `hdd`, `hdd2` through `hdd8` in the data directory. Instance 7 starts a separate Linux profile. The launcher does not import Windows saves or settings. The local graphics and controls file is `settings.toml`. Keep your save folders when updating. Use a private writable location because first launch also builds caches and extracts owned content.
 
-The native Linux renderer is Vulkan. Native Vulkan supports HD UI, shadow resolution and city shader preparation. Worker vertex reuse stays off. Logs are off by default. Choose **Settings → Save logs for next setup or game only → Apply and return** to record one session. Native setup uses `launcher/logs/prepare.log`. Game sessions save Vulkan frame times, FPS and upload statistics in `logs/` beside the active executable. The terminal equivalent for gameplay is `./Crackdown.sh --diagnostic --play`. Keep diagnostic logs private. If native startup fails, run `ldd ./Crackdown` to check shared libraries, `vulkaninfo --summary` to check the active graphics device and `./Crackdown --check` to verify the game module loader.
+The native Linux renderer is Vulkan. Native Vulkan supports HD UI, shadow resolution and city shader preparation. Worker vertex reuse stays off. Logs are off by default. Choose **Settings → Save logs for next setup or game only → Apply and return** to record one session. Native setup uses `launcher/logs/prepare.log`. Game sessions save Vulkan frame times, FPS and upload statistics in `logs/` in the data directory. The terminal equivalent for gameplay is the AppImage with `--diagnostic --play`. Keep diagnostic logs private. For startup problems, check the active device with `vulkaninfo --summary` and run the AppImage with `--check`.
 
 The automated checks cover native startup with software Vulkan and synthetic audio. Hardware performance, full campaign play, physical surround sound and network play need separate testing.

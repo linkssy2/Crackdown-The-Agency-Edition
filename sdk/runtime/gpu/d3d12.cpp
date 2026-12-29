@@ -31,7 +31,7 @@
 #include "gpu/texturedumper.h"
 #include "gpu/xenos_format.h"
 
-#include <dxgi1_6.h>
+#include "gpu/dxgi_hdr.h"
 
 #include <algorithm>
 #include <array>
@@ -146,6 +146,7 @@ constexpr uint32_t kEdramTiles = 2048;
 constexpr uint32_t kTileRows = 16;  // samples per EDRAM tile column
 constexpr DXGI_FORMAT kSwapFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
 constexpr uint32_t kNullRtv = kRtvCount + kFrames;  // a target slot between bound ones, written nowhere
+constexpr uint32_t kHdrGameRtv = kNullRtv + 1, kHdrUiRtv = kNullRtv + 2;
 constexpr DXGI_FORMAT kNullRtvFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 
 enum : uint32_t {
@@ -1610,7 +1611,8 @@ private:
     void FillKeyStates(const State& s, float scale, PipelineKey& k) const;
 
     // present
-    void ResizeSwap();
+    bool SetSwapBuffers(uint32_t w, uint32_t h, bool initial);
+    bool ResizeSwap();
     void BlitToSwap(ID3D12Resource* src, D3D12_RESOURCE_STATES& state, DXGI_FORMAT fmt, UINT mapping, uint32_t w,
                     uint32_t h);
     void RetireUiTextures();
@@ -1688,6 +1690,9 @@ private:
     ComPtr<ID3D12CommandQueue> queue_;
     ComPtr<IDXGISwapChain3> swap_;
     ComPtr<ID3D12Resource> bb_[kFrames];
+    dxgi_hdr::Output hdr_;
+    ComPtr<ID3D12Resource> hdr_layers_[2];
+    ID3D12PipelineState* hdr_pipeline_ = nullptr;  // owned by pass_pipelines_
     ComPtr<ID3D12DescriptorHeap> view_heap_, sampler_heap_, rtv_heap_, dsv_heap_, ui_heap_;
     struct UiTexture { ComPtr<ID3D12Resource> resource; uint32_t slot; uint64_t bytes; };
     std::unordered_map<uint64_t, UiTexture> ui_textures_;
@@ -2116,7 +2121,7 @@ void D3D12Backend::AdvanceBatchCopies() {
     fast_quads_ = on && compare_quads_;
     decode_ahead_ = on && compare_ahead_;
     if (submissions_ && !measure_copies_) {
-        const auto file = app::ExeDir() / "logs" / ("submissions-" + std::to_string(utc) + ".bin");
+        const auto file = app::StorageDir() / "logs" / ("submissions-" + std::to_string(utc) + ".bin");
         std::ofstream out(file, std::ios::binary);
         out.write(reinterpret_cast<const char*>(submissions_.get()), submission_count_ * sizeof(submissions_[0]));
         out.close();
@@ -2347,6 +2352,7 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     if (!CreateDevice() || !CreateSwapChain()) return false;
     if (!CreateHeaps()) return false;
     if (!CreateRootSignature()) return false;
+    if (!SetSwapBuffers(swap_w_, swap_h_, true)) return false;
     CreateFrames();
     const char* ready = std::getenv("XEX_READY_UPLOAD_CHUNKS");
     const char* write_back = std::getenv("XEX_UPLOAD_WRITE_BACK");
@@ -2390,7 +2396,7 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
         const auto start = std::chrono::steady_clock::now();
         size_t learned = 0;
         try {
-            variant_warmup_.Open(app::ExeDir() / "cache" / "d3d12-variants-v1.bin");
+            variant_warmup_.Open(app::StorageDir() / "cache" / "d3d12-variants-v1.bin");
             learned = variant_warmup_.Count();
             if (combined_renderer_ && !compact_shader_io_ && !g_extension && !g_shader_hooks &&
                 app::kGame.seed_shader_variants)
@@ -2510,8 +2516,42 @@ bool D3D12Backend::CreateSwapChain() {
         return false;
     }
     factory_->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
-    sc1.As(&swap_);
-    for (int i = 0; i < kFrames; i++) swap_->GetBuffer(i, IID_PPV_ARGS(&bb_[i]));
+    if (FAILED(sc1.As(&swap_))) return false;
+    hdr_.requested = app::Get().hdr;
+    return true;
+}
+
+bool D3D12Backend::SetSwapBuffers(uint32_t w, uint32_t h, bool initial) {
+    const auto release = [&] { for (auto& layer : hdr_layers_) layer.Reset(); };
+    const auto prepare = [&] {
+        hdr_pipeline_ = EnsurePassPipeline(dxgi_hdr::Shader(), "composite", dxgi_hdr::kFormat, -1);
+        if (!hdr_pipeline_) return false;
+        D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
+        auto desc = TextureDesc(kSwapFormat, w, h);
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        for (uint32_t i = 0; i < 2; ++i) {
+            D3D12_CLEAR_VALUE clear{kSwapFormat};
+            clear.Color[3] = i == 0 ? 1.f : 0.f;
+            if (FAILED(dev_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, IID_PPV_ARGS(&hdr_layers_[i])))) return false;
+            dev_->CreateRenderTargetView(hdr_layers_[i].Get(), nullptr, Rtv(kHdrGameRtv + i));
+        }
+        return true;
+    };
+    const auto acquire = [&] {
+        for (int i = 0; i < kFrames; ++i) {
+            if (FAILED(swap_->GetBuffer(i, IID_PPV_ARGS(&bb_[i])))) {
+                for (auto& b : bb_) b.Reset();
+                return false;
+            }
+            dev_->CreateRenderTargetView(bb_[i].Get(), nullptr, Rtv(kRtvCount + i));
+        }
+        return true;
+    };
+    if (!hdr_.Configure(swap_.Get(), static_cast<HWND>(app::Window()), w, h,
+                        tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0, initial, kSwapFormat, prepare, acquire, release))
+        return false;
+    if (initial && hdr_.requested) LOGR("D3D12: HDR requested, presenting %s", hdr_.active ? "scRGB" : "SDR");
     return true;
 }
 
@@ -2544,7 +2584,7 @@ bool D3D12Backend::CreateHeaps() {
         D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
         for (uint32_t i = 0; i < kSamplerCount; i++) dev_->CreateSampler(&fill, {cpu.ptr + SIZE_T(i) * sampler_inc_});
     }
-    rtv_inc_ = make(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kNullRtv + 1, false, rtv_heap_);
+    rtv_inc_ = make(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, (hdr_.requested ? kHdrUiRtv : kNullRtv) + 1, false, rtv_heap_);
     dsv_inc_ = make(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvCount, false, dsv_heap_);
     if (!rtv_inc_ || !dsv_inc_ ||
         !make(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kUiTextures, true, ui_heap_) ||
@@ -2564,7 +2604,6 @@ bool D3D12Backend::CreateHeaps() {
     for (uint32_t i = 0; i < kPsTextures; i++) dev_->CreateShaderResourceView(nullptr, &nv, CopyView(i));
     for (uint32_t i = kRtvCount; i-- > 0;) free_rtv_.push_back(i);
     for (uint32_t i = kDsvCount; i-- > 0;) free_dsv_.push_back(i);
-    for (int i = 0; i < kFrames; i++) dev_->CreateRenderTargetView(bb_[i].Get(), nullptr, Rtv(kRtvCount + i));
     D3D12_RENDER_TARGET_VIEW_DESC null{};
     null.Format = kNullRtvFormat;
     null.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
@@ -2725,7 +2764,7 @@ void D3D12Backend::RetireGpuTiming() {
     }
 }
 
-std::filesystem::path PipelineCachePath() { return app::ExeDir() / "cache" / "pipelines.bin"; }
+std::filesystem::path PipelineCachePath() { return app::StorageDir() / "cache" / "pipelines.bin"; }
 
 std::vector<char> ReadWhole(const std::filesystem::path& path) {
     std::ifstream f(path, std::ios::binary | std::ios::ate);
@@ -7230,22 +7269,19 @@ bool D3D12Backend::CopyResolve(Target& src, Resolved& dst, const ResolveArgs& r,
 
 // Present
 
-void D3D12Backend::ResizeSwap() {
+bool D3D12Backend::ResizeSwap() {
     HWND hwnd = static_cast<HWND>(app::Window());
     RECT rc;
     GetClientRect(hwnd, &rc);
     uint32_t w = std::max<LONG>(rc.right - rc.left, 1);
     uint32_t h = std::max<LONG>(rc.bottom - rc.top, 1);
-    if (w == swap_w_ && h == swap_h_) return;
+    if (w == swap_w_ && h == swap_h_ && !hdr_.Changed(hwnd)) return true;
     Submit(true);
     for (auto& b : bb_) b.Reset();
-    swap_->ResizeBuffers(kFrames, w, h, kSwapFormat, tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
-    for (int i = 0; i < kFrames; i++) {
-        swap_->GetBuffer(i, IID_PPV_ARGS(&bb_[i]));
-        dev_->CreateRenderTargetView(bb_[i].Get(), nullptr, Rtv(kRtvCount + i));
-    }
+    if (!SetSwapBuffers(w, h, false)) return false;
     swap_w_ = w;
     swap_h_ = h;
+    return true;
 }
 
 void D3D12Backend::BlitToSwap(ID3D12Resource* src, D3D12_RESOURCE_STATES& state, DXGI_FORMAT fmt, UINT mapping,
@@ -7375,7 +7411,14 @@ void D3D12Backend::ShowFrame(const xenos::TextureFetch& t) {
     uint32_t bi = swap_->GetCurrentBackBufferIndex();
     D3D12_RESOURCE_STATES bs = D3D12_RESOURCE_STATE_PRESENT;
     Transition(bb_[bi].Get(), bs, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    D3D12_CPU_DESCRIPTOR_HANDLE rh = Rtv(kRtvCount + bi);
+    const auto back = Rtv(kRtvCount + bi);
+    auto rh = back;
+    D3D12_RESOURCE_STATES layers[] = {D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+    if (hdr_.active) {
+        for (uint32_t i = 0; i < 2; ++i)
+            Transition(hdr_layers_[i].Get(), layers[i], D3D12_RESOURCE_STATE_RENDER_TARGET);
+        rh = Rtv(kHdrGameRtv);
+    }
     float black[4] = {0, 0, 0, 1};
     L().cl->ClearRenderTargetView(rh, black, 0, nullptr);
     L().cl->OMSetRenderTargets(1, &rh, FALSE, nullptr);
@@ -7388,7 +7431,32 @@ void D3D12Backend::ShowFrame(const xenos::TextureFetch& t) {
         BlitToSwap(tex->res.Get(), tex->state, tex->format, ComponentMapping(t), t.width, t.height);
     }
     if (ext_) ext_->Presenting(*this);
+    if (hdr_.active) {
+        const auto ui = Rtv(kHdrUiRtv);
+        constexpr float clear[4] = {};
+        L().cl->ClearRenderTargetView(ui, clear, 0, nullptr);
+        L().cl->OMSetRenderTargets(1, &ui, FALSE, nullptr);
+    }
     RenderUi();
+    if (hdr_.active) {
+        const uint32_t views = AllocViews(kPsTextures);
+        Rebind();  // ImGui changed both the descriptor heap and root signature.
+        L().cl->OMSetRenderTargets(1, &back, FALSE, nullptr);
+        for (uint32_t i = 0; i < 2; ++i) {
+            Transition(hdr_layers_[i].Get(), layers[i], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            ShaderView(hdr_layers_[i].Get(), kSwapFormat, views + i);
+        }
+        NullViews(views + 2, kPsTextures - 2);
+        D3D12_VIEWPORT vp{0, 0, float(swap_w_), float(swap_h_), 0, 1};
+        D3D12_RECT sc{0, 0, LONG(swap_w_), LONG(swap_h_)};
+        L().cl->RSSetViewports(1, &vp);
+        L().cl->RSSetScissorRects(1, &sc);
+        L().cl->SetPipelineState(hdr_pipeline_);
+        L().cl->SetGraphicsRootDescriptorTable(kRootPsViews, ViewGuest(views));
+        L().cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        L().cl->DrawInstanced(3, 1, 0, 0);
+        Unbind();
+    }
     Transition(bb_[bi].Get(), bs, D3D12_RESOURCE_STATE_PRESENT);
     timing.Finish();
     EndGpuTiming();
@@ -7400,6 +7468,7 @@ void D3D12Backend::ShowFrame(const xenos::TextureFetch& t) {
     const auto present_began = measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const bool spike = hitch::enabled && hitches_.Boundary();
     HRESULT hr = swap_->Present(vsync ? 1 : 0, !vsync && tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    if (FAILED(hr) && hdr_.active) hdr_.requested = false;
     if (measure) diag::dxgi_present.Add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - present_began).count()));
     if (hitch::enabled && hitches_.prior.at) {
@@ -7696,7 +7765,7 @@ void D3D12Backend::Present(const uint32_t front[6]) {
     if (capture_shared_present_ && saved_draws) {
         capture_shared_present_ = false;
         auto root = diag::CaptureDir();
-        if (root.empty()) root = app::ExeDir() / "captures";
+        if (root.empty()) root = app::StorageDir() / "captures";
         cap_dir_ = root / ("shared_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(presents_));
         std::error_code error;
         if (std::filesystem::create_directories(cap_dir_, error)) {
@@ -7718,7 +7787,11 @@ void D3D12Backend::Present(const uint32_t front[6]) {
             shared_window_draws_ = 0;
         }
     }
-    ResizeSwap();
+    if (!ResizeSwap()) {
+        LOGE("D3D12: could not restore swap buffers");
+        lost_ = true;
+        return;
+    }
     ShowFrame(t);
     // This work delays retirement of the displayed frame and the next Present entry.
     // Use the gameplay epoch sampled at the DXGI boundary. No clocks in ordinary play.
@@ -8163,7 +8236,7 @@ void D3D12Backend::StartCapture() {
     serial_timing_.Discard();
     // without XEX_CAPTURE_DIR, beside the exe
     std::filesystem::path root = diag::CaptureDir();
-    if (root.empty()) root = app::ExeDir() / "captures";
+    if (root.empty()) root = app::StorageDir() / "captures";
     cap_dir_ = root / ("frame_" + std::to_string(presents_));
     std::error_code ec;
     std::filesystem::create_directories(cap_dir_, ec);

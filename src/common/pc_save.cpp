@@ -46,7 +46,7 @@ void WritableDirectory(const fs::path& path) {
 bool SelectPcSaveDirectory(const fs::path& portable, fs::path& selected, std::string& error) {
     error.clear();
     try {
-        const fs::path game = fs::canonical(app::ExeDir());
+        const fs::path game = fs::canonical(app::StorageDir());
         const fs::path expected = game / (app::Instance() > 1 ? L"hdd" + std::to_wstring(app::Instance()) : L"hdd");
         const fs::path target = fs::weakly_canonical(portable);
         const fs::path content = target / L"hdd" / L"Content";

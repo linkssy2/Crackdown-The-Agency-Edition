@@ -17,6 +17,83 @@ namespace PacificCity
             File.WriteAllText(file, "fixture");
         }
 
+        static void RecompFixture(string root, string data)
+        {
+            string oldMode = Environment.GetEnvironmentVariable("RECOMPLAUNCHER");
+            string oldData = Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA");
+            try
+            {
+                Environment.SetEnvironmentVariable("RECOMPLAUNCHER", "1");
+                foreach (string bad in new[] { "relative", root, Path.Combine(root, "game"), Path.GetDirectoryName(root) })
+                {
+                    Environment.SetEnvironmentVariable("RECOMPLAUNCHER_DATA", bad);
+                    bool rejected = false;
+                    try { Runtime.GameData(root); }
+                    catch (InvalidDataException) { rejected = true; }
+                    Check(rejected, "unsafe data path accepted");
+                }
+                foreach (string folder in new[] { null, data })
+                {
+                    Environment.SetEnvironmentVariable("RECOMPLAUNCHER_DATA", folder);
+                    if (folder != null) Environment.SetEnvironmentVariable("RECOMPLAUNCHER", null);
+                    int blocked = 0;
+                    try { Runtime.UpdateStart(root); } catch (InvalidOperationException) { ++blocked; }
+                    try { Runtime.InstallUpdateStart(root, "v1.2.3"); } catch (InvalidOperationException) { ++blocked; }
+                    Check(Runtime.Managed && blocked == 2, "managed update helper enabled");
+                }
+                Check(Runtime.StartCommand(root, false, true).FileName == Path.Combine(root, "Crackdown Launcher.exe") &&
+                    !Directory.Exists(data), "fresh managed shortcut must select setup without reusing installation data");
+                Check(Runtime.InputDirectory(root) == Path.Combine(data, "assets") &&
+                    Runtime.PreferencesPath(root) == Path.Combine(data, @"launcher\preferences.ini"), "managed paths");
+                Stub(data, @"assets\.crackdown-ready-v3.json");
+                Check(Runtime.Verify(root).Contains("Crackdown.update.dll"), "standalone TU6 leaked into managed profile");
+                Stub(data, "Crackdown.update.dll");
+                Stub(data, @"assets\.installed\default.xex");
+                Check(Runtime.Verify(root).Contains("global.dff"), "managed installed disc was ignored");
+                Stub(data, @"support\.prepare-required");
+                Check(Runtime.Verify(root).Contains("Prepare files"), "managed preparation requirement ignored");
+                Stub(data, "hdd7");
+                Check(Runtime.Verify(root).Contains("hdd7"), "invalid managed profile ignored");
+                File.WriteAllText(Path.Combine(data, "settings.toml"), "skip_intro=false\n");
+                var game = Runtime.GameStart(root, false);
+                Check(game.FileName == Path.Combine(root, @"game\Crackdown.exe") && game.WorkingDirectory == data &&
+                    game.EnvironmentVariables["RECOMPLAUNCHER_DATA"] == data && !Runtime.SkipIntroDefault(root),
+                    "managed game, settings or working directory");
+                foreach (var bad in new[] { new[] { "launch", "--dry-run" }, new[] { "scan" },
+                    new[] { "prepare", "--game=" }, new[] { "prepare", "--game=a", "--game=b" },
+                    new[] { "prepare", "--root=elsewhere" }, new[] { "prepare", "--tu=a\" --diagnostic" } })
+                {
+                    bool rejected = false;
+                    try { Runtime.RecompStart(root, bad); } catch (ArgumentException) { rejected = true; }
+                    Check(rejected, "invalid manager options");
+                }
+                var args = new[] { "prepare", "--game=" + data + "\\", "--tu=" + data + @"\update 6.zip",
+                    "--dlc1=" + data + @"\free & all.rar", "--dlc2=" + data + @"\four=play" };
+                foreach (var command in new[] { args, new[] { "prepare" }, new[] { "launch" } })
+                {
+                    var start = Runtime.RecompStart(root + "\\", command);
+                    Check(start.FileName == Path.Combine(root, @"support\payload\python\python.exe") &&
+                        !start.UseShellExecute && start.CreateNoWindow && start.EnvironmentVariables["RECOMPLAUNCHER_DATA"] == data,
+                        "manager helper path and environment");
+                    start.FileName = typeof(RuntimeTests).Assembly.Location;
+                    var output = new StringWriter();
+                    var errors = new StringWriter();
+                    int code = Runtime.RunRecomp(start, output, errors);
+                    Check(code == (command[0] == "launch" ? 43 : command.Length == 1 ? 0 : 7),
+                        "manager child exit status");
+                    Check(output.ToString().TrimEnd() == "progress 0.125 V\u00e9rification" + Environment.NewLine +
+                        String.Join("|", command), "manager progress or input quoting");
+                    Check(errors.ToString().TrimEnd() == (code == 7 ? "wrong-input game Pi\u00e8ce" : ""),
+                        "manager failure forwarded exactly once");
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("RECOMPLAUNCHER", oldMode);
+                Environment.SetEnvironmentVariable("RECOMPLAUNCHER_DATA", oldData);
+            }
+        }
+
         internal static void Run()
         {
             string root = Directory.GetCurrentDirectory();
@@ -204,6 +281,7 @@ namespace PacificCity
                 Check(last == "Check size", "prepared portable assets");
                 Directory.CreateDirectory(Path.Combine(game, "assets"));
                 Check(Runtime.Verify(portable).Contains("hides"), "portable shadowed assets");
+                RecompFixture(portable, Path.Combine(temp, "Donn\u00e9es \u57ce\u5e02"));
             }
             finally
             {

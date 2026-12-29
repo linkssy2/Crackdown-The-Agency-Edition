@@ -819,15 +819,19 @@ public:
         } else if (const char* mode = std::getenv("XEX_SPAN_COMPARE")) {
             compare_span_bytes_ = std::strcmp(mode, "compare") == 0 && CaptureSpanCache::WideComparisonAvailable();
         }
+        bool pool_payloads = renderer == app::Renderer::Vulkan;
 #ifdef _WIN32
         if (capture_spans_ && renderer == app::Renderer::D3D12 && !tile_measure_ &&
             !compare_span_bytes_ && !compare_containment_ && enabled("XEX_GEOMETRY_COMPARE"))
             geometry_compare_.Arm();
-        if (renderer == app::Renderer::D3D12 && capture_arena_enabled_ && enabled("XEX_PAYLOAD_BLOCKS", true)) {
+        pool_payloads |= renderer == app::Renderer::D3D12;
+#endif
+        // Keep large private allocations out of individual commands. Trimming
+        // many of them at once stalls both sides of queue_lock_ during retirement.
+        if (pool_payloads && capture_arena_enabled_ && enabled("XEX_PAYLOAD_BLOCKS", true)) {
             try { payload_blocks_ = std::make_unique<PayloadBlocks>(); }
             catch (const std::bad_alloc&) { LOGR("Renderer: keeping private draw allocations"); }
         }
-#endif
     }
     ~ThreadedBackend() override {
         if (compare_geometry_) geometry_trial.mode.store(-1, std::memory_order_relaxed);
@@ -1597,8 +1601,10 @@ private:
                  unsigned(wide_span_bytes_), (unsigned long long)span_compare_ordinal_, (unsigned long long)(span_compare_frames_+1),
                  unsigned(compare_span_bytes_), unsigned(CaptureSpanCache::WideComparisonAvailable()));
         direct_vertex_bounds_ = policy.direct_bounds;
-        drain_fence_draws_ = r == app::Renderer::D3D12 && !tile_shadow_ && !tile_borrow_ && !capture_diagnostics_ &&
-                             enabled("XEX_DRAIN_FENCE_DRAWS", policy.reuse_fenced_vertices);
+        const bool vk_drain = r == app::Renderer::Vulkan && policy.direct_bounds;
+        drain_fence_draws_ = (r == app::Renderer::D3D12 || vk_drain) && !tile_shadow_ && !tile_borrow_ &&
+                             !capture_diagnostics_ &&
+                             enabled("XEX_DRAIN_FENCE_DRAWS", policy.reuse_fenced_vertices || vk_drain);
         if (direct_vertex_bounds_) LOGR("Direct vertex capture: title-proven stream bounds enabled");
         reuse_fence_spans_ = !capture_diagnostics_ && !tile_shadow_ && !tile_borrow_ &&
                              enabled("XEX_FENCE_SPAN_REUSE", policy.reuse_fenced_vertices);
@@ -1880,10 +1886,12 @@ private:
         uint64_t read[4];
         uint8_t controls[kBankTotal - kBankAt[kBools]];
     };
+    enum class BankCopy { All, Floats, None };
     void FillKept(size_t slot, const State& state, const DrawArgs& draw, const ReplayTile* tile,
-                  TileDrawBanks* retained = nullptr, bool replay = false) {
+                  TileDrawBanks* retained = nullptr, bool replay = false, BankCopy copy = BankCopy::All) {
         Kept& k = kept_[slot];
         k.prepared = &k.state;
+        k.draw = &draw;
         if (&state == &state_) {
             static_cast<StateRest&>(k.state) = state;
             const auto& coverage = ran_banks_.Coverage();
@@ -1910,6 +1918,7 @@ private:
             k.coverage.blocks.fill(RegisterCoverage::kBankBytes / kBlock);
         }
         if (tile && !LocalizeTiledState(k.state, state, *tile)) ReplayError("window offset outside signed 15-bit range");
+        if (copy == BankCopy::None) return;
         // Both tiles replay this same immutable command from identical bank baselines.
         // Keep the small control banks and shader read plan. Float banks stay batch-local.
         if (retained && replay) {
@@ -1920,7 +1929,6 @@ private:
             if (state.bools) k.state.bools = retained->controls;
             if (state.loops) k.state.loops = retained->controls + (kBankAt[kLoops] - kBankAt[kBools]);
             if (state.fetch) k.state.fetch = retained->controls + (kBankAt[kFetch] - kBankAt[kBools]);
-            k.draw = &draw;
             return;
         }
         const ShaderInfo& vs = inner_->Info(state.vs);
@@ -1935,6 +1943,7 @@ private:
             CopyBlocks(state.consts, banks, read);
             k.state.consts = banks;
         }
+        if (copy == BankCopy::Floats) return;
         if (retained) std::memcpy(retained->read, read, sizeof(read));
         uint8_t* controls = retained ? retained->controls : banks + (kBankAt[kBools] - kRegBytes);
         auto keep = [&](const uint8_t* from, const uint8_t*& to, uint32_t bank) {
@@ -1956,7 +1965,6 @@ private:
         } else {
             keep(state.fetch, k.state.fetch, kFetch);
         }
-        k.draw = &draw;
     }
 
     void Keep(Command& c, const State& state, const ReplayTile* tile = nullptr,
@@ -2432,14 +2440,16 @@ private:
 
         if (full_screen_world_ && layout.quad && layout.lighting && layout.effect)
             p.local_reason = nullptr;
+        const bool report = diag::Enabled();
         Banks banks = ran_banks_;
         State probe = state_;
         for (at = 0; at < n; ++at) {
             const auto& c = *cmds[at];
             if (c.op == Op::CpuRead) {
-                // D3D12 latches the fetch by base address. A matching resolve needs
+                // D3D12 and Vulkan latch the fetch by base address. A matching resolve needs
                 // both original tile snapshots. Never apply a marker's stale banks.
-                if (renderer_ != app::Renderer::D3D12 || at >= p.output || ++p.read_markers > 16) return "readback";
+                if ((renderer_ != app::Renderer::D3D12 && renderer_ != app::Renderer::Vulkan) ||
+                    at >= p.output || ++p.read_markers > 16) return "readback";
                 const uint32_t base = c.copy.src[1] & 0xFFFFF000u;
                 if (!base || std::any_of(cmds.begin(), cmds.end(), [&](const auto& cmd) {
                     return cmd->op == Op::Resolve && (cmd->resolve.dst_base == base ||
@@ -2459,8 +2469,10 @@ private:
             if (!p.local_reason && c.op == Op::Draw &&
                 ((at >= p.normal_end && at < p.color) || at >= p.effects)) {
                 p.local_reason = ScreenDraw(layout, p, probe, c, at);
-                if (p.local_reason) p.rejected = at;
-                if (at >= p.effects && TileSelected(c.state.tile_select, 1)) ++p.skipped_suffix;
+                if (report) {
+                    if (p.local_reason) p.rejected = at;
+                    if (at >= p.effects && TileSelected(c.state.tile_select, 1)) ++p.skipped_suffix;
+                }
             }
             if (!c.state.tile_target) continue;
             if (probe.Reg(kRbSurfaceInfo) != layout.surface || probe.Reg(kRbColorInfo) != layout.color ||
@@ -2497,7 +2509,7 @@ private:
     }
 
     void DrawWorld(Command& c, const ReplayTile& region, uint32_t height, uint64_t parent, const WorldLayout* layout = nullptr,
-                   uint32_t scratch = 0, const Command* previous = nullptr) {
+                   uint32_t scratch = 0, const Command* previous = nullptr, bool immediate = false) {
         if (kept_count_ == kBatchDraws) DrawKept(false);
         c.draw.vertex_parent = share_vertex_uploads_ && c.segmented ? parent : 0;
         c.draw.fences = fences_.load(std::memory_order_acquire);
@@ -2511,11 +2523,18 @@ private:
             kept_last_ = c.seq;
             return;
         }
-        Keep(c, state_, &region);
-        auto& k = kept_[kept_count_ - 1];
+        if (immediate) {
+            // Draw consumes the decoder's banks before the next Apply. Only the
+            // material coordinate adjustment needs a writable copy of the floats.
+            FillKept(0, state_, c.draw, &region, nullptr, false, layout ? BankCopy::Floats : BankCopy::None);
+        } else {
+            Keep(c, state_, &region);
+        }
+        auto& k = kept_[immediate ? 0 : kept_count_ - 1];
         if (k.state.tile_target) k.state.tiled_height = height;
         if (layout && state_.ps && !layout->coordinates(state_, state_.ps->info, k.banks, scratch))
             ReplayError("material changed after validation");
+        if (immediate) inner_->Draw(k.state, c.draw);
     }
 
     // Only the two prevalidated, unpredicated geometry ranges. Never look
@@ -2564,6 +2583,10 @@ private:
     // reuse must end before it, even when the following draw has no bank changes.
     void WorldGeometry(Command& span, size_t first, size_t end, const ReplayTile& whole,
                        const WorldPlan& p, const WorldLayout* layout = nullptr) {
+        // Only validated normal and material ranges can draw immediately.
+        // Flush preceding lighting work before reusing its first state slot.
+        const bool immediate = !p.local_reason && renderer_ == app::Renderer::Vulkan && !inner_->BatchesDraws();
+        if (immediate) DrawKept(false);
         while (first < end) {
             size_t stop = end;
             if (p.read_markers) {
@@ -2574,7 +2597,7 @@ private:
                 for (size_t i = first; i < stop; ++i) {
                     Command& c = *span.tile_commands[i];
                     ran_banks_.Apply(c, state_);
-                    DrawWorld(c, whole, whole.rect.y2, span.seq, layout, p.scratch.dst_base);
+                    DrawWorld(c, whole, whole.rect.y2, span.seq, layout, p.scratch.dst_base, nullptr, immediate);
                 }
             }
             if (stop == end) break;
@@ -2814,7 +2837,7 @@ private:
         WorldPlan plan;
         size_t at = 0;
         if (auto* reason = PlanWorld(span, *layout, plan, at)) {
-            if (++world_fallbacks_ <= 3 || world_fallbacks_ % 300 == 0) {
+            if (diag::Enabled() && (++world_fallbacks_ <= 3 || world_fallbacks_ % 300 == 0)) {
                 const auto& c = *span.tile_commands[std::min(at, span.tile_commands.size() - 1)];
                 LOGR("Full-height world fallback #%llu: %s at %zu/%zu %s select=%x target=%u "
                      "cuts=%zu,%zu,%zu,%zu dst=%ux%u @%d,%d clear=%x ps=%016llx",
@@ -2830,6 +2853,7 @@ private:
         if (plan.local_reason && renderer_ != app::Renderer::D3D12) return false;
         if (kept_.size() < kBatchDraws) kept_.resize(kBatchDraws);
         RenderWorld(span, *layout, plan);
+        if (!diag::Enabled()) return true;
         const auto normals = plan.normal_end - 1, colors = plan.effects - plan.color;
         if (!plan.local_reason) {
             if (++combined_frames_ == 1 || combined_frames_ % 300 == 0)

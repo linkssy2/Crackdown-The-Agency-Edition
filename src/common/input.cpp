@@ -100,7 +100,7 @@ void CancelPadScript() {
 }
 void ArmPadScript() {
     std::array<char, PadScript::kMaxBytes + 1> text{};
-    std::ifstream file(app::ExeDir() / "pad-script.txt", std::ios::binary);
+    std::ifstream file(app::StorageDir() / "pad-script.txt", std::ios::binary);
     if (file) file.read(text.data(), text.size());
     const auto size = file.gcount();
     if (!file.bad() && file.eof() && size > 0 && size <= PadScript::kMaxBytes &&
@@ -266,8 +266,20 @@ bool KeyboardMessage(void*, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* r
 }
 
 void KeyboardPad(int port, input::Pad& pad, bool consume) {
-    if (port < 0 || port != input::KeyboardPort()) return;
+    const bool keyboard = port == input::KeyboardPort();
+    if (port < 0 || (!keyboard && !(consume && pad.connected))) return;
     std::lock_guard lock(app::UiLock());
+    // PollPhysical and navigation events keep raw axes. Only scale gameplay
+    // reports here, before a keyboard, mouse or scripted input can be merged.
+    const auto& prefs = g_preferences;
+    if (consume && pad.connected && (prefs.controller_sensitivity != 100 ||
+        prefs.left_stick_deadzone != -1 || prefs.right_stick_deadzone != -1) && GameplayInputActive()) {
+        pad.lx = ControllerAxis(pad.lx, 7849, prefs.left_stick_deadzone);
+        pad.ly = ControllerAxis(pad.ly, 7849, prefs.left_stick_deadzone);
+        pad.rx = ControllerAxis(pad.rx, 8689, prefs.right_stick_deadzone, prefs.controller_sensitivity);
+        pad.ry = ControllerAxis(pad.ry, 8689, prefs.right_stick_deadzone, prefs.controller_sensitivity);
+    }
+    if (!keyboard) return;
     static input::Pad last_physical;
     if (!KeyboardAllowed()) {
         last_physical = {};
@@ -371,6 +383,9 @@ void LoadInputPreferences(const void* table) {
     value.invert_y = t["controls"]["invert_y"].value_or(false);
     value.mouse_sensitivity = t["controls"]["mouse_sensitivity"].value_or(.002f);
     value.vehicle_auto_center = t["controls"]["vehicle_auto_center"].value_or(false);
+    value.controller_sensitivity = t["controls"]["controller_sensitivity"].value_or(value.controller_sensitivity);
+    value.left_stick_deadzone = t["controls"]["left_stick_deadzone"].value_or(value.left_stick_deadzone);
+    value.right_stick_deadzone = t["controls"]["right_stick_deadzone"].value_or(value.right_stick_deadzone);
     std::string error;
     if (!SetInputPreferences(value, &error)) LOGE("controls: using defaults: %s", error.c_str());
 }
@@ -385,6 +400,9 @@ void SaveInputPreferences(void* table) {
     controls.insert("invert_y", value.invert_y);
     controls.insert("mouse_sensitivity", value.mouse_sensitivity);
     controls.insert("vehicle_auto_center", value.vehicle_auto_center);
+    controls.insert("controller_sensitivity", value.controller_sensitivity);
+    controls.insert("left_stick_deadzone", value.left_stick_deadzone);
+    controls.insert("right_stick_deadzone", value.right_stick_deadzone);
     t.insert_or_assign("controls", std::move(controls));
 }
 #ifndef _WIN32

@@ -22,10 +22,11 @@ def digest(file):
     return sha.hexdigest()
 
 
-def guest_identity(game, previous):
+def guest_identity(game, previous, *, runtime=None):
     """Return the previous object only when its host, recipe, header and module still match."""
-    kit = game / "compiler"
-    host = game / HOST
+    runtime = runtime or game
+    kit = runtime / "compiler"
+    host = runtime / HOST
     module = game / MODULE
     vmx = kit / "include/cpu/ppc_vmx.h"
     for path in (kit, host, module, vmx):
@@ -39,12 +40,12 @@ def guest_identity(game, previous):
     return identity
 
 
-def build_guest(assets, game, say, previous, log=None):
+def build_guest(assets, game, say, previous, log=None, *, runtime=None):
     """Return the identity of a complete build, retaining the old module on failure."""
-    identity = guest_identity(game, previous)
+    identity = guest_identity(game, previous, runtime=runtime)
     if identity is previous:
         return previous
-    kit = game / "compiler"
+    kit = (runtime or game) / "compiler"
     module = game / MODULE
     with tempfile.TemporaryDirectory(prefix=".compile-", dir=game) as workdir:
         work = Path(workdir)

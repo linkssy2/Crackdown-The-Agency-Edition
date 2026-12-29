@@ -4,7 +4,7 @@
 namespace crackdown {
 struct NativeMenuPackage { const char* path; size_t size; const char* sha1; };
 inline constexpr NativeMenuPackage kNativeMenuPackages[] = {
-    {"XUIFrontEnd/Scene.xzp", 25920575, "16bb2cbd18bd7f542dbedddcfb3cb0efc0db33aa"},
+    {"XUIFrontEnd/Scene.xzp", 25920647, "211fcebb99d819920d784e3a5bff446af58f0944"},
     {"XUIFrontEnd/menuHUD_3.xzp", 64636, "6158e42f5d51af668a38983b58244d8e02adc61a"},
     {"XUIFrontEnd/auto_save_game.xzp", 13477, "f9424b8cf1f8f1d7c0b144eab986067bd0880efe"},
     {"Local/cs-CZ/XUIFrontEnd/Scene.xzp", 5248074, "f27c81d01eedcc7cc9e181e7c61d5f0333f1d9a3"},

@@ -119,9 +119,9 @@ inline void Mount(const std::string& free_for_all, const std::string& four_play)
     namespace fs = std::filesystem;
     if (free_for_all.empty() || four_play.empty() || mounted.front()) return;
     try {
-        const auto game = app::ExeDir();
+        const auto game = app::StorageDir();
 #ifdef _WIN32
-        const auto root = game.parent_path();
+        const auto root = app::StorageOverride().empty() ? game.parent_path() : game;
 #else
         const auto& root = game;
 #endif

@@ -58,6 +58,7 @@ class PortableTests(unittest.TestCase):
         self.done = self.assets / backend.READY
         self.args = argparse.Namespace(game=None, tu=None, dlc1=None, dlc2=None)
         self.messages = []
+        self.prepare_runtime = backend.prepare_runtime
         runtime = patch.object(backend, "prepare_runtime", return_value=({"module": "fixture"}, False))
         self.runtime = runtime.start()
         self.addCleanup(runtime.stop)
@@ -454,6 +455,34 @@ class PortableTests(unittest.TestCase):
         self.prepare()
         self.assertEqual(json.loads(self.done.read_text())["build"]["module"], "fixture")
 
+    def test_managed_data_is_independent_and_reused(self):
+        data = self.root / "recompdata" / "Player 1"
+        self.args.game = self.iso
+        for key in ("tu", "dlc1", "dlc2"):
+            setattr(self.args, key, self.assets / ("raw " + key))
+        with patch.dict(os.environ, RECOMPLAUNCHER_DATA=str(data)):
+            self.prepare()
+            marker = data / "assets" / backend.READY
+            self.assertTrue(marker.is_file())
+            self.assertTrue((data / "assets/.installed/default.xex").is_file())
+            self.assertFalse(self.done.exists())
+            self.assertFalse(self.target.exists())
+            self.assertEqual(backend.game_paths(self.root)[1], data)
+            self.args = argparse.Namespace(game=None, tu=None, dlc1=None, dlc2=None)
+            self.prepare()
+            with patch("overlays.prepare_overlays", side_effect=ValueError("interrupted")):
+                with self.assertRaisesRegex(ValueError, "interrupted"):
+                    self.prepare_runtime(self.root, data / "assets/.installed", marker, print, None)
+            self.assertFalse(marker.exists())
+            self.prepare()
+            self.assertTrue(marker.is_file())
+
+    def test_invalid_managed_data_never_falls_back(self):
+        for path in ("relative", str(self.root), str(self.assets), str(self.root / "game")):
+            with patch.dict(os.environ, RECOMPLAUNCHER_DATA=path), self.assertRaises(ValueError):
+                self.prepare()
+        self.assertFalse(self.done.exists())
+
     def test_already_running(self):
         # Exercise contention between two setup processes independently of live games.
         with patch.object(backend, "game_running", return_value=False), backend.exclusive(self.root):
@@ -639,17 +668,22 @@ class Contracts(unittest.TestCase):
                 self.assertEqual(module.read_bytes(), b"compiled")
 
     def test_manifests(self):
-        for directory in (ROOT, ROOT / "linux"):
-            data = json.loads((directory / "recomplauncher.json").read_text())
-            args = data["prepare"]["args"]
-            self.assertEqual([p["sha256"] for p in data["inputs"][1:]], [p[3] for p in backend.PACKS[1:]])
-            self.assertEqual(args[-4:], ["--game={input:game}", "--tu={input:update}",
-                                         "--dlc1={input:dlc1}", "--dlc2={input:dlc2}"])
-            self.assertTrue(data["prepare"]["keeps_copy"])
-            self.assertEqual(data["prepare"]["done"], ["{install}/assets/" + backend.READY])
-            self.assertEqual(data["start"]["args"][-1], "launch")
-            self.assertTrue(all("/hdd7/" in path or path.endswith("/settings.toml") for path in data["saves"]))
-            self.assertEqual(4, len(data["saves"]))
+        data = json.loads((ROOT / "recomplauncher.json").read_bytes())
+        release = json.loads((ROOT / "launcher/release.json").read_bytes())
+        self.assertEqual(data["repo"], release["repo"])
+        programs = [f"Crackdown-The-Agency-Edition-{release['version']}-Linux-x86_64.AppImage",
+                    "Play Crackdown.exe", "linux/recomplauncher.sh"]
+        self.assertEqual(data["prepare"]["program"], programs)
+        self.assertEqual(data["start"], dict(program=programs, opens="game", args=["launch"]))
+        self.assertEqual([p["sha256"] for p in data["inputs"][1:]], [p[3] for p in backend.PACKS[1:]])
+        self.assertEqual(data["prepare"]["args"], ["prepare", "--game={input:game}", "--tu={input:update}",
+                                                  "--dlc1={input:dlc1}", "--dlc2={input:dlc2}"])
+        self.assertTrue(data["prepare"]["keeps_copy"])
+        self.assertEqual(data["prepare"]["done"], ["{data}/assets/" + backend.READY])
+        self.assertEqual(data["folders"]["game"], [{"path": "{data}/assets/.installed"}])
+        self.assertEqual(data["saves"], ["{data}/hdd7/hdd/Content/E000000000000001/4D5307DC/00000001",
+                                        "{data}/hdd7/profile.bin", "{data}/hdd7/achievements.bin", "{data}/settings.toml"])
+        self.assertEqual(data["config"][0]["file"], [{"path": data["saves"][-1]}])
 
 
 if __name__ == "__main__":

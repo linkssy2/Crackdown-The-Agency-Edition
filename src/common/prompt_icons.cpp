@@ -150,7 +150,7 @@ bool MountIcons() {
     if (!kernel::ReadGameFile(root+kMetrics, abc, 152886) ||
         !kernel::ReadGameFile(root+kTexture, dds, 2097280) || !AddIcons(abc, dds)) return false;
     namespace fs = std::filesystem;
-    const auto folder = app::ExeDir() / "prompt-font";
+    const auto folder = app::StorageDir() / "prompt-font";
     fs::create_directories(folder);
     if (fs::is_symlink(folder)) return false;
     for (const auto& entry : fs::directory_iterator(folder)) {

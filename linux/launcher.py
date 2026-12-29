@@ -20,13 +20,23 @@ WINDOWS_FILES = ("support/payload/python/python.exe", "support/payload/python/py
 LIBRARIES = ("lib/libdxcompiler.so", "lib/libavcodec.so.62", "lib/libavutil.so.60",
              "lib/libFAudio.so.0", "lib/libstb.so.0", "lib/libSDL2-2.0.so.0")
 PAYLOAD = ROOT / ("payload" if (ROOT / "payload").is_dir() else "launcher")
-sys.path.insert(0, str(PAYLOAD))
-from game_files import CONTENT, PACKS, asset_directory, launch_environment, verify_assets  # noqa: E402
+sys.path[:0] = [str(HERE), str(PAYLOAD)]
+from game_files import CONTENT, PACKS, asset_directory, data_root, launch_environment, managed, verify_assets  # noqa: E402
+
+
+def native_only():
+    return managed() or os.getenv("CRACKDOWN_APPIMAGE") == "1"
+
+
+def runtime_root(root):
+    if native_only() or (root / "Crackdown").is_file() or (root / "payload").is_dir():
+        return root
+    return root / "out/build/linux-native"
 
 
 def saved_preferences(root):
     try:
-        saved = json.loads((root / "linux-launcher.json").read_text())
+        saved = json.loads((data_root(root) / "linux-launcher.json").read_text())
     except (OSError, ValueError):
         return {}
     if not isinstance(saved, dict):
@@ -38,7 +48,7 @@ def saved_preferences(root):
 
 def native_skip_intro(root):
     # Match the host's top-level boolean on first display, including on Python 3.10.
-    directory = root if (root / "Crackdown").is_file() else root / "out/build/linux-native"
+    directory = data_root(runtime_root(root))
     path = directory / "settings.toml"
     try:
         if path.is_file() and path.resolve() == path and path.stat().st_nlink == 1:
@@ -132,53 +142,71 @@ def prepare(root, options):
     renderer = getattr(options, "renderer", "vulkan")
     if renderer not in RENDERERS:
         raise ValueError(f"Unknown renderer {renderer}")
+    if renderer != "vulkan" and native_only():
+        raise ValueError("Select native Vulkan for RecompLauncher and AppImage installations.")
     skip_intro = (options.skip_intro if hasattr(options, "skip_intro")
                   else saved_preferences(root).get("skip_intro"))
     if renderer != "vulkan":
         return prepare_proton(root, options, skip_intro)
     instance = options.instance
-    directory = root if (root / "Crackdown").is_file() else root / "out/build/linux-native"
-    host = directory / "Crackdown"
+    runtime = runtime_root(root)
+    directory = data_root(runtime)
+    host = runtime / "Crackdown"
     slot = "hdd" if instance == 1 else f"hdd{instance}"
     # Run only within the dedicated Linux tree. Avoid reusing a redirected Windows save or settings file.
-    if directory.resolve() != directory:
+    if directory.resolve() != directory or runtime.resolve() != runtime:
         raise ValueError("Use a dedicated writable Linux runtime directory.")
-    for name in (slot, "settings.toml"):
+    for name in (slot, slot + "/profile.bin", "settings.toml", "logs", "cache"):
         file = directory / name
-        if file.is_symlink() or (file.is_file() and file.stat().st_nlink > 1):
+        if file.resolve() != file or (file.is_file() and file.stat().st_nlink > 1):
             raise ValueError(f"Refusing redirected local data at {file}")
     if not host.is_file() or not host.stat().st_size:
         raise ValueError(f"Install the Linux runtime at {host}")
-    if not os.access(directory, os.W_OK):
-        raise ValueError(f"The Linux runtime must be writable. Check {directory}")
     if not os.access(host, os.X_OK):
         raise ValueError(f"Enable execute permission for {host}")
     env = launch_environment()
+    for key in ("RECOMPLAUNCHER_DATA", "CRACKDOWN_DATA"):
+        if env.get(key):
+            env[key] = str(directory)
+            break
     if skip_intro is not None:
         env["XEX_SKIP_INTRO"] = "1" if skip_intro else "0"
     env["XEX_DIAGNOSTICS"] = "1" if options.diagnostic else "0"
     command = [str(host), "--instance", str(instance)]
-    if directory == root:
-        ready = root / "assets/.crackdown-ready-v3.json"
-        if (root / "support/.prepare-required").exists() or not ready.is_file() or ready.is_symlink() or not ready.stat().st_size:
+    if runtime == root:
+        ready = directory / "assets/.crackdown-ready-v3.json"
+        if ((directory / "support/.prepare-required").exists() or not ready.is_file() or
+                ready.resolve() != ready or not ready.stat().st_size):
             raise ValueError("Choose Prepare from assets to build this version from the disc, Title Update 6 and both packs.")
-        module = root / "Crackdown.update.so"
-        if not module.is_file() or not module.stat().st_size:
+        module = directory / "Crackdown.update.so"
+        if not module.is_file() or module.resolve() != module or not module.stat().st_size:
             raise ValueError("Choose Prepare from assets to rebuild Crackdown.update.so.")
-    for name in LIBRARIES if directory == root else (*GUESTS, *LIBRARIES):
-        file = directory / name
+        if native_only() or directory != root:
+            from setup_backend import prepared_build
+            if not prepared_build(root):
+                raise ValueError("Choose Prepare from assets to rebuild the game for this version.")
+    if not os.access(directory, os.W_OK):
+        raise ValueError(f"The Linux runtime directory must be writable. Check {directory}")
+    for name in LIBRARIES if runtime == root else (*GUESTS, *LIBRARIES):
+        file = runtime / name
         if not file.is_file() or not file.stat().st_size:
             raise ValueError(f"Restore the staged runtime file {file}")
-    assets = next((base / "assets" for base in (directory, *directory.parents[:5])
-                   if (base / "assets").is_dir()), root / "assets")
-    if assets.parent not in (root, root.parent):
-        raise ValueError(f"An extra assets folder at {assets} masks the installation.")
-    verify_assets(asset_directory(assets), PACKS)
+    if os.getenv("RECOMPLAUNCHER_DATA") or os.getenv("CRACKDOWN_DATA") or directory != runtime:
+        assets = directory / "assets/.installed"
+        if assets.resolve() != assets or not assets.is_dir():
+            raise ValueError("Choose Prepare from assets to restore this installation's game files.")
+    else:
+        assets = next((base / "assets" for base in (directory, *directory.parents[:5])
+                       if (base / "assets").is_dir()), root / "assets")
+        if assets.parent not in (root, root.parent):
+            raise ValueError(f"An extra assets folder at {assets} masks the installation.")
+        assets = asset_directory(assets)
+    verify_assets(assets, PACKS)
     return directory, command, env
 
 
 def ensure_menus(root, directory, *, repair):
-    if directory != root:  # Development builds manage their own overlays.
+    if runtime_root(root) != root:  # Development builds manage their own overlays.
         return
     try:
         from overlays import overlays_ready, prepare_overlays
@@ -186,23 +214,19 @@ def ensure_menus(root, directory, *, repair):
         raise ValueError("Restore the payload folder from the Linux archive, then try again.") from error
     if repair:
         # Only called under the launch lock. Never overwrite disc or save data.
-        prepare_overlays(asset_directory(root / "assets"), directory)
+        prepare_overlays(asset_directory(directory / "assets"), directory)
     elif not overlays_ready(directory):
         raise ValueError("PC menus or traffic files need repair. Choose Game files → Prepare from assets.")
 
 
 def launch(root, options):
-    import fcntl
-    directory, command, env = prepare(root, options)
+    from setup_backend import exclusive
     native = getattr(options, "renderer", "vulkan") == "vulkan"
-    with (root / ".launcher.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError("Crackdown or setup is already running.") from None
+    with exclusive(root) as fds:
+        directory, command, env = prepare(root, options)
         if native:
             ensure_menus(root, directory, repair=True)
-        return subprocess.call(command, cwd=directory, env=env, pass_fds=(lock.fileno(),))
+        return subprocess.call(command, cwd=directory, env=env, pass_fds=fds)
 
 
 def main():
@@ -215,13 +239,15 @@ def main():
     action.add_argument("--check", action="store_true", help="Verify runtime and game files without launching")
     action.add_argument("--dry-run", action="store_true", help="Check files and preview the command")
     args = parser.parse_args()
-    prefs = ROOT / "linux-launcher.json"
+    prefs = data_root(ROOT) / "linux-launcher.json"
     saved = saved_preferences(ROOT)
     args.skip_intro = saved.get("skip_intro")
     slot = saved.get("instance")
     args.instance = args.instance or (slot if type(slot) is int and 1 <= slot <= 8 else 7)
     renderer = saved.get("renderer")
-    args.renderer = args.renderer or (renderer if renderer in RENDERERS else "vulkan")
+    args.renderer = args.renderer or (renderer if not native_only() and renderer in RENDERERS else "vulkan")
+    if native_only() and args.renderer != "vulkan":
+        parser.error("RecompLauncher and AppImage installations use native Vulkan.")
     if args.check or args.dry_run:
         directory, command, env = prepare(ROOT, args)
         assignments = []

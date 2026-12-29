@@ -9,7 +9,7 @@ import build_native_options as recipe
 from xui_format import edit, xzp
 
 SOURCE_SHA256 = '66f67cd7b0803d67dd05d578babe0abbe143e1c4aab7355ed381980d7aa5d9bf'
-OUTPUT_SHA256 = '05894bfcb9c686c88508eaf2ab30b5e3b02ace9ea4e8dd156d5f6f87dfb4c690'
+OUTPUT_SHA256 = '40da7d7c63551996ebdc53ff418a57af3827d579a2a672477aa8f888cd626aa6'
 OUTPUT = recipe.ROOT / 'out/menus/tu6-options/Scene_CommonDLC.xzp'
 
 
@@ -38,7 +38,7 @@ def build(original, assets=recipe.ROOT / 'assets'):
 
     controls = edit.Editor.parse(xzp.get(after, 'controllerOptions.xur'))
     control = controls.find('controllerOptions/pcControlsList')
-    if edit.property_value(control, 'ItemsText').count('\r\n') != 29:
+    if edit.property_value(control, 'ItemsText').count('\r\n') != 32:
         raise ValueError('wrong Controls row count')
     style = edit.property_value(control, 'Visual')
     edit.Editor.parse(xzp.get(after, 'skin_default.xur')).find(style + '/control_ListItem')

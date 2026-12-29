@@ -137,6 +137,10 @@ void UpdateCapture() {
 }
 void InitializePcInput(void* hwnd) {
     std::lock_guard lock(app::UiLock());
+    // Both pad families use the title's native controller prompts until keyboard or mouse input.
+    const auto* pad = std::getenv("RECOMPLAUNCHER_PAD");
+    if (app::ManagedLaunch() && pad && (std::string_view(pad) == "xbox" || std::string_view(pad) == "playstation"))
+        pc_prompts.store(false, std::memory_order_relaxed);
     window = static_cast<decltype(window)>(hwnd);
     InitializeAgencyCursor();
 #ifdef _WIN32

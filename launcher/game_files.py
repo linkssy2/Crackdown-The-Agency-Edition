@@ -1,6 +1,7 @@
 """Pinned files and launch defaults for the private TU6 build."""
 import hashlib
 import os
+from pathlib import Path
 
 PACKS = (
     ("Disc executable", "default.xex", 14270464, "7aaa7a8920d1c3c737e58cf583debafe6013be0a96bec3ec136e5de7e3377e5a"),
@@ -17,6 +18,25 @@ CONTENT = ("global.dff", "fullcity.dff", "fullcity_0100_EnvironmentBlocks.dff",
 FLAGS = dict(XEX_DIAGNOSTICS="0", XEX_LANE_VERTEX_REUSE="0", XEX_TILED_BATCH="0", XEX_RENDER_COMBINED="1",
              XEX_FULL_SCREEN_WORLD="1", XEX_FULL_HEIGHT_WORLD="1", XEX_WORLD_RESOLVE_PAIR="1",
              XEX_BATCH_VERTEX_COPIES="ahead", XEX_STATIC_MESH="1", XEX_STATIC_SHADOW="0", XEX_SMALL_CITY="wide")
+
+
+def managed():
+    return os.environ.get("RECOMPLAUNCHER") == "1" or bool(os.environ.get("RECOMPLAUNCHER_DATA"))
+
+
+def data_root(root):
+    """Keep a manager's writable state separate from the replaceable program files."""
+    value = os.environ.get("RECOMPLAUNCHER_DATA")
+    if not value and os.name != "nt":
+        value = os.environ.get("CRACKDOWN_DATA")
+    if not value:
+        return root
+    data = Path(value)
+    if (not data.is_absolute() or data == data.parent or data.resolve() != data or
+            root.is_relative_to(data) or any(data.is_relative_to(root / name)
+            for name in ("assets", "game", "support", "compiler", "payload", "linux", "lib"))):
+        raise ValueError("Choose a separate, absolute Crackdown data folder without redirects.")
+    return data
 
 
 def asset_directory(assets):

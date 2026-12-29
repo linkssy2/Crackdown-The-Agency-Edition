@@ -20,7 +20,7 @@ bool PrepareGameCode(const GameFiles& game) {
         return false;
     }
     // TU6 moved the entry point. Both modules use the disc's canonical host hook name.
-    const auto library = ExeDir() / (updated ? "Crackdown.update.so" : "Crackdown.so");
+    const auto library = StorageDir() / (updated ? "Crackdown.update.so" : "Crackdown.so");
     if (!dispatch::Load(library, stamp.c_str(), updated ? 0x827CF278 : 0x82745DA8, sub_82745DA8)) return false;
     LOGR("Game code: %s entry %08X, update %s", library.filename().c_str(), dispatch::EntryPoint(),
          updated ? stamp.c_str() : "none");

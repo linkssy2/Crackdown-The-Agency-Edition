@@ -4,6 +4,8 @@ These are the default keyboard and mouse controls. To change a binding, open **O
 
 The same page has raw mouse look, vertical inversion, mouse sensitivity and controller vibration.
 
+**Controller sensitivity** adjusts the right stick during gameplay from 25% to 200%. The default is 100%. **Left stick dead zone** and **Right stick dead zone** start at **Original**. Choose a value from 0% to 50% for either stick. Raise it a step if the stick drifts when released. Choose **Apply** to save. Menu navigation keeps its original response.
+
 ## Menus
 
 Use the **D-pad** to move, **A** to select and **B** to go back. In **Controls**, press **B** to cancel a pending key assignment and stay on that row.
@@ -30,10 +32,12 @@ In **Options → Graphics**, click **Previous** and **Next** or use **LB** and *
 - **Page 2 → Show frame rate** displays FPS, the latest frame time in milliseconds and a graph of the last 180 frames. Taller spikes mean a longer wait between frames.
 - **Page 3** includes **HD UI** and the Windows renderer selector.
 - **Page 4** separates **Distant Terrain** (Original, Extended or Max), **Distant Cars** and **Distant NPCs** (Original or Max). **View distance** controls the overall range. Restart the game when prompted to update the distant saloon and van models.
-- **Page 5** controls **Shadow resolution** and **Texture sharpness**. Higher shadow resolutions use more video memory.
+- **Page 5** controls **Shadow resolution**, **Texture sharpness** and **HDR output**. Higher shadow resolutions use more video memory.
 - **Page 6** offers **Original 16:9**, **Match display**, **21:9** and **32:9**. The **Field of view** slider adjusts the gameplay view from 75% to 125% of the original span.
 
 Choose **Apply** to save. On a controller, release **A** before confirming a display change with **Keep**.
+
+HDR is off by default. Enable HDR for your display in the operating system or compositor first, turn on **HDR output**, then apply and restart the game. The game expands highlights from its original SDR image. Direct3D uses scRGB and Vulkan requires an HDR10 surface. If the display path does not support the requested format, the game uses SDR. Restart after changing the system HDR setting.
 
 ### Supply point map
 

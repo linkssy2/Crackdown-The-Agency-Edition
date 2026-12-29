@@ -93,8 +93,10 @@ def install_asset(release, platform):
 
 
 def check():
-    if os.environ.get("RECOMPLAUNCHER") == "1":
+    if os.environ.get("RECOMPLAUNCHER") == "1" or os.environ.get("RECOMPLAUNCHER_DATA"):
         return "RecompLauncher manages updates for this installation."
+    if os.environ.get("CRACKDOWN_APPIMAGE") == "1":
+        return "Replace the AppImage to update Crackdown."
     try:
         repo, current, installed = release_info(RELEASE)
     except FileNotFoundError:

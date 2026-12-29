@@ -1,6 +1,7 @@
 """Render GTK offscreen against a disposable setup. No game or network."""
 from argparse import Namespace
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, current_thread, main_thread
@@ -30,6 +31,106 @@ def wait_for(condition):
     while not condition():
         assert monotonic() < deadline, "GTK operation timed out"
         settle()
+
+
+def test_title_art():
+    """Art can change underneath the UI. Never write files or start installation."""
+    with TemporaryDirectory() as temp:
+        root = Path(temp) / "package"
+        root.mkdir()
+        (root / "linux").symlink_to(Path(__file__).resolve().parent)
+        data = Path(temp) / "Player data 雪"
+        window = Gtk.OffscreenWindow()
+        options = Namespace(instance=7, diagnostic=False, renderer="vulkan")
+        image = frontend.GdkPixbuf.Pixbuf.new(frontend.GdkPixbuf.Colorspace.RGB, False, 8, 64, 36)
+        image.fill(0x2266CCFF)
+        ok, png = image.save_to_bufferv("png", [], [])
+        assert ok
+        stamp = ()
+        reads = []
+        gate = Event()
+
+        def load(folder):
+            assert current_thread() != main_thread() and folder == data / "assets"
+            reads.append(stamp)
+            if stamp == ("damaged",):
+                raise ValueError("Missing scene")
+            if stamp == ("old",):
+                assert gate.wait(4)
+            if not stamp:
+                return {}
+            return dict.fromkeys(frontend.title_art.IMAGES, png)
+
+        def inspect():
+            nonlocal stamp
+            settle()
+            tick = timer.call_args.args[1]
+            native = lambda: window.get_child().get_style_context().has_class("native")
+            title = next(item for item in children(window) if item.get_name() == "title")
+            stack = next(item for item in children(window) if isinstance(item, Gtk.Stack))
+            assert stack.get_transition_type() == Gtk.StackTransitionType.NONE
+            assert not reads and title.get_visible() and not native()
+            stamp = ("old",)
+            tick()
+            wait_for(lambda: reads)
+            stamp = ("damaged",)
+            gate.set()
+            wait_for(lambda: tick() and len(reads) == 2)
+            settle()
+            assert title.get_visible() and not native()
+            stamp = ("disc",)
+            tick()
+            wait_for(native)
+            assert not title.get_visible()
+            tick()
+            settle()
+            assert len(reads) == 3
+            stamp = ()
+            tick()
+            wait_for(lambda: not native())
+            assert title.get_visible() and not data.exists()
+
+        timer_id = GLib.timeout_add_seconds(60, lambda: False)
+        with patch.object(frontend.title_art, "signature", lambda _: stamp), \
+                patch.object(frontend.title_art, "artwork", load), \
+                patch.object(GLib, "timeout_add_seconds", return_value=timer_id) as timer, \
+                patch.object(Gtk, "main", side_effect=inspect):
+            frontend.show(root, options, data / "prefs", {}, lambda *_: (data, [], {}), None, window)
+            window.destroy()
+            assert GLib.MainContext.default().find_source_by_id(timer_id) is None
+        print("PASS GTK menu art, stale load, damaged media, insertion, reuse, removal and reduced motion")
+
+
+def test_managed_settings():
+    for flag, message in (("RECOMPLAUNCHER", "Updates via RecompLauncher"),
+                          ("CRACKDOWN_APPIMAGE", "Replace the AppImage to update")):
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "package"
+            (root / "payload").mkdir(parents=True)
+            (root / "linux").symlink_to(Path(__file__).resolve().parent)
+            (root / "payload/check_updates.py").touch()
+            prefs = Path(temp) / "Player data 雪/linux-launcher.json"
+            window = Gtk.OffscreenWindow()
+            options = Namespace(instance=7, diagnostic=False, renderer="vulkan")
+            def inspect():
+                settle()
+                buttons = {b.get_label():b for b in children(window) if isinstance(b, Gtk.Button)}
+                buttons["_Settings"].clicked()
+                settle()
+                assert message in [label.get_text() for label in children(window) if isinstance(label, Gtk.Label)]
+                assert not any("update" in name.lower() or "Renderer" in name for name in buttons if name)
+                buttons["_Apply and return"].clicked()
+                assert json.loads(prefs.read_text())["renderer"] == "vulkan"
+                assert not (root / prefs.name).exists()
+            env = {"RECOMPLAUNCHER":"", "RECOMPLAUNCHER_DATA":"", "CRACKDOWN_APPIMAGE":"", "CRACKDOWN_DATA":""}
+            env[flag] = "1"
+            env["RECOMPLAUNCHER_DATA" if flag == "RECOMPLAUNCHER" else "CRACKDOWN_DATA"] = str(prefs.parent)
+            with patch.dict(os.environ, env), patch.object(Gtk, "main", side_effect=inspect), \
+                    patch.object(frontend.subprocess, "Popen") as child:
+                frontend.show(root, options, prefs, {}, lambda *_: (prefs.parent, [], {}), None, window)
+                child.assert_not_called()
+            window.destroy()
+            print("PASS managed settings", flag, "native Vulkan, writable preferences, no self-update actions")
 
 
 def test_window(width=1280, height=800, ready=True):
@@ -278,6 +379,8 @@ def test_window(width=1280, height=800, ready=True):
 
 if __name__ == "__main__":
     Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
+    test_title_art()
+    test_managed_settings()
     test_window()
     test_window(640, 400, ready=False)
     test_window(640, 360)

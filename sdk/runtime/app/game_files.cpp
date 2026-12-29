@@ -97,6 +97,18 @@ std::string Sha1(const std::vector<uint8_t>& data) {
 }
 
 bool FindGame(GameFiles& game) {
+    if (!StorageOverride().empty()) {
+        // An explicit data root must never discover an unrelated disc or executable above the install.
+        const auto installed = StorageDir() / "assets" / ".installed";
+        std::vector<uint8_t> xex;
+        if (!ReadHostFile(installed / IMAGE_XEX, xex) || Sha1(xex) != kImageSha1) {
+            LOGE("Game: no matching executable in the configured assets/.installed directory");
+            return false;
+        }
+        game = {installed, std::move(xex)};
+        AddUpdate(installed, game);
+        return true;
+    }
     fs::path assets = FindFolder("assets");
     std::vector<fs::path> isos;
     std::error_code ec;

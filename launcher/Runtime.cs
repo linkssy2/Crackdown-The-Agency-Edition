@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -28,9 +29,44 @@ namespace PacificCity
             return Path.GetFullPath(Path.Combine(root, Portable(root) ? "game" : Release));
         }
 
+        internal static bool Managed
+        {
+            get { return Environment.GetEnvironmentVariable("RECOMPLAUNCHER") == "1" ||
+                !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA")); }
+        }
+
+        // Only player data moves. The executable, compiler and helpers always come from this installation.
+        internal static string ManagedData(string root)
+        {
+            string path = Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA");
+            if (String.IsNullOrEmpty(path)) return null;
+            const string invalid = "Choose a separate, absolute Crackdown data folder without redirects.";
+            if (!Path.IsPathRooted(path) || Path.GetPathRoot(path).Length < 3)
+                throw new InvalidDataException(invalid);
+            var folder = new DirectoryInfo(path);
+            string data = folder.FullName.TrimEnd('\\');
+            string install = Path.GetFullPath(root).TrimEnd('\\') + "\\";
+            const StringComparison compare = StringComparison.OrdinalIgnoreCase;
+            if (folder.Parent == null || install.StartsWith(data + "\\", compare))
+                throw new InvalidDataException(invalid);
+            foreach (string name in new[] { "assets", "game", "support", "compiler", "payload", "linux", "lib" })
+                if ((data + "\\").StartsWith(install + name + "\\", compare)) throw new InvalidDataException(invalid);
+            for (var current = folder; current != null; current = current.Parent)
+            {
+                if (current.Exists && (current.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException(invalid);
+            }
+            return data;
+        }
+
+        internal static string GameData(string root)
+        {
+            return ManagedData(root) ?? GameDirectory(root);
+        }
+
         internal static string PreferencesPath(string root)
         {
-            return Path.Combine(root, Portable(root) ? "launcher" : @"out\launcher", "preferences.ini");
+            return Path.Combine(ManagedData(root) ?? root, Portable(root) ? "launcher" : @"out\launcher", "preferences.ini");
         }
 
         internal static bool? SkipIntroPreference(string root, string[] rows = null)
@@ -52,7 +88,7 @@ namespace PacificCity
         // Display the existing top-level game option until the user chooses a launcher override.
         internal static bool SkipIntroDefault(string root)
         {
-            string path = Path.Combine(GameDirectory(root), "settings.toml");
+            string path = Path.Combine(GameData(root), "settings.toml");
             if (!File.Exists(path)) return true;
             foreach (string row in File.ReadLines(path))
             {
@@ -67,6 +103,8 @@ namespace PacificCity
 
         internal static string InputDirectory(string root)
         {
+            string data = ManagedData(root);
+            if (data != null) return Path.Combine(data, "assets");
             string assets = Path.Combine(root, "assets");
             // Match FindGame's side-by-side installation fallback only for an empty package.
             if (Portable(root) && File.Exists(Path.Combine(assets, "SETUP.txt")) &&
@@ -166,7 +204,7 @@ namespace PacificCity
         internal static bool SupportsUpdate(string game)
         {
             // A fresh compiler installation can build the update DLL on first use.
-            var dll = new FileInfo(Path.Combine(game, "Crackdown.update.dll"));
+            var dll = new FileInfo(Path.Combine(ManagedData(Path.GetDirectoryName(game)) ?? game, "Crackdown.update.dll"));
             if (dll.Exists && dll.Length > 0) return true;
             string config = Path.Combine(game, @"compiler\config\game.toml");
             return File.Exists(Path.Combine(game, @"compiler\xex_recomp.exe")) &&
@@ -197,28 +235,29 @@ namespace PacificCity
                     if (!file.Exists || file.Length == 0)
                         return "Restore " + name + " in the " + folderName + " folder, then refresh.";
                 }
-                var profile = new DirectoryInfo(Path.Combine(game, "hdd7"));
+                string data = ManagedData(root);
+                var profile = new DirectoryInfo(Path.Combine(data ?? game, "hdd7"));
                 var marker = new FileInfo(Path.Combine(profile.FullName, "profile.bin"));
                 // The portable host creates profile 7 on first launch. Never ship a personal save.
                 if ((!portable && (!profile.Exists || !marker.Exists)) ||
                     (profile.Exists && (profile.Attributes & FileAttributes.ReparsePoint) != 0) ||
                     (marker.Exists && (marker.Attributes & FileAttributes.ReparsePoint) != 0) ||
                     File.Exists(profile.FullName) || Directory.Exists(marker.FullName))
-                    return "Check the hdd7 save folder and its profile.bin in the " + folderName + " folder.";
+                    return "Check the hdd7 save folder and its profile.bin in the " + (data == null ? folderName : "data") + " folder.";
 
                 // XEXRecomp chooses the nearest assets directory above the executable.
                 foreach (string folder in portable ? new[] { "game" } : new[] { Release, @"out\build", "out" })
-                    if (Directory.Exists(Path.Combine(root, folder, "assets")))
+                    if (data == null && Directory.Exists(Path.Combine(root, folder, "assets")))
                         return "Another assets folder in " + folder + " hides the project's game files.";
                 if (portable)
                 {
                     canInstall = true;
-                    var ready = new FileInfo(Path.Combine(root, @"assets\.crackdown-ready-v3.json"));
-                    if (File.Exists(Path.Combine(root, @"support\.prepare-required")) ||
+                    var ready = new FileInfo(Path.Combine(data ?? root, @"assets\.crackdown-ready-v3.json"));
+                    if (File.Exists(Path.Combine(data ?? root, @"support\.prepare-required")) ||
                         !ready.Exists || ready.Length == 0 || (ready.Attributes & FileAttributes.ReparsePoint) != 0)
                         return "Select Prepare files to build this version from the game, Title Update 6 and both packs in assets.";
-                    var module = new FileInfo(Path.Combine(game, "Crackdown.update.dll"));
-                    if (!module.Exists || module.Length == 0)
+                    var module = new FileInfo(Path.Combine(data ?? game, "Crackdown.update.dll"));
+                    if (!module.Exists || module.Length == 0 || (module.Attributes & FileAttributes.ReparsePoint) != 0)
                         return "Select Prepare files to rebuild Crackdown.update.dll.";
                 }
                 string assets = AssetDirectory(root);
@@ -251,13 +290,65 @@ namespace PacificCity
             return PythonStart(root, Setup + " prepare" + (diagnostic ? " --diagnostic" : ""));
         }
 
+        // .NET Framework has no ArgumentList. Escape trailing slashes before the closing quote.
+        static string PathOption(string option, string path)
+        {
+            if (String.IsNullOrWhiteSpace(path) || path.IndexOfAny(new[] { '"', '\r', '\n', '\0' }) >= 0)
+                throw new ArgumentException("Expected a file or folder for " + option + ".");
+            path = Path.GetFullPath(path);
+            return "\"" + option + "=" + path + new string('\\', path.Length - path.TrimEnd('\\').Length) + "\"";
+        }
+
+        internal static ProcessStartInfo RecompStart(string root, string[] args)
+        {
+            const string usage = "Use prepare [--game=<path>] [--tu=<path>] [--dlc1=<path>] [--dlc2=<path>] or launch.";
+            if (args.Length == 0 || (args[0] != "prepare" && (args[0] != "launch" || args.Length != 1)))
+                throw new ArgumentException(usage);
+            string command = Setup + " " + PathOption("--root", root) + " --recomplauncher " + args[0];
+            var options = new HashSet<string>(StringComparer.Ordinal) { "--game", "--tu", "--dlc1", "--dlc2" };
+            for (int i = 1; i < args.Length; i++)
+            {
+                int split = args[i].IndexOf('=');
+                if (split < 1 || !options.Remove(args[i].Substring(0, split))) throw new ArgumentException(usage);
+                command += " " + PathOption(args[i].Substring(0, split), args[i].Substring(split + 1));
+            }
+            return PythonStart(root, command);
+        }
+
+        // Forward the protocol verbatim, including wrong-input and progress lines.
+        // Drain both pipes during the run so a verbose compiler cannot block setup.
+        internal static int RunRecomp(ProcessStartInfo command, TextWriter output, TextWriter errors)
+        {
+            using (var helper = Process.Start(command))
+            {
+                if (helper == null) throw new InvalidOperationException("Windows could not start the launcher helper.");
+                var stderr = Task.Run(() => Forward(helper.StandardError, errors));
+                Forward(helper.StandardOutput, output);
+                helper.WaitForExit();
+                stderr.GetAwaiter().GetResult();
+                return helper.ExitCode;
+            }
+        }
+
+        static void Forward(TextReader reader, TextWriter writer)
+        {
+            string line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                writer.WriteLine(line);
+                writer.Flush();
+            }
+        }
+
         internal static ProcessStartInfo UpdateStart(string root)
         {
+            if (Managed) throw new InvalidOperationException("RecompLauncher manages updates for this installation.");
             return PythonStart(root, @"support\payload\check_updates.py");
         }
 
         internal static ProcessStartInfo InstallUpdateStart(string root, string tag)
         {
+            if (Managed) throw new InvalidOperationException("RecompLauncher manages updates for this installation.");
             if (tag == null || !System.Text.RegularExpressions.Regex.IsMatch(tag, @"\Av?[0-9]{1,6}(\.[0-9]{1,6}){1,2}\z"))
                 throw new InvalidDataException("The launcher received an invalid update version.");
             using (var launcher = Process.GetCurrentProcess())
@@ -282,6 +373,8 @@ namespace PacificCity
             };
             start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
             start.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+            string data = ManagedData(root);
+            if (data != null) start.EnvironmentVariables["RECOMPLAUNCHER_DATA"] = data;
             return start;
         }
 
@@ -327,11 +420,13 @@ namespace PacificCity
         internal static ProcessStartInfo GameStart(string root, bool diagnostic, bool? skipIntro = null)
         {
             string dir = GameDirectory(root);
+            string data = ManagedData(root);
             var start = new ProcessStartInfo(Path.Combine(dir, "Crackdown.exe"), "--instance 7") {
-                WorkingDirectory = dir, UseShellExecute = false
+                WorkingDirectory = data ?? dir, UseShellExecute = false
             };
             // Only the game child gets the production settings. Do not inherit test sessions or input scripts.
             var env = start.EnvironmentVariables;
+            if (data != null) env["RECOMPLAUNCHER_DATA"] = data;
             var keys = new string[env.Count];
             env.Keys.CopyTo(keys, 0);
             foreach (string key in keys)
@@ -359,6 +454,11 @@ namespace PacificCity
         internal static ProcessStartInfo StartCommand(string root, bool diagnostic, bool shortcut, bool? skipIntro = null)
         {
             string error = Verify(root);
+            // The calling process already holds the game lock. Verify the managed
+            // receipt without taking a second lock or rebuilding anything.
+            if (error == null && Managed && Portable(root) &&
+                RunRecomp(PythonStart(root, Setup + " ready"), TextWriter.Null, TextWriter.Null) != 0)
+                error = "Select Prepare files to rebuild Crackdown for this version.";
             if (error == null) return GameStart(root, diagnostic, skipIntro);
             if (shortcut && Portable(root))
                 return new ProcessStartInfo(Path.Combine(root, "Crackdown Launcher.exe")) {

@@ -252,6 +252,25 @@ namespace PacificCity
             Render(ui, Path.Combine(previews, "portable-menu.png"));
             Check(play.TranslatePoint(new Point(0, 0), surface).Y > 318 &&
                 mods.TranslatePoint(new Point(0, mods.ActualHeight), surface).Y < 637, "four menu choices overlap the title or footer");
+            var development = new Launcher(Directory.GetCurrentDirectory());
+            var textures = System.Threading.Tasks.Task.Run(() =>
+                development.ReadTitle(Path.Combine(Directory.GetCurrentDirectory(), "assets"))).GetAwaiter().GetResult();
+            development.Window.Close();
+            Check(textures != null && textures.Values.All(t => t.IsFrozen), "disc menu textures");
+            ui.ApplyTitle(textures);
+            Render(ui, Path.Combine(previews, "disc-menu.png"));
+            Check(ui.Find<Image>("City").Source == textures["background"] &&
+                ui.Find<Grid>("Poster").Visibility == Visibility.Collapsed &&
+                Math.Abs(play.TranslatePoint(new Point(play.ActualWidth / 2, 0), surface).X - 600) < 1 &&
+                mods.TranslatePoint(new Point(0, mods.ActualHeight), surface).Y < 606, "disc menu positioning");
+            ui.Navigate("Options");
+            Render(ui, Path.Combine(previews, "disc-settings.png"));
+            Check(ui.Find<TextBlock>("GameTab").Text == "Settings", "disc menu tab");
+            ui.Navigate("Home");
+            ui.ApplyTitle(null);
+            Render(ui, Path.Combine(previews, "disc-removed.png"));
+            Check(ui.Find<Image>("City").Source == null && ui.Find<Grid>("Poster").Visibility == Visibility.Visible &&
+                ui.Find<StackPanel>("Choices").HorizontalAlignment == HorizontalAlignment.Left, "disc removal fallback");
             mods.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(ui.Find<StackPanel>("ModsPage").Visibility == Visibility.Visible &&
                 ui.Find<TextBlock>("ModTitle").Text == "Judge Dredd" && !action.IsEnabled &&
@@ -287,6 +306,18 @@ namespace PacificCity
         {
             if (args.Length >= 2 && args[0] == "-B")
             {
+                if (args[1] == @"support\payload\setup_backend.py")
+                {
+                    if (args.Length < 5 || args[2] != "--root=" + Directory.GetCurrentDirectory() + "\\" ||
+                        args[3] != "--recomplauncher") return 2;
+                    Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+                    Console.WriteLine("progress 0.125 V\u00e9rification");
+                    Console.WriteLine(String.Join("|", args.Skip(4)));
+                    if (args[4] == "launch") return 43;
+                    if (args.Length == 5) return 0;
+                    Console.Error.WriteLine("wrong-input game Pi\u00e8ce");
+                    return 7;
+                }
                 if (args[1] == @"support\payload\check_updates.py")
                 {
                     Console.WriteLine("update|v0.1.4");
@@ -439,6 +470,26 @@ namespace PacificCity
                 Check(saved.Find<CheckBox>("SkipIntro").IsChecked == true &&
                     File.ReadAllText(settings) == "skip_intro = false\n", "intro preference or game settings changed");
                 saved.Window.Close();
+                string managed = Path.Combine(test, "Managed data");
+                string previous = Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA");
+                try
+                {
+                    Environment.SetEnvironmentVariable("RECOMPLAUNCHER_DATA", managed);
+                    var client = new Launcher(test);
+                    client.Navigate("Options");
+                    var button = client.Find<Button>("CheckUpdates");
+                    Check(button.Visibility == Visibility.Collapsed && !button.IsEnabled &&
+                        client.Find<TextBlock>("ManagedUpdates").Visibility == Visibility.Visible, "managed update UI");
+                    Check((string)client.Find<Button>("Folder").ToolTip == Path.Combine(managed, "assets") &&
+                        client.Find<Button>("Folder").IsEnabled, "open managed assets for skipped setup");
+                    client.Find<CheckBox>("Quiet").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(File.Exists(Path.Combine(managed, @"launcher\preferences.ini")), "managed launcher settings");
+                    client.Window.Close();
+                }
+                finally { Environment.SetEnvironmentVariable("RECOMPLAUNCHER_DATA", previous); }
+                File.Delete(Path.Combine(managed, @"launcher\preferences.ini"));
+                foreach (string sub in new[] { "launcher", "assets", "mods", "" })
+                    Directory.Delete(Path.Combine(managed, sub));
                 File.Delete(settings);
                 File.Delete(Path.Combine(test, @"launcher\preferences.ini"));
                 File.Delete(Path.Combine(test, @"launcher\logs\prepare.log"));
