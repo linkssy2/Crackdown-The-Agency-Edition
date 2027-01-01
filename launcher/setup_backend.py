@@ -27,6 +27,7 @@ READY = ".crackdown-ready-v3.json"
 LEGACY_READY = ".crackdown-ready.json"
 PENDING = "support/.prepare-required"
 WINDOWS = os.name == "nt"
+DLC_KEYS = ("dlc1", "dlc2")
 
 
 class WrongInput(ValueError):
@@ -268,16 +269,19 @@ def install(root, args, say, log=None):
     if target.exists() and not (target / "default.xex").is_file():
         raise ValueError("Incomplete assets/.installed directory. Move it aside and prepare again.")
     if target not in (assets, assets / ".installed"):
-        verify_assets(target, PACKS)
+        verify_assets(target, PACKS[:2])
     existing = target.is_dir()
     source = args.game or (target if existing else find_disc(assets))
     locations = [target, assets]
     if source.is_dir():
         locations.append(source)
-    say("progress 0.010 Checking Title Update 6 and both packs")
-    files = [(package_file(key, selected, pack, locations), pack)
-             for (key, selected), pack in zip((("update", args.tu), ("dlc1", args.dlc1),
-                                                ("dlc2", args.dlc2)), PACKS[1:])]
+    say("progress 0.010 Checking Title Update 6")
+    files = [(package_file("update", args.tu, PACKS[1], locations), PACKS[1])]
+    # Honor older callers' explicit selections. Never import loose add-ons by default.
+    for key, pack in zip(DLC_KEYS, PACKS[2:]):
+        selected = getattr(args, key, None)
+        if selected:
+            files.append((package_file(key, selected, pack, locations), pack))
     marker = local(assets / READY)
     with tempfile.TemporaryDirectory(prefix=".setup-", dir=assets) as tmp:
         stage = Path(tmp)
@@ -299,6 +303,8 @@ def install(root, args, say, log=None):
             if existing and dest.exists():
                 verify_file(dest, pack)
                 continue
+            if target not in (assets, assets / ".installed"):
+                raise ValueError("Install add-ons from the launcher that owns the shared game files.")
             copy = stage / pack[1]
             copy.parent.mkdir(parents=True, exist_ok=True)
             copy_package(path, index, pack, copy)
@@ -306,7 +312,7 @@ def install(root, args, say, log=None):
             if existing:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 xdvdfs.publish_noreplace(copy, dest)
-        verify_assets(target if existing else stage, PACKS)
+        verify_assets(target if existing else stage, PACKS[:2])
         if not existing:
             xdvdfs.publish_noreplace(stage, target)
         build, reused = prepare_runtime(root, target, marker, say, log)
@@ -355,7 +361,7 @@ def launch(root, dry_run, fds, *, instance=7, renderer=None, diagnostic=False, d
             if file.is_file() and file.stat().st_nlink > 1:
                 raise ValueError(f"Refusing redirected data at {file}")
         assets = local(data / "assets")
-        verify_assets(local(assets / ".installed" if data != root else asset_directory(assets)), PACKS)
+        verify_assets(local(assets / ".installed" if data != root else asset_directory(assets)), PACKS[:2])
         command = [str(runtime / "Crackdown.exe"), "--instance", str(instance)]
         if deck:
             command.append("--deck")
@@ -412,9 +418,105 @@ def scan_package(pack, target, assets, sources):
     return state
 
 
+def dlc_paths(root):
+    data = data_root(root)
+    assets = local(data / "assets")
+    target = local(assets / ".installed" if data != root else asset_directory(assets))
+    # A raw pack in the input tree has not been installed until a disc exists there.
+    if target == assets and not (target / "default.xex").is_file():
+        target = local(assets / ".installed")
+    return assets, target
+
+
+def check_dlc(root, target, key, pack):
+    verify_file(local(target / pack[1]), pack)
+    if key == "dlc1":
+        from overlays import dlc_menu_ready
+        if not dlc_menu_ready(game_paths(root)[1]):
+            raise ValueError("Repair the Free-For-All menu in DLC.")
+
+
+def scan_dlc(root, report=None):
+    """Check each add-on independently. Never mix these results into base readiness."""
+    states = {}
+    for key, pack in zip(DLC_KEYS, PACKS[2:]):
+        state = "invalid"
+        try:
+            assets, target = dlc_paths(root)
+            if (target / pack[1]).exists():
+                state = "damaged"
+                check_dlc(root, target, key, pack)
+                state = "installed"
+            else:
+                state = scan_package(pack, target, assets, [])
+        except (OSError, ValueError):
+            pass
+        states[key] = state
+        if report is not None:
+            report(key, state)
+    return states
+
+
+def verify_dlc(root, key, say):
+    pack = PACKS[DLC_KEYS.index(key) + 2]
+    say(f"progress 0.050 Verifying {pack[0]}")
+    try:
+        check_dlc(root, dlc_paths(root)[1], key, pack)
+    except (OSError, ValueError) as error:
+        raise WrongInput(key, f"Repair {pack[0]} in DLC. {error}") from error
+    say(f"progress 1.000 {pack[0]} verified")
+
+
+def install_dlc(root, key, selected, say):
+    """Install or repair one add-on under the setup lock. Keep the build receipt intact."""
+    if not prepared_build(root):
+        raise ValueError("Prepare the game files before installing DLC.")
+    assets, target = dlc_paths(root)
+    if target not in (assets, assets / ".installed"):
+        raise ValueError("Install add-ons from the launcher that owns the shared game files.")
+    pack = PACKS[DLC_KEYS.index(key) + 2]
+    say(f"progress 0.050 Checking game files and {pack[0]}")
+    verify_assets(target, PACKS[:2])
+    dest = local(target / pack[1])
+    existing = dest.exists()
+    valid = False
+    if existing:
+        try:
+            verify_file(dest, pack)
+            valid = True
+        except ValueError:
+            if target == assets or not dest.is_file() or dest.stat().st_nlink != 1:
+                raise WrongInput(key, f"Move the damaged {pack[0]} file aside first: {dest}") from None
+    if selected or not valid:
+        path, index = package_file(key, selected, pack, (target, assets))
+    say(f"progress 0.450 Preparing {pack[0]}")
+    with tempfile.TemporaryDirectory(prefix=".dlc-", dir=assets) as tmp:
+        source = dest
+        if not valid:
+            source = Path(tmp) / dest.name
+            copy_package(path, index, pack, source)
+            verify_file(source, pack)
+        if key == "dlc1":
+            from overlays import prepare_dlc_menu
+            prepare_dlc_menu(target, game_paths(root)[1], source)
+        if not valid:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if existing:
+                backup = Path(tempfile.mkdtemp(prefix=".dlc-backup-", dir=assets)) / dest.name
+                say(f"progress 0.900 Backing up the damaged file to {backup}")
+                xdvdfs.publish_noreplace(dest, backup)
+            try:
+                xdvdfs.publish_noreplace(source, dest)
+            except OSError:
+                if existing and not dest.exists():
+                    xdvdfs.publish_noreplace(backup, dest)
+                raise
+    say(f"progress 1.000 {pack[0]} installed")
+
+
 def scan_assets(root, report=None):
     """Inspect standalone setup inputs without creating a directory, lock, marker or log."""
-    states = dict.fromkeys(("game", "update", "dlc1", "dlc2", "build"), "missing")
+    states = dict.fromkeys(("game", "update", "build"), "missing")
     def result(key, state):
         states[key] = state
         if report is not None:
@@ -435,12 +537,11 @@ def scan_assets(root, report=None):
     except (OSError, ValueError):
         discs, game = [], "invalid"
     sources = discs if len(discs) == 1 and discs[0].is_dir() else []
-    for key, pack in zip(("update", "dlc1", "dlc2"), PACKS[1:]):
-        try:
-            state = scan_package(pack, target, assets, sources)
-        except (OSError, ValueError):
-            state = "invalid"
-        result(key, state)
+    try:
+        state = scan_package(PACKS[1], target, assets, sources)
+    except (OSError, ValueError):
+        state = "invalid"
+    result("update", state)
 
     if ((existing and not (target / "default.xex").is_file()) or
             (WINDOWS and (root / "game/assets").exists())):
@@ -478,12 +579,18 @@ def main():
     parser.add_argument("--recomplauncher", action="store_true")
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("scan", help="Verify available setup files without installing them")
+    actions.add_parser("scan-dlc", help="Check available and installed add-ons")
+    actions.add_parser("verify-dlc").add_argument("key", choices=DLC_KEYS)
+    addon = actions.add_parser("install-dlc", help="Install or repair one optional add-on")
+    addon.add_argument("key", choices=DLC_KEYS)
+    addon.add_argument("--file", type=Path)
     actions.add_parser("ready", help="Check the build receipt without modifying files")
     prepare = actions.add_parser("prepare")
     prepare.add_argument("--diagnostic", action="store_true")
     prepare.add_argument("--game", "--iso", "--game-folder", type=Path)
-    for key in ("tu", "dlc1", "dlc2"):
-        prepare.add_argument("--" + key, type=Path)
+    prepare.add_argument("--tu", type=Path)
+    for key in DLC_KEYS:
+        prepare.add_argument("--" + key, type=lambda value: Path(value) if value else None)
     actions.add_parser("launch").add_argument("--dry-run", action="store_true")
     deck = actions.add_parser("deck", help="Prepare and play the Windows package on Steam Deck through Proton")
     deck.add_argument("--renderer", choices=("d3d11", "d3d12", "vulkan"), help="Override the graphics API for this run")
@@ -499,8 +606,9 @@ def main():
     root = args.root.resolve(strict=True)
     if args.action == "ready":
         return 0 if prepared_build(root) else 1
-    if args.action == "scan":
-        scan_assets(root, lambda key, state: print(f"asset {key} {state}", flush=True))
+    if args.action in ("scan", "scan-dlc"):
+        scan = scan_assets if args.action == "scan" else scan_dlc
+        scan(root, lambda key, state: print(f"asset {key} {state}", flush=True))
         return 0
     with exclusive(root) as fds:
         if args.action == "deck":
@@ -508,7 +616,7 @@ def main():
         if args.action == "launch":
             return launch(root, args.dry_run, fds)
         output = nullcontext()
-        if args.diagnostic:
+        if args.action == "prepare" and args.diagnostic:
             logs = local(data_root(root) / "launcher/logs")
             logs.mkdir(parents=True, exist_ok=True)
             path = local(logs / "prepare.log")
@@ -521,7 +629,12 @@ def main():
                 if log:
                     print(line, file=log, flush=True)
             try:
-                install(root, args, say, log)
+                if args.action == "install-dlc":
+                    install_dlc(root, args.key, args.file, say)
+                elif args.action == "verify-dlc":
+                    verify_dlc(root, args.key, say)
+                else:
+                    install(root, args, say, log)
             except (OSError, ValueError) as error:
                 say(" ".join(str(error).splitlines()))
                 return 1

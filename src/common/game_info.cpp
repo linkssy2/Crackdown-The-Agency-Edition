@@ -266,13 +266,16 @@ void Loaded() {
             }, std::memory_order_release);
 
             if (diag::Perf()) xdk::g_world_glow.store(crackdown::WorldGlow, std::memory_order_release);
-            kernel::preload::on_mounted = [](uint64_t available) {
-                if (available >= 3072 * kernel::preload::kMiB) crackdown::PreloadCityBuildings();
-                else LOGR("Crackdown world preload skipped: limited available memory");
-            };
         }
     }
     crackdown::ConfigureDownloadableContent(kernel::LoadedImage().title_id, kernel::LoadedImage().entry);
+    // Mount once after XAM has verified all installed packs and before resource preload.
+    kernel::preload::on_mounted = [](uint64_t available) {
+        crackdown::judge_dredd::Mount(crackdown::verified_free_for_all, crackdown::verified_four_play);
+        if (!crackdown::native_world_streaming) return;
+        if (available >= 3072 * kernel::preload::kMiB) crackdown::PreloadCityBuildings();
+        else LOGR("Crackdown world preload skipped: limited available memory");
+    };
     gpu::g_material_texture_slots.store(WorldMaterialTextures, std::memory_order_release);
     crackdown::ConfigureRendering();
     crackdown::InitializeFrameRate(app::Get().fps_cap);

@@ -4,6 +4,7 @@ from contextlib import ExitStack
 from copy import copy
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -21,10 +22,10 @@ import setup_backend  # noqa: E402
 import title_art  # noqa: E402
 
 RENDERER_NAMES = {"vulkan": "Vulkan (native)", "d3d12": "Direct3D 12 (Proton)", "d3d11": "Direct3D 11 (Proton)"}
-ASSETS = {"game": "Game disc", "update": "Title Update 6", "dlc1": "Free-For-All Pack",
-          "dlc2": "Four-Play Pack", "build": "Game build"}
+ASSETS = {"game": "Game disc", "update": "Title Update 6", "build": "Game build"}
+DLC = {"dlc1": "Free-For-All Pack", "dlc2": "Four-Play Pack"}
 INPUT_STATUS = {"ready": "Verified", "installed": "Installed and verified", "missing": "Missing",
-                "invalid": "Invalid", "multiple": "Multiple matches"}
+                "invalid": "Invalid", "multiple": "Multiple matches", "damaged": "Needs repair"}
 
 
 def gamepad(library, window, stack, navigate):
@@ -305,7 +306,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     main.set_halign(Gtk.Align.START)
     main.set_valign(Gtk.Align.CENTER)
     scroll.add(main)
-    home, settings, files, mods = box(), box(), box(), box()
+    home, settings, files, mods, dlc = box(), box(), box(), box(), box()
     if compact:
         settings.set_spacing(2)
     # On short screens the Settings and Installation headings replace the masthead.
@@ -336,7 +337,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     tab.set_no_show_all(True)
     footer.set_center_widget(tab)
     footer.pack_end(label("LINUX    /    TU6"), False, False, 20)
-    for page, key in ((home, "home"), (settings, "settings"), (files, "files"), (mods, "mods")):
+    for page, key in ((home, "home"), (settings, "settings"), (files, "files"), (mods, "mods"), (dlc, "dlc")):
         stack.add_named(page, key)
     status = label("", "ready")
     status.set_max_width_chars(38)
@@ -445,7 +446,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
                     prepare_button.set_sensitive(valid)
                     if not valid:
                         folder = prefs.parent / "assets" if prefs.parent != root else "assets"
-                        detail = f"Put your disc and one copy of each package in {folder}, then refresh. TU6 and DLC can be loose files, ZIPs or RARs."
+                        detail = f"Put your disc and Title Update 6 in {folder}, then refresh. TU6 can be a loose file, ZIP or RAR. DLC is optional."
                     if detail:
                         report.set_text(report.get_text() + "\n" + detail)
                 else:
@@ -463,7 +464,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
             try:
                 if full_scan:
                     inputs = setup_backend.scan_assets(root, lambda k, s: GLib.idle_add(report_rows, k, s))
-                    built = all(value in ("ready", "installed") for value in inputs.values())
+                    built = all(inputs[k] in ("ready", "installed") for k in ASSETS)
                 else:
                     built = native_only() or not native or not backend.is_file() or setup_backend.prepared_build(root)
                 if built:
@@ -495,6 +496,8 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
             settings_button.grab_focus()
         elif page == mods:
             mods_button.grab_focus()
+        elif page == dlc:
+            dlc_button.grab_focus()
         elif (page == files and not files_from_play) or not play.get_sensitive():
             files_button.grab_focus()
         else:
@@ -557,11 +560,11 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     mod_actions = {"available": ("_Download and install", "install"), "repair": ("_Reinstall", "install"),
                    "enabled": ("_Disable", "disable"), "disabled": ("_Enable", "enable")}
     mod_action = None
-    mod_busy = False
+    addon_busy = False
 
     def mod_finished(state, detail):
-        nonlocal mod_busy, mod_action
-        mod_busy = False
+        nonlocal addon_busy, mod_action
+        addon_busy = False
         text, mod_action = mod_actions.get(state, ("_Retry", "status"))
         mod_button.set_label(text)
         mod_button.set_visible(state != "unavailable")
@@ -571,10 +574,10 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
         (mod_button if mod_button.get_visible() else mod_back).grab_focus()
 
     def change_mod(action):
-        nonlocal mod_busy
-        if mod_busy or not stack.is_sensitive():
+        nonlocal addon_busy
+        if addon_busy or not stack.is_sensitive():
             return
-        mod_busy = True
+        addon_busy = True
         stack.set_visible_child(mods)
         stack.set_sensitive(False)
         mod_status.set_name("detail")
@@ -596,7 +599,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
         Thread(target=work, daemon=True).start()
 
     updating = False
-    window.connect("delete-event", lambda *_: mod_busy or updating)
+    window.connect("delete-event", lambda *_: addon_busy or updating)
     mods.add(label("Mods", "edition"))
     mods.add(label("Judge Dredd"))
     mods.add(label("Campaign  /  Five Agent stages", "detail"))
@@ -610,13 +613,96 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     mod_back = button("_Main menu", back)
     mods.add(mod_back)
 
+    dlc.add(label("Optional DLC", "edition"))
+    dlc_status = label("", "detail")
+    dlc_status.set_line_wrap(True)
+    dlc_status.set_line_wrap_mode(2)
+    dlc_status.set_max_width_chars(38)
+    dlc.add(dlc_status)
+    dlc_controls = {}
+    dlc_states = {}
+
+    def change_dlc(key=None):
+        nonlocal addon_busy
+        if addon_busy or not stack.is_sensitive():
+            return
+        stack.set_visible_child(dlc)
+        state = dlc_states.get(key)
+        source = None
+        if state in ("missing", "invalid", "multiple"):
+            picker = Gtk.FileChooserDialog(title="Select " + DLC[key], transient_for=window,
+                                           action=Gtk.FileChooserAction.OPEN)
+            picker.add_buttons("_Cancel", Gtk.ResponseType.CANCEL, "_Install", Gtk.ResponseType.OK)
+            try:
+                if picker.run() != Gtk.ResponseType.OK or not picker.get_filename():
+                    return
+                source = Path(picker.get_filename())
+            finally:
+                picker.destroy()
+        addon_busy = True
+        stack.set_sensitive(False)
+        dlc_status.set_text("Checking DLC…")
+
+        def finished(states, message):
+            nonlocal addon_busy, dlc_states
+            addon_busy = False
+            dlc_states = states
+            rows = []
+            for pack, control in dlc_controls.items():
+                status = states.get(pack)
+                control.set_sensitive(status is not None)
+                if status:
+                    rows.append(f"{DLC[pack]} — {INPUT_STATUS[status]}")
+                    action = {"ready": "Install", "installed": "Verify", "damaged": "Repair"}.get(status, "Choose")
+                    control.set_label(f"{action} {DLC[pack]}" + ("…" if action == "Choose" else ""))
+            if message:
+                rows.append(message)
+            dlc_status.set_text("\n".join(rows))
+            stack.set_sensitive(True)
+            (dlc_controls[key or "dlc1"] if states else dlc_back).grab_focus()
+
+        def progress(line):
+            GLib.idle_add(dlc_status.set_text, line.split(" ", 2)[-1] if line.startswith("progress ") else line)
+
+        def work():
+            if getattr(options, "renderer", "vulkan") != "vulkan":
+                GLib.idle_add(finished, {}, "For Proton, open DLC in the Windows companion launcher.")
+                return
+            message = ""
+            try:
+                if key:
+                    with setup_backend.exclusive(root):
+                        if state == "installed":
+                            setup_backend.verify_dlc(root, key, progress)
+                        else:
+                            setup_backend.install_dlc(root, key, source, progress)
+            except (ImportError, OSError, ValueError, RuntimeError) as error:
+                message = str(error)
+            try:
+                states = setup_backend.scan_dlc(root)
+            except (ImportError, OSError, ValueError, RuntimeError) as error:
+                states, message = {}, message or str(error)
+            GLib.idle_add(finished, states, message)
+
+        Thread(target=work, daemon=True).start()
+
+    for pack, name in DLC.items():
+        dlc_controls[pack] = button(name, lambda _, key=pack: change_dlc(key))
+        dlc.add(dlc_controls[pack])
+    dlc.add(button("_Rescan DLC", lambda *_: change_dlc()))
+    dlc_back = button("_Return", back)
+    dlc.add(dlc_back)
+
     play = button("_Play", start)
     play.set_name("start")
     home.add(play)
     files_button = button("_Game files", open_files)
+    dlc_button = button("_DLC", lambda *_: change_dlc())
     mods_button = button("_Mods", lambda *_: change_mod("status"))
     settings_button = button("_Settings", lambda *_: stack.set_visible_child(settings))
     home.add(files_button)
+    if backend.is_file():
+        home.add(dlc_button)
     home.add(mods_button)
     home.add(settings_button)
     home.add(button("_Quit", lambda *_: window.destroy()))
@@ -636,22 +722,29 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
             GLib.idle_add(finished, str(error), False)
 
     checker = root / "payload/check_updates.py"
-    if native_only():
-        settings.add(label("Updates via RecompLauncher" if managed() else "Replace the AppImage to update", "detail"))
+    if managed():
+        settings.add(label("Updates via RecompLauncher", "detail"))
     elif checker.is_file():
         update_tag = None
 
         def update_finished(message, ok):
             nonlocal update_tag
-            match = re.fullmatch(r"update\|(v?[0-9]{1,6}(?:\.[0-9]{1,6}){1,2})", message) if ok else None
+            match = re.fullmatch(r"update\|(v?[0-9]{1,6}(?:\.[0-9]{1,6}){1,2})(?:\|([^|]+))?", message) if ok and not native_only() else None
             update_tag = match.group(1) if match else None
             if update_tag:
-                message = ("Close the game first. Reuses unchanged files and removes obsolete package files. "
+                message = ((match[2] + " " if match[2] else "") + "Close the game first. Reuses unchanged files and removes obsolete package files. "
                            "Keeps saves, settings, mods and assets. Run Prepare from assets if prompted.")
             updates.set_label(f"_Install {update_tag} and close launcher" if update_tag else "_Check for updates")
-            updates.set_tooltip_text(message if update_tag else "Check GitHub for a newer version of The Agency Edition")
+            updates.set_tooltip_text(message if update_tag else "Check GitHub and GitLab for a newer version of The Agency Edition")
             update_status.set_name("ready" if ok else "warning")
-            update_status.set_text(message)
+            page = re.fullmatch(
+                r"Replace the AppImage with (v[0-9.]+) from (https://(?:github\.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag"
+                r"|gitlab\.com/linkssy4/crackdown-the-agency-edition/-/releases)/\1)(.*)", message) if ok else None
+            if page:
+                update_status.set_markup(f'Replace the AppImage from <a href="{page[2]}">release {page[1]}</a>.'
+                                         + GLib.markup_escape_text(page[3]))
+            else:
+                update_status.set_text(message)
             updates.set_sensitive(True)
 
         def installed_update(message, ok):
@@ -703,7 +796,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
             Thread(target=check_updates, daemon=True).start()
 
         updates = button("_Check for updates", start_check)
-        updates.set_tooltip_text("Check GitHub for a newer version of The Agency Edition")
+        updates.set_tooltip_text("Check GitHub and GitLab for a newer version of The Agency Edition")
         update_status = label("", "detail")
         update_status.set_max_width_chars(40)
         update_status.set_line_wrap(True)
@@ -729,7 +822,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
             if not prepare_button.is_sensitive() or getattr(options, "renderer", "vulkan") != "vulkan":
                 return
             stack.set_sensitive(False)
-            report.set_text("Checking your disc and packages in assets…")
+            report.set_text("Checking your disc and Title Update 6 in assets…")
             args = [str(backend), "prepare"]
             if options.diagnostic:
                 args.append("--diagnostic")
@@ -804,7 +897,7 @@ def show(root, options, prefs, saved, prepare, launch, window=None):
     if not contrast:
         def title_page(*_):
             page = stack.get_visible_child_name()
-            tab.set_text({"home": "Main Menu", "mods": "Mods", "files": "Game Files", "settings": "Settings"}[page])
+            tab.set_text({"home": "Main Menu", "mods": "Mods", "dlc": "DLC", "files": "Game Files", "settings": "Settings"}[page])
             stack.set_name("subpage" if page != "home" else "actions")
 
         def title_changed(pixels):

@@ -69,19 +69,21 @@ def payload(windows=False):
 
 
 def package_stream(name, file):
-    """Ship the shared profile verbatim after checking its release identity."""
+    """Keep the mirrored profile separate from the standalone release identity."""
     release = ROOT / "launcher/release.json"
     trimmed = recipe_bytes(file)
     if trimmed is not None:
         return io.BytesIO(trimmed)
-    if name != "recomplauncher.json" or not release.is_file():
+    if name != "recomplauncher.json":
         return file.open("rb")
-    from check_updates import release_info
-    repo, version, _ = release_info(release)
     raw = file.read_bytes()
     manifest = json.loads(raw)
-    if manifest.get("repo") != repo:
-        raise ValueError("RecompLauncher and standalone release repositories disagree.")
+    if not isinstance(manifest, dict) or "repo" in manifest:
+        raise ValueError("Mirrored RecompLauncher profile must omit repo.")
+    if not release.is_file():
+        return io.BytesIO(raw)
+    from check_updates import release_info
+    _, version, _ = release_info(release)
     programs = [f"Crackdown-The-Agency-Edition-{version}-Linux-x86_64.AppImage",
                 "Play Crackdown.exe", "linux/recomplauncher.sh"]
     if any(manifest[key]["program"] != programs for key in ("prepare", "start")):
@@ -111,7 +113,12 @@ def inputs():
     for name in ("launcher.py", "frontend.py", "skyline.svg"):
         yield "linux/" + name, ROOT / "linux" / name
     yield "linux/agency.png", ROOT / "out/launcher/Agency-release.png"
-    yield from compiler_inputs()
+    # A fresh portable build pairs the current config with its generated overrides.
+    portable = ROOT / "out/build/portable"
+    if (portable / "compiler/config/game.toml").is_file():
+        yield from compiler_inputs(portable / "compiler", portable / "generated")
+    else:
+        yield from compiler_inputs()
     yield "compiler/xex_recomp", LINUX / "compiler/xex_recomp"
     yield "compiler/include/exports.h", ROOT / "linux/guest/exports.h"
     from package_linux_compiler import linux_toolchain

@@ -176,6 +176,8 @@ namespace PacificCity
                     Bytes = 9089024, Hash = "110996DEB33DE3EAC903785AAF0773C3316592EACE0391F546A146FA8048687E" }
             })
             {
+                // Portable setup and Play depend only on TU6. The DLC page checks add-ons separately.
+                if (required && pack.Path != Update) continue;
                 string state = PackageState(Path.Combine(assets, pack.Path), pack.Bytes, pack.Hash);
                 if (display != null) display(pack.Name, state);
                 if (state == "Not installed" && !required) continue;
@@ -255,7 +257,7 @@ namespace PacificCity
                     var ready = new FileInfo(Path.Combine(data ?? root, @"assets\.crackdown-ready-v3.json"));
                     if (File.Exists(Path.Combine(data ?? root, @"support\.prepare-required")) ||
                         !ready.Exists || ready.Length == 0 || (ready.Attributes & FileAttributes.ReparsePoint) != 0)
-                        return "Select Prepare files to build this version from the game, Title Update 6 and both packs in assets.";
+                        return "Select Prepare files to build this version from the game and Title Update 6 in assets.";
                     var module = new FileInfo(Path.Combine(data ?? game, "Crackdown.update.dll"));
                     if (!module.Exists || module.Length == 0 || (module.Attributes & FileAttributes.ReparsePoint) != 0)
                         return "Select Prepare files to rebuild Crackdown.update.dll.";
@@ -269,7 +271,7 @@ namespace PacificCity
                     var file = new FileInfo(Path.Combine(assets, name));
                     if (!file.Exists || file.Length == 0)
                         return portable && name == "default.xex" ?
-                            "Put the game, Title Update 6 and both packs in assets, then select Prepare files." :
+                            "Put the game and Title Update 6 in assets, then select Prepare files." :
                             "Restore " + name + " in the assets folder, then " + (portable ? "select Prepare files." : "refresh.");
                 }
                 if (!Matches(Path.Combine(assets, "default.xex"), DiscSha256))
@@ -288,6 +290,14 @@ namespace PacificCity
         internal static ProcessStartInfo PrepareStart(string root, bool diagnostic = false)
         {
             return PythonStart(root, Setup + " prepare" + (diagnostic ? " --diagnostic" : ""));
+        }
+
+        internal static ProcessStartInfo DlcStart(string root, string pack = null, bool verify = false, string file = null)
+        {
+            if (pack == null) return PythonStart(root, Setup + " scan-dlc");
+            if (pack != "dlc1" && pack != "dlc2") throw new ArgumentException("Unknown DLC pack.");
+            return PythonStart(root, Setup + (verify ? " verify-dlc " : " install-dlc ") + pack +
+                (file == null ? "" : " " + PathOption("--file", file)));
         }
 
         // .NET Framework has no ArgumentList. Escape trailing slashes before the closing quote.
@@ -310,6 +320,8 @@ namespace PacificCity
             {
                 int split = args[i].IndexOf('=');
                 if (split < 1 || !options.Remove(args[i].Substring(0, split))) throw new ArgumentException(usage);
+                // Some manager versions pass empty paths for skipped optional prompts.
+                if (args[i] == "--dlc1=" || args[i] == "--dlc2=") continue;
                 command += " " + PathOption(args[i].Substring(0, split), args[i].Substring(split + 1));
             }
             return PythonStart(root, command);

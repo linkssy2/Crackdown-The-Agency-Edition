@@ -79,7 +79,8 @@ def verify_file(file, pack):
         verify_stream(stream, pack, file)
 
 
-def verify_assets(assets, packs=PACKS):
+def verify_assets(assets, packs=PACKS[:2]):
+    """Base play requires the disc and TU6. Check add-ons separately when requested."""
     for pack in packs:
         verify_file(assets / pack[1], pack)
     for relative in CONTENT:

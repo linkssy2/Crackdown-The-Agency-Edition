@@ -85,6 +85,11 @@ def checked_inputs():
             raise ValueError(f"Missing or redirected input {file}")
         with package_stream(name, file) as stream:
             header = stream.read(2)
+        if name == "Play Crackdown.exe":
+            # Older shortcuts silently open the GUI and report success for manager commands.
+            shortcut = file.read_bytes()
+            if b"RecompStart" not in shortcut or b"RunRecomp" not in shortcut:
+                raise ValueError("Rebuild Play Crackdown.exe with tools/build_launcher.ps1 -StageDirectory out/launcher/portable")
         if name.endswith((".exe", ".dll", ".pyd")) and header != b"MZ":
             raise ValueError(f"Expected a Windows binary at {file}")
         # Some standard-library package initializers are empty by design.

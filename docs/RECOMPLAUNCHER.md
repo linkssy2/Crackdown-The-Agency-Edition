@@ -1,31 +1,35 @@
 # Crackdown: The Agency Edition
 
+Download 0.1.10 from [GitHub](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.10) or [GitLab](https://gitlab.com/linkssy4/crackdown-the-agency-edition/-/releases/v0.1.10). Older standalone clients may require a manual update when a release changes hosts. This standalone launcher checks GitHub and GitLab for the newest stable release. Windows retries an interrupted download on the other host only when both copies have the same version, filename, size and SHA-256. On Linux, choose **Settings → Check for updates** and open the release link to replace the AppImage. Back up saves and settings first.
+
 Choose RecompLauncher or the standalone launcher. On Windows, extract the complete ZIP. On Linux, make the AppImage executable. Setup builds the TU6 game module with XEXRecomp and prepares menus and traffic locally.
 
 ## First run
 
 The Windows and Linux launchers use the original Pacific City backdrop, logo and menu controls when they find the verified menu archive in your ISO, extracted disc or installed copy. Put the ISO or extracted files in the active `assets/` folder. The launcher refreshes while open. If the artwork is unavailable, the built-in launcher still offers setup. Menu artwork stays in memory. Setup checks all game files separately.
 
-You need one Xbox 360 ISO or an extracted disc folder containing `default.xex`. Keep the disc outside the archives. Put all three packages below in `assets/` in any mix of loose files, ZIPs and RARs. Use unencrypted, single-volume archives containing the actual package files. Subfolders inside an archive are fine. The bundled reader supports non-solid RAR4 and RAR5 archives.
+You need one Xbox 360 ISO or an extracted disc folder containing `default.xex`. Keep the disc outside the archives. Put **Title Update 6** and any optional packs you want in `assets/` in any mix of loose files, ZIPs and RARs. Use unencrypted, single-volume archives containing the actual package files. Subfolders inside an archive are fine. The bundled reader supports non-solid RAR4 and RAR5 archives.
 
-In RecompLauncher, use Easy Setup to select the ISO or extracted disc folder. Here `assets/` belongs to the game’s RecompLauncher data directory. Leave each package selector blank if its loose file, ZIP or RAR is in `assets/` or the selected disc folder. To select a package elsewhere, choose the raw file.
+In RecompLauncher, select the ISO or extracted disc folder in Easy Setup. Select the raw Title Update 6 file or put it in the managed `assets/` folder or disc folder as a loose file, ZIP or RAR. Leave both DLC selectors blank for the base game. Select a raw pack file to add it. Blank selections preserve installed packs.
 
 | Input | File |
 | --- | --- |
-| Title Update 6 | `TU_16L61US_0000004000000.00000000001G1` |
-| Free-For-All | `AA10729E62721B4EAF674486684E31CD9B94AC4F4D` |
-| Four-Play | `E4DDBC100F97B6954B84E82ED807E79B5A4314C04D` |
+| Title Update 6 (required) | `TU_16L61US_0000004000000.00000000001G1` |
+| Free-For-All (optional) | `AA10729E62721B4EAF674486684E31CD9B94AC4F4D` |
+| Four-Play (optional) | `E4DDBC100F97B6954B84E82ED807E79B5A4314C04D` |
 
 For standalone setup, put the ISO or a single extracted game folder alongside the packages in `assets/`. Allow 10 GB of free space for setup, plus room for saves and caches.
 
-- On Windows, open **Crackdown Launcher.exe** and select **Install**. Check all four rows, then select **Prepare files**.
+- On Windows, open **Crackdown Launcher.exe** and select **Install**. Check the disc and update, then select **Prepare files**.
 - On Linux, use the AppImage on a native filesystem such as ext4. Put the inputs in `~/.local/share/Crackdown/assets/` unless you use a custom XDG data home. Open the AppImage and choose **Install → Prepare from assets**. For headless setup run the AppImage with `prepare`.
 
-The standalone launcher checks your disc, update and both packs before installation. If an item is missing or invalid, add the supported original file to `assets/` and refresh. If multiple copies are detected, keep one in that folder. Once setup succeeds, **Install** becomes **Play**. Use **Game files** to check an existing installation.
+The standalone launcher checks your disc and update before installation. If an item is missing or invalid, add the supported original file to `assets/` and refresh. If multiple copies are detected, keep one in that folder. Once setup succeeds, **Install** becomes **Play**. Use **Game files** to check an existing installation.
 
-Setup verifies each disc file and the three packages. New imports go to `assets/.installed/`. Keep this hidden folder. Failed imports leave the original inputs intact. If setup reports a damaged installation, move the incomplete folder aside, restore the original inputs and run setup again. The first setup compiles 129 files. When it finishes, use **Play** or **Play Crackdown.exe** on Windows. A repeated setup reuses a verified, unchanged module.
+To add Free-For-All or Four-Play later, close the game, put your files in `assets/` and open **DLC** in the standalone launcher. Install, verify or repair each pack separately. The optional Judge Dredd mod needs Agent 11, which is included in either pack.
 
-Before upgrading, close the game and back up your saves, settings and mods. After installing 0.1.8, run **Prepare files** on Windows or **Prepare from assets** on Linux to rebuild the game module with the matching compiler.
+Setup verifies each disc file and Title Update 6. New imports go to `assets/.installed/`. Keep this hidden folder. Failed imports leave the original inputs intact. If setup reports a damaged installation, move the incomplete folder aside, restore the original inputs and run setup again. The first setup compiles 129 files. When it finishes, use **Play** or **Play Crackdown.exe** on Windows. A repeated setup reuses a verified, unchanged module.
+
+Before upgrading, close the game and back up your saves, settings and mods. After installing 0.1.10, run **Prepare files** on Windows or **Prepare from assets** on Linux to rebuild the game module with the matching compiler.
 
 ## Optional Judge Dredd appearance
 

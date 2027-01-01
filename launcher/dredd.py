@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import struct
 import zlib
 
 
@@ -10,6 +11,7 @@ DREDD_INPUTS = {
     "base": (22_190_909, "54a82f04822b2dcc00a386631ef7f7d390d7ac9882ecc54fb9ff1f970c45d925"),
     "stream": (73_625_600, "2104eb506451ea35d9e7c1fce44129ee57fd65c227a203eb188cda7262616e1a"),
     "ffa": (92_962_816, "1764e9e8f3444d601e052d802aa1fce0512a15e2c3a9c2ce4add9f9659082e5d"),
+    "four": (9_089_024, "110996deb33de3eac903785aaf0773c3316592eace0391f546a146fa8048687e"),
 }
 DREDD_RESULTS = {
     "base/global.dff": (22_511_172, "4db6c7169c791115ecf4a2d9359508f6277cc0c5975bbf9d4391da47c46ba6e4"),
@@ -29,9 +31,10 @@ def _read_original(path, name):
     return data
 
 
-def _sources(global_dff, global_resblock, free_pack):
-    # Only the exact verified Free-For-All package above uses these STFS extents.
-    package = _read_original(free_pack, "ffa")
+def _sources(global_dff, global_resblock, pack):
+    # These STFS extents are only valid for the two pinned packages.
+    four = Path(pack).stat().st_size == DREDD_INPUTS["four"][0]
+    package = _read_original(pack, "four" if four else "ffa")
 
     def blocks(first, size):
         result = bytearray()
@@ -41,11 +44,20 @@ def _sources(global_dff, global_resblock, free_pack):
             result.extend(package[at:at + 4096])
         return result[:size]
 
+    meta = bytearray(zlib.decompress(blocks(4, 10_396) if four else blocks(918, 10_398)))
+    stream = blocks(7, 8_585_216) if four else blocks(11783, 8_611_840)
+    # Agent 11 has identical content in both packs. Read its actual location
+    # before normalizing the catalog offset used by the original delta recipe.
+    start, size, span, n, checksum = struct.unpack_from("<Q4I", meta, 1160)
+    agent = zlib.decompress(stream[start + span - n:start + span])
+    if len(agent) != size or zlib.adler32(agent) != checksum:
+        raise ValueError("Invalid Agent 11 stream. Verify the installed pack.")
+    struct.pack_into("<Q", meta, 1160, 0x445000)
     data = {
-        "agents": blocks(2, 228),
-        "scene": blocks(16242, 369_019),
-        "meta": zlib.decompress(blocks(918, 10_398)),
-        "agent": zlib.decompress(blocks(11783, 8_611_840)[4_477_535:6_563_840]),
+        "agents": blocks(1 if four else 2, 228),
+        "scene": blocks(2103 if four else 16242, 369_019),
+        "meta": meta,
+        "agent": agent,
     }
     del package
     data["base"] = zlib.decompress(_read_original(global_dff, "base"))
@@ -95,13 +107,13 @@ def _assemble(ops, sources, changes, size):
 
 
 def rebuild(recipe: bytes, changes: bytes, global_dff: Path, global_resblock: Path,
-            free_pack: Path) -> dict[str, bytes]:
+            pack: Path) -> dict[str, bytes]:
     """Call only after verifying the fixed mod archive digest and limiting ZIP entry sizes."""
     spec = json.loads(recipe)
     if (not isinstance(spec, dict) or spec.get("version") != 1
             or not isinstance(spec.get("jobs"), dict) or spec["jobs"].keys() != _JOB_SIZES.keys()):
         raise ValueError("Unsupported Agent 13 recipe.")
-    sources = _sources(global_dff, global_resblock, free_pack)
+    sources = _sources(global_dff, global_resblock, pack)
 
     def job(name):
         return _assemble(spec["jobs"][name], sources, changes, _JOB_SIZES[name])

@@ -507,8 +507,9 @@ std::string InstallContent(const std::string& dir) {
         if (!fs::exists(path, ec) && !ec) continue;
         if (!kernel::g_marketplace_enabled)
             return "The installed add-ons need the matching title update. Restore the update in assets/title-update.";
+        // Only verified packs enter g_installed. A bad add-on must not hide a healthy sibling or block TU6.
         if (ec || host.empty() || !InstallPack(path, host, &source))
-            return "An installed add-on or its cached files could not be verified. Check the game log for the affected pack.";
+            LOGE("content: skipping unverified optional add-on %s", source.file);
     }
     return {};
 }

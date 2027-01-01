@@ -113,6 +113,17 @@ namespace PacificCity
             finally { readingTitle = false; }
         }
 
+        void SizeChoices(bool visible)
+        {
+            foreach (Button b in Find<StackPanel>("Choices").Children)
+            {
+                b.Width = visible ? 328 : 358;
+                b.Height = visible ? 46 : portable ? (b == play ? 56 : 48) : (b == play ? 62 : 54);
+                b.FontSize = !visible && b == play ? 28 : 23;
+                b.Margin = new Thickness(0, 0, 0, visible || portable ? 8 : 12);
+            }
+        }
+
         internal void ApplyTitle(Dictionary<string, BitmapSource> images)
         {
             bool visible = images != null;
@@ -137,14 +148,9 @@ namespace PacificCity
             status.Background = visible ? Brushes.Transparent : statusBackground;
             status.Margin = new Thickness(0, 0, 0, visible ? 15 : 0);
             status.BorderThickness = new Thickness(0, visible ? 0 : 1, 0, 0);
-            foreach (Button b in choices.Children)
-            {
-                b.Width = visible ? 328 : 358;
-                b.Height = visible ? 46 : b == play ? 62 : 54;
-                b.FontSize = !visible && b == play ? 28 : 23;
-                b.Margin = new Thickness(0, 0, 0, visible ? 8 : 12);
-            }
-            foreach (var b in choices.Children.Cast<Button>().Concat(new[] { Key("Prepare"), Key("Refresh"), Key("ModAction") }))
+            SizeChoices(visible);
+            foreach (var b in choices.Children.Cast<Button>().Concat(new[] { Key("Prepare"), Key("Refresh"), Key("ModAction"),
+                Key("Dlc1"), Key("Dlc2"), Key("RefreshDlc") }))
             {
                 if (visible) b.Template = (ControlTemplate)Window.Resources["GameAction"];
                 else b.ClearValue(Control.TemplateProperty);

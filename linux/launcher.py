@@ -177,7 +177,7 @@ def prepare(root, options):
         ready = directory / "assets/.crackdown-ready-v3.json"
         if ((directory / "support/.prepare-required").exists() or not ready.is_file() or
                 ready.resolve() != ready or not ready.stat().st_size):
-            raise ValueError("Choose Prepare from assets to build this version from the disc, Title Update 6 and both packs.")
+            raise ValueError("Choose Prepare from assets to build this version from the disc and Title Update 6.")
         module = directory / "Crackdown.update.so"
         if not module.is_file() or module.resolve() != module or not module.stat().st_size:
             raise ValueError("Choose Prepare from assets to rebuild Crackdown.update.so.")
@@ -201,7 +201,7 @@ def prepare(root, options):
         if assets.parent not in (root, root.parent):
             raise ValueError(f"An extra assets folder at {assets} masks the installation.")
         assets = asset_directory(assets)
-    verify_assets(assets, PACKS)
+    verify_assets(assets, PACKS[:2])
     return directory, command, env
 
 
@@ -253,7 +253,7 @@ def main():
         assignments = []
         if args.renderer == "vulkan":
             ensure_menus(ROOT, directory, repair=False)
-            print("Verified native Linux runtime files, base files, TU6 and both DLC packs.")
+            print("Verified native Linux runtime files, base files and TU6.")
             if "XEX_SKIP_INTRO" in env:
                 assignments = ["env", f"XEX_SKIP_INTRO={env['XEX_SKIP_INTRO']}"]
         else:

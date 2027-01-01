@@ -103,7 +103,7 @@ def test_title_art():
 
 def test_managed_settings():
     for flag, message in (("RECOMPLAUNCHER", "Updates via RecompLauncher"),
-                          ("CRACKDOWN_APPIMAGE", "Replace the AppImage to update")):
+                          ("CRACKDOWN_APPIMAGE", None)):
         with TemporaryDirectory() as temp:
             root = Path(temp) / "package"
             (root / "payload").mkdir(parents=True)
@@ -117,8 +117,20 @@ def test_managed_settings():
                 buttons = {b.get_label():b for b in children(window) if isinstance(b, Gtk.Button)}
                 buttons["_Settings"].clicked()
                 settle()
-                assert message in [label.get_text() for label in children(window) if isinstance(label, Gtk.Label)]
-                assert not any("update" in name.lower() or "Renderer" in name for name in buttons if name)
+                assert not any("Renderer" in name for name in buttons if name)
+                if message:
+                    assert message in [label.get_text() for label in children(window) if isinstance(label, Gtk.Label)]
+                    assert not any("update" in name.lower() for name in buttons if name)
+                else:
+                    button = buttons["_Check for updates"]
+                    url = "https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v1.0.0"
+                    response = Namespace(stdout="Replace the AppImage with v1.0.0 from " + url, returncode=0)
+                    with patch.object(frontend.subprocess, "run", return_value=response):
+                        button.clicked()
+                        wait_for(button.get_sensitive)
+                    status = next(w for w in children(window) if isinstance(w, Gtk.Label) and w.get_selectable())
+                    assert url in status.get_label() and "release v1.0.0" in status.get_text()
+                    assert button.get_label() == "_Check for updates"
                 buttons["_Apply and return"].clicked()
                 assert json.loads(prefs.read_text())["renderer"] == "vulkan"
                 assert not (root / prefs.name).exists()
@@ -130,7 +142,7 @@ def test_managed_settings():
                 frontend.show(root, options, prefs, {}, lambda *_: (prefs.parent, [], {}), None, window)
                 child.assert_not_called()
             window.destroy()
-            print("PASS managed settings", flag, "native Vulkan, writable preferences, no self-update actions")
+            print("PASS managed settings", flag, "native Vulkan, writable preferences, update controls")
 
 
 def test_window(width=1280, height=800, ready=True):
@@ -155,10 +167,11 @@ def test_window(width=1280, height=800, ready=True):
 
         def verify(_, opts):
             if getattr(opts, "renderer", "vulkan") == "vulkan" and not built(root):
-                raise ValueError("Place the disc, Title Update 6 and both packs in assets, then choose Prepare from assets.")
+                raise ValueError("Place the disc and Title Update 6 in assets, then choose Prepare from assets.")
             return root / "windows", [], {}
 
-        states = dict(game="missing", update="ready", dlc1="invalid", dlc2="multiple", build="missing")
+        states = dict(game="missing", update="ready", build="missing")
+        packs = dict(dlc1="invalid", dlc2="multiple")
         release_disc = Event()
         scan_error = False
 
@@ -207,7 +220,7 @@ def test_window(width=1280, height=800, ready=True):
             primary_name = "_Play" if ready else "_Install"
             primary = buttons[primary_name]
             buttons["_Play"] = primary
-            visible(primary_name, "_Game files", "_Mods", "_Settings", "_Quit")
+            visible(primary_name, "_Game files", "_DLC", "_Mods", "_Settings", "_Quit")
             assert primary.get_sensitive() and window.get_focus() == primary
             assert not any("Profile 7" in w.get_text() for w in children(window) if isinstance(w, Gtk.Label))
             if not ready:
@@ -220,8 +233,8 @@ def test_window(width=1280, height=800, ready=True):
             assert "Game disc — Checking…" in report.get_text() and not prepare.is_sensitive()
             release_disc.set()
             wait_for(lambda: buttons["_Refresh"].is_sensitive())
-            for phrase in ("Game disc — Missing", "Free-For-All Pack — Invalid", "Four-Play Pack — Multiple matches"):
-                assert phrase in report.get_text()
+            assert "Game disc — Missing" in report.get_text() and "DLC is optional" in report.get_text()
+            assert "Pack —" not in report.get_text()
             assert not prepare.is_sensitive()
             press(Gdk.KEY_Escape)
             if not ready:
@@ -238,6 +251,7 @@ def test_window(width=1280, height=800, ready=True):
 
             with patch.object(frontend, "manage_mod", mod):
                 primary.grab_focus()
+                press(Gdk.KEY_Down)
                 press(Gdk.KEY_Down)
                 press(Gdk.KEY_Down)
                 assert window.get_focus() == buttons["_Mods"]
@@ -291,7 +305,7 @@ def test_window(width=1280, height=800, ready=True):
             assert "Direct3D 11 (Proton)" in renderer.get_label()
             update = next(w for w in children(window) if isinstance(w, Gtk.Label) and w.get_selectable())
             update.show()
-            update.set_text("Version 0.1.1 is available. https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.1")
+            update.set_text("Version 0.1.1 is available. https://gitlab.com/linkssy4/crackdown-the-agency-edition/-/releases/v0.1.1")
             visible("_Apply and return")
             update.set_text("Long status message. " * 50)
             settle()
@@ -326,6 +340,7 @@ def test_window(width=1280, height=800, ready=True):
             assert options.skip_intro is json.loads((root / "prefs").read_text())["skip_intro"] is True
             press(Gdk.KEY_Up)
             press(Gdk.KEY_Up)
+            press(Gdk.KEY_Up)
             press(Gdk.KEY_Return, repeat=True)
             wait_for(lambda: buttons["_Refresh"].is_sensitive())
             visible("_Prepare from assets", "_Refresh", "_Back")
@@ -334,10 +349,10 @@ def test_window(width=1280, height=800, ready=True):
             wait_for(lambda: report.get_text() == "Cannot read the assets directory.")
             assert not prepare.is_sensitive()
             scan_error = False
-            states.update(game="ready", dlc1="installed", dlc2="ready")
+            states.update(game="ready")
             buttons["_Refresh"].clicked()
             wait_for(prepare.is_sensitive)
-            assert "Free-For-All Pack — Installed and verified" in report.get_text()
+            assert "Game disc — Verified" in report.get_text()
             press(Gdk.KEY_Escape)
             assert window.get_focus() == buttons["_Game files"]
             buttons["_Game files"].clicked()
@@ -348,6 +363,54 @@ def test_window(width=1280, height=800, ready=True):
             press(Gdk.KEY_Return)
             wait_for(lambda: (root / "prepared").is_file() and primary.get_mapped() and primary.get_label() == "_Play")
             assert options.instance == json.loads((root / "prefs").read_text())["instance"] == 7
+
+            def install(folder, key, source, say):
+                assert current_thread() != main_thread() and folder == root
+                if source is not None:
+                    assert source == root / "wrong pack.zip" and key == "dlc2"
+                    raise ValueError("Unsupported pack.")
+                packs[key] = "installed"
+
+            with patch.object(frontend.setup_backend, "scan_dlc", side_effect=lambda _: packs.copy()), \
+                    patch.object(frontend.setup_backend, "install_dlc", side_effect=install) as add, \
+                    patch.object(frontend.setup_backend, "verify_dlc") as verify_pack:
+                buttons["_DLC"].clicked()
+                rescan = buttons["_Rescan DLC"]
+                wait_for(rescan.is_sensitive)
+                details = next(w for w in children(window) if isinstance(w, Gtk.Label) and "Free-For-All Pack —" in w.get_text())
+                assert "Free-For-All Pack — Invalid" in details.get_text() and "Four-Play Pack — Multiple matches" in details.get_text()
+                with patch.object(Gtk, "FileChooserDialog") as picker:
+                    picker.return_value.run.side_effect = [Gtk.ResponseType.CANCEL, Gtk.ResponseType.OK]
+                    picker.return_value.get_filename.return_value = str(root / "wrong pack.zip")
+                    buttons["Four-Play Pack"].clicked()
+                    add.assert_not_called()
+                    buttons["Four-Play Pack"].clicked()
+                    wait_for(rescan.is_sensitive)
+                    assert "Unsupported pack." in details.get_text() and packs["dlc2"] == "multiple"
+                    add.reset_mock()
+                packs.update(dlc1="ready", dlc2="missing")
+                rescan.clicked()
+                wait_for(rescan.is_sensitive)
+                control = buttons["Free-For-All Pack"]
+                visible("Free-For-All Pack", "Four-Play Pack", "_Rescan DLC", "_Return")
+                assert control.get_label() == "Install Free-For-All Pack" and window.get_focus() == control
+                add.assert_not_called()
+                press(Gdk.KEY_Return, repeat=True)
+                wait_for(rescan.is_sensitive)
+                assert control.get_label() == "Verify Free-For-All Pack" and packs["dlc2"] == "missing"
+                press(Gdk.KEY_Return)
+                wait_for(rescan.is_sensitive)
+                assert verify_pack.call_args.args[:2] == (root, "dlc1")
+                packs.update(dlc2="damaged")
+                rescan.clicked()
+                wait_for(rescan.is_sensitive)
+                assert buttons["Four-Play Pack"].get_label() == "Repair Four-Play Pack"
+                press(Gdk.KEY_Down)
+                press(Gdk.KEY_Return)
+                wait_for(rescan.is_sensitive)
+                assert packs == dict(dlc1="installed", dlc2="installed") and add.call_count == 2
+                press(Gdk.KEY_Escape)
+                assert window.get_focus() == buttons["_DLC"]
             buttons["_Settings"].clicked()
             check = buttons["_Check for updates"]
             check.clicked()
@@ -374,7 +437,7 @@ def test_window(width=1280, height=800, ready=True):
                 patch.object(frontend.setup_backend, "prepared_build", built), patch.object(frontend.setup_backend, "scan_assets", scan):
             frontend.show(root, options, root / "prefs", {}, verify, None, window)
         window.destroy()
-        print(f"PASS offscreen GTK {width}×{height}, Install/Play, focus, overflow, diagnostics, update confirmation, retry and close.")
+        print(f"PASS offscreen GTK {width}×{height}, Install/Play, optional DLC, focus, overflow, diagnostics, update confirmation, retry and close.")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,6 @@ import os
 import sys
 import tempfile
 import time
-from urllib.parse import urlsplit
 import zipfile
 import zlib
 
@@ -16,13 +15,13 @@ import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_updates import RELEASE, release_info
 from dredd import DREDD_RESULTS as FILES, rebuild
-from game_files import PACKS, asset_directory, data_root, verify_assets
+from game_files import PACKS, asset_directory, data_root, verify_assets, verify_file
 from setup_backend import ROOT, exclusive, local, prepared_build, xdvdfs
 
 NAME = "judge-dredd"
 FLAG = b"judge-dredd-v1\n"
 ARCHIVE = "Crackdown-Judge-Dredd.zip"
-ARCHIVE_TAG = "v0.1.3"
+ARCHIVE_TAG = "v0.1.9"
 ZIP_SHA256 = "969a28dfa713c520859943fadeebda13083ec3462e5c69381c7937c3b1b78054"
 LIMIT = 32 << 20
 
@@ -34,44 +33,34 @@ def release_path():
         return None
     if repo != "linkssy2/Crackdown-The-Agency-Edition" or number <= (0, 1, 2):
         return None
-    return f"/{repo}/releases/download/{ARCHIVE_TAG}/{ARCHIVE}"
+    return f"/linkssy4/crackdown-the-agency-edition/-/raw/release-assets/{ARCHIVE_TAG}/{ARCHIVE}?inline=false"
 
 
 def download(path, report):
-    # Anonymous request. A release asset may redirect once to signed GitHub storage.
-    host = "github.com"
+    host = "gitlab.com"
     deadline = time.monotonic() + 120
-    for attempt in range(2):
-        client = HTTPSConnection(host, timeout=12)
-        try:
-            client.request("GET", path, headers={"User-Agent": "AgencyEdition", "Accept": "application/octet-stream"})
-            response = client.getresponse()
-            if not attempt and response.status in (301, 302, 303, 307, 308):
-                target = urlsplit(response.getheader("Location", ""))
-                if target.scheme != "https" or target.netloc not in (
-                        "release-assets.githubusercontent.com", "objects.githubusercontent.com"):
-                    raise ValueError("Unexpected download location. No changes made.")
-                host = target.netloc
-                path = target.path + ("?" + target.query if target.query else "")
-                continue
-            if response.status == 404:
-                raise ValueError("GitHub could not find the Judge Dredd download. Try again later.")
-            if response.status != 200:
-                raise ValueError("GitHub could not serve the mod. Try again later.")
-            size = response.length
-            if size is not None and not 0 < size <= LIMIT:
-                raise ValueError("Unexpected mod download size.")
-            data = bytearray()
-            while chunk := response.read1(1 << 17):
-                if len(data) + len(chunk) > LIMIT or time.monotonic() > deadline:
-                    raise ValueError("Download limit exceeded. Please try again.")
-                data.extend(chunk)
-                report(.12 + .5 * len(data) / (size or LIMIT), "Downloading Judge Dredd")
-            if size is not None and len(data) != size:
-                raise ValueError("Incomplete download. Please try again.")
-            return bytes(data)
-        finally:
-            client.close()
+    client = HTTPSConnection(host, timeout=12)
+    try:
+        client.request("GET", path, headers={"User-Agent": "AgencyEdition", "Accept": "application/octet-stream"})
+        response = client.getresponse()
+        if response.status == 404:
+            raise ValueError("GitLab could not find the Judge Dredd download. Try again later.")
+        if response.status != 200:
+            raise ValueError("GitLab could not serve the mod. Try again later.")
+        size = response.length
+        if size is not None and not 0 < size <= LIMIT:
+            raise ValueError("Unexpected mod download size.")
+        data = bytearray()
+        while chunk := response.read1(1 << 17):
+            if len(data) + len(chunk) > LIMIT or time.monotonic() > deadline:
+                raise ValueError("Download limit exceeded. Please try again.")
+            data.extend(chunk)
+            report(.12 + .5 * len(data) / (size or LIMIT), "Downloading Judge Dredd")
+        if size is not None and len(data) != size:
+            raise ValueError("Incomplete download. Please try again.")
+        return bytes(data)
+    finally:
+        client.close()
 
 
 def unpack(data):
@@ -109,14 +98,24 @@ def inspect(folder):
     return "enabled" if flag.exists() else "disabled"
 
 
-def install(folder, path, assets, report):
-    report(.05, "Checking game files")
-    verify_assets(assets)
-    report(.12, "Contacting GitHub")
+def agent_pack(assets):
+    # Prefer the original source when both are installed. An invalid sibling
+    # must neither block the other pack nor be used to assemble the mod.
+    for pack in PACKS[2:]:
+        try:
+            path = local(assets / pack[1])
+            verify_file(path, pack)
+            return path
+        except (OSError, ValueError):
+            continue
+    raise ValueError("Judge Dredd needs Free-For-All or Four-Play. Install or repair either pack in DLC.")
+
+
+def install(folder, path, assets, pack, report):
+    report(.12, "Contacting GitLab")
     recipe, changes = unpack(download(path, report))
     report(.65, "Building the five Agent stages and portrait")
-    outputs = rebuild(recipe, changes, local(assets / "global.dff"), local(assets / "Streaming/global.resblock"),
-                      local(assets / PACKS[2][1]))
+    outputs = rebuild(recipe, changes, local(assets / "global.dff"), local(assets / "Streaming/global.resblock"), pack)
     report(.90, "Verifying Judge Dredd")
     folder.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".dredd-") as temp:
@@ -147,10 +146,22 @@ def manage(root, action, report):
     if action == "disable" and state == "enabled":
         (folder / "enabled").unlink()
         state = "disabled"
+    if state != "enabled" and not prepared_build(root):
+        return "unavailable|Prepare the game files before installing or enabling Judge Dredd."
+    assets = local(asset_directory(data / "assets"))
+    if action in ("install", "enable"):
+        report(.05, "Checking game files and the Agent pack")
+    try:
+        verify_assets(assets)
+        pack = agent_pack(assets)
+    except (OSError, ValueError) as error:
+        if action in ("install", "enable"):
+            raise ValueError(str(error)) from error
+        if state == "enabled":
+            return "enabled|Inactive until the required files are restored. " + str(error)
+        return "unavailable|" + str(error)
     if state == "enabled":
         return "enabled|Select Judge Dredd in Campaign under Browse Agent Appearance Options."
-    if not prepared_build(root):
-        return "unavailable|Prepare the game files before installing or enabling Judge Dredd."
     if state != "disabled":
         path = release_path()
         if not path:
@@ -158,12 +169,10 @@ def manage(root, action, report):
         if action != "install":
             if state == "repair":
                 return "repair|Mod files are missing or damaged. Reinstall to repair them."
-            return "available|Download from GitHub and add Judge Dredd to the Agent roster."
-        install(folder, path, local(asset_directory(data / "assets")), report)
+            return "available|Download from GitLab and add Judge Dredd to the Agent roster."
+        install(folder, path, assets, pack, report)
     elif action != "enable":
         return "disabled|Enable Judge Dredd to add him back to the Agent roster."
-    else:
-        verify_assets(local(asset_directory(data / "assets")))
     with tempfile.TemporaryDirectory(dir=mods, prefix=".dredd-") as temp:
         flag = Path(temp) / "enabled"
         flag.write_bytes(FLAG)

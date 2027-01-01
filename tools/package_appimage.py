@@ -106,8 +106,7 @@ def check_profile(folder, release, image):
     require(json.loads((folder / "payload/release.json").read_bytes()) == release, "Wrong Linux release metadata")
     manifest = json.loads((folder / "recomplauncher.json").read_bytes())
     source = json.loads((ROOT / "recomplauncher.json").read_bytes())
-    source.setdefault("repo", release["repo"])
-    require(manifest == source and manifest["repo"] == release["repo"], "Stale RecompLauncher profile")
+    require(manifest == source and "repo" not in manifest, "Stale RecompLauncher profile")
     for action in ("prepare", "start"):
         programs = manifest[action]["program"]
         require(programs[0] == image and "linux/recomplauncher.sh" in programs,

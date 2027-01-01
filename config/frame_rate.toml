@@ -131,6 +131,12 @@ call = "ScaleGroundSnap"
 regs = ["f0", "f20"]
 
 [[hook]]
+# Keep the ledge approach step and its counter in sync before the vector multiply.
+at = 0x822F87E4
+call = "ScaleLedgeAttach"
+regs = ["r9", "v13"]
+
+[[hook]]
 at = 0x8233871C
 call = "ScaleCrowdStep"
 regs = ["f13"]

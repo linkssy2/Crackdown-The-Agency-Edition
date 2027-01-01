@@ -72,6 +72,11 @@ constexpr struct Signature { uint32_t address, word, updated_address, updated_wo
         {0x822B5634, 0xEC00A024, 0x822DBB30, 0xEC00A024},
         {0x822B5638, 0xFC000050, 0x822DBB34, 0xFC000050},
         {0x822B563C, 0xD0180004, 0x822DBB38, 0xD0180004},
+        {0x822F87C8, 0x39200004, 0x8232A2F0, 0x39200004},
+        {0x822F87CC, 0x11A030C3, 0x8232A2F4, 0x11A030C3},
+        {0x822F87E4, 0x14006890, 0x8232A30C, 0x14006890},
+        {0x822F87EC, 0x993F12F0, 0x8232A314, 0x993F0C11},
+        {0x822F87F0, 0x993F12F1, 0x8232A318, 0x993F0C12},
         {0x82338718, 0xC1BF00B4, 0x8236D928, 0xC1BF00A0},
         {0x8233871C, 0xEC000372, 0x8236D92C, 0xEC000372},
         {0x8225AB74, 0x92B9000C, 0x8227F8E4, 0x92B9000C},
@@ -274,6 +279,16 @@ void ScaleGroundSnap(PPCContext& ctx, uint8_t*) {
     const float dt = float(ctx.f[20]);
     if (crackdown::HighFrameRateActive() && std::isfinite(dt) && dt > 0 && dt < frame_rate::kShortStep)
         ctx.f[0] = float(ctx.f[0]) * (dt * 30.0f);
+}
+void ScaleLedgeAttach(PPCContext& ctx, uint8_t*) {
+    // The first of four approach steps runs immediately. Keep the remaining
+    // three 30 Hz intervals aligned with the grab animation before pulling up.
+    const uint32_t ms = frame_rate::frame_ms.load(std::memory_order_relaxed);
+    if (!ms || ms >= 33 || ctx.r[9] != 4) return;
+    const uint32_t steps = 1 + (100 + ms / 2) / ms;
+    if (steps <= 4) return;
+    ctx.r[9] = steps;
+    ctx.v[13] = (PPCVec)((PPCf32x4)ctx.v[13] * (4.0f / float(steps)));
 }
 void ScaleCrowdStep(PPCContext& ctx, uint8_t*) {
     const uint32_t ms = frame_rate::frame_ms.load(std::memory_order_relaxed);

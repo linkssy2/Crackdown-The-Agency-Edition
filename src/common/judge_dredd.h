@@ -113,11 +113,11 @@ inline bool SupportedImage() {
            image.U32(0x823CA7F0) == 0x916100BC;
 }
 
-// XAM has verified both separate packs, in source order. The marker and all
+// Each nonempty folder has passed XAM source and cache checks. The marker and all
 // four assets are required. Never replace an asynchronous DLC digest read.
 inline void Mount(const std::string& free_for_all, const std::string& four_play) {
     namespace fs = std::filesystem;
-    if (free_for_all.empty() || four_play.empty() || mounted.front()) return;
+    if ((free_for_all.empty() && four_play.empty()) || mounted.front()) return;
     try {
         const auto game = app::StorageDir();
 #ifdef _WIN32
@@ -150,13 +150,15 @@ inline void Mount(const std::string& free_for_all, const std::string& four_play)
             paths[i] = ReadPath(files[i], path);
         }
         const auto& [dff, stream, agents, scene] = paths;
-        const fs::path free(free_for_all), four(four_play);
+        // Both packs expose the same roster. Map only verified absolute paths.
+        const fs::path free(free_for_all.empty() ? four_play : free_for_all);
+        const fs::path four(four_play.empty() ? free_for_all : four_play);
         kernel::SetReadOverlays({{"global.dff", dff}, {"Streaming/global.resblock", stream}},
                                 {{(free / "Agents.txt").string(), agents}, {(four / "Agents.txt").string(), agents},
                                  {(free / "XUIFrontEnd" / "Scene.xzp").string(), scene},
                                  {(four / "XUIFrontEnd" / "Scene.xzp").string(), scene}});
         mounted = std::move(files);
-        LOGR("Judge Dredd: verified Agent 13 mounted for both packs");
+        LOGR("Judge Dredd: verified Agent 13 mounted");
     } catch (const std::exception& error) {
         LOGE("Judge Dredd: retaining original agents (%s)", error.what());
     }

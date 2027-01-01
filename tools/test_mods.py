@@ -51,6 +51,7 @@ class Mods(unittest.TestCase):
         stack.enter_context(patch.multiple(mods, FILES=pins, RELEASE=self.config, ZIP_SHA256=hashlib.sha256(self.zip).hexdigest()))
         self.ready = stack.enter_context(patch.object(mods, "prepared_build", return_value=True))
         self.assets = stack.enter_context(patch.object(mods, "verify_assets"))
+        self.pack = stack.enter_context(patch.object(mods, "verify_file"))
         self.build = stack.enter_context(patch.object(mods, "rebuild", return_value=self.results))
         self.connect = stack.enter_context(patch.object(mods, "HTTPSConnection"))
         self.client = self.connect.return_value
@@ -123,17 +124,15 @@ class Mods(unittest.TestCase):
             self.run_action("enable")
         self.assertFalse(self.flag.exists())
 
-    def test_release_path_and_redirect(self):
+    def test_pinned_release_path_and_no_redirect(self):
         self.version("v0.1.5")
-        self.client.getresponse.side_effect = [
-            response(status=302, redirect="https://release-assets.githubusercontent.com/object?key=123"),
-            response(self.zip)]
         self.assertEqual(self.run_action("install"), "enabled")
-        requests = self.client.request.call_args_list
-        self.assertEqual(requests[0].args, ("GET", "/linkssy2/Crackdown-The-Agency-Edition/releases/download/"
-                                             "v0.1.3/Crackdown-Judge-Dredd.zip"))
-        self.assertEqual(requests[1].args, ("GET", "/object?key=123"))
-        self.assertEqual(self.connect.call_args.args[0], "release-assets.githubusercontent.com")
+        self.connect.assert_called_once_with("gitlab.com", timeout=12)
+        self.client.request.assert_called_once()
+        self.assertEqual(self.client.request.call_args.args, (
+            "GET", "/linkssy4/crackdown-the-agency-edition/-/raw/release-assets/"
+                   "v0.1.9/Crackdown-Judge-Dredd.zip?inline=false"))
+        self.client.close.assert_called_once()
 
     def test_bad_download_never_installs(self):
         short = response(b"short")
@@ -141,12 +140,15 @@ class Mods(unittest.TestCase):
         large = response()
         large.length = mods.LIMIT + 1
         for reply in (response(b"bad"), response(status=404), short, large,
-                      response(status=302, redirect="http://github.com/"),
-                      response(status=302, redirect="https://release-assets.githubusercontent.com.bad/")):
+                      response(status=302, redirect="https://gitlab.com/download"),
+                      response(status=302, redirect="https://gitlab.com.example.org/")):
+            self.connect.reset_mock()
             self.client.getresponse.return_value = reply
             with self.assertRaises(ValueError):
                 self.run_action("install")
             self.assertFalse(self.folder.exists())
+            self.connect.assert_called_once_with("gitlab.com", timeout=12)
+            self.client.close.assert_called_once()
         self.build.assert_not_called()
 
     def test_unexpected_member_rejected_even_with_matching_digest(self):
@@ -184,9 +186,42 @@ class Mods(unittest.TestCase):
 
     def test_invalid_game_stops_before_connect(self):
         self.assets.side_effect = ValueError("wrong pack")
+        self.assertEqual(self.run_action("status"), "unavailable")
+        self.assets.assert_called_with(self.root / "assets")
         with self.assertRaisesRegex(ValueError, "wrong pack"):
             self.run_action("install")
         self.connect.assert_not_called()
+
+    def test_either_pack_supplies_agent(self):
+        free, four = mods.PACKS[2:]
+        for available in ((free,), (four,), (free, four)):
+            with self.subTest(available=[p[0] for p in available]):
+                def verify(path, pack):
+                    self.assertEqual(path, self.root / "assets" / pack[1])
+                    if pack not in available:
+                        raise ValueError("missing or damaged")
+                self.pack.side_effect = verify
+                self.assertEqual(mods.agent_pack(self.root / "assets"), self.root / "assets" / available[0][1])
+
+    def test_no_verified_agent_blocks_download(self):
+        self.pack.side_effect = ValueError("missing or damaged")
+        self.assertEqual(self.run_action("status"), "unavailable")
+        with self.assertRaisesRegex(ValueError, "Free-For-All or Four-Play"):
+            self.run_action("install")
+        self.connect.assert_not_called()
+        self.assertFalse(self.folder.exists())
+
+    def test_four_play_rebuild_and_missing_pack_after_install(self):
+        self.pack.side_effect = [OSError("Free-For-All missing"), None]
+        self.assertEqual(self.run_action("install"), "enabled")
+        self.assertEqual(self.build.call_args.args[-1], self.root / "assets" / mods.PACKS[3][1])
+        self.pack.side_effect = ValueError("removed")
+        self.assertIn("Inactive", mods.manage(self.root, "status", lambda *_: None))
+        self.assertEqual(self.run_action("disable"), "unavailable")
+        self.assertFalse(self.flag.exists())
+        with self.assertRaisesRegex(ValueError, "Free-For-All or Four-Play"):
+            self.run_action("enable")
+        self.connect.assert_called_once()
 
     def test_delta_bounds(self):
         from dredd import _assemble

@@ -17,6 +17,7 @@
 *.ISO
 *.xex
 *.zip
+*.AppImage
 *.tar.gz
 *.rar
 *.7z

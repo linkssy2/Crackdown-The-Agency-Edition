@@ -12,19 +12,39 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "launcher"))
 import check_updates as updates
 
+PROJECT = "https://gitlab.com/linkssy4/crackdown-the-agency-edition"
+API = "/api/v4/projects/90893319"
+COMMIT = "1a" * 20
+
+
+def release(tag, *assets, **fields):
+    return dict(tag_name=tag, upcoming_release=False, released_at="2025-01-02T00:00:00.000Z",
+                _links={"self": f"{PROJECT}/-/releases/{tag}"}, assets={"links": list(assets)}) | fields
+
+
+def link(tag, name):
+    return dict(name=name, url=f"{PROJECT}/-/raw/{COMMIT}/{tag}/{name}?inline=false")
+
+
+def pointer(size=256, digest="a" * 64):
+    return f"version https://git-lfs.github.com/spec/v1\noid sha256:{digest}\nsize {size}\n".encode()
+
 
 class ReleaseChecks(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.config = Path(folder.name) / "release.json"
-        self.config.write_text('{"repo":"team/agency","version":"0.9.0"}')
+        self.config.write_text('{"repo":"linkssy2/Crackdown-The-Agency-Edition","version":"0.9.0"}')
         for guard in (patch.object(updates, "RELEASE", self.config),
-                      patch.dict(os.environ, RECOMPLAUNCHER="0")):
+                      patch.dict(os.environ, RECOMPLAUNCHER="0", RECOMPLAUNCHER_DATA="", CRACKDOWN_APPIMAGE="")):
             guard.start()
             self.addCleanup(guard.stop)
         guard = patch.object(updates, "HTTPSConnection")
         self.connect = guard.start()
+        self.addCleanup(guard.stop)
+        guard = patch.object(updates, "github", side_effect=TimeoutError)
+        self.github = guard.start()
         self.addCleanup(guard.stop)
         self.client = self.connect.return_value
         self.response = self.client.getresponse.return_value
@@ -43,11 +63,10 @@ class ReleaseChecks(unittest.TestCase):
         del os.environ["RECOMPLAUNCHER"]
         with patch.dict(os.environ, RECOMPLAUNCHER_DATA="managed"):
             self.assertIn("RecompLauncher", self.run_check())
-        with patch.dict(os.environ, CRACKDOWN_APPIMAGE="1"):
-            self.assertIn("AppImage", self.run_check())
         self.config.unlink()
-        self.assertIn("first GitHub release", self.run_check())
+        self.assertIn("first release", self.run_check())
         self.connect.assert_not_called()
+        self.github.assert_not_called()
 
     def test_release_identity_in_both_packages(self):
         import package_linux as packaging
@@ -60,7 +79,7 @@ class ReleaseChecks(unittest.TestCase):
                 manifest = root / "recomplauncher.json"
                 program = ["Crackdown-The-Agency-Edition-0.9.0-Linux-x86_64.AppImage",
                            "Play Crackdown.exe", "linux/recomplauncher.sh"]
-                profile = dict(format=1, repo="team/agency", prepare=dict(program=program), start=dict(program=program))
+                profile = dict(format=1, prepare=dict(program=program), start=dict(program=program))
                 manifest.write_text(json.dumps(profile))
                 name = manifest.name
                 self.assertNotIn(base + "release.json", dict(packaging.payload(windows)))
@@ -75,9 +94,10 @@ class ReleaseChecks(unittest.TestCase):
                 manifest.write_text(json.dumps(dict(profile, start={"program": ["stale.AppImage"]})))
                 with self.assertRaisesRegex(ValueError, "program names"):
                     packaging.package_stream(name, manifest)
-                manifest.write_text('{"repo":"another/project"}')
-                with self.assertRaises(ValueError):
-                    packaging.package_stream(name, manifest)
+                for repo in (updates.PROFILE, "another/project", None):
+                    manifest.write_text(json.dumps(dict(profile, repo=repo)))
+                    with self.assertRaisesRegex(ValueError, "must omit repo"):
+                        packaging.package_stream(name, manifest)
                 release.write_text('{"repo":"team/agency","version":"0.9","token":"unexpected"}')
                 with self.assertRaises(ValueError):
                     list(packaging.payload(windows))
@@ -85,60 +105,79 @@ class ReleaseChecks(unittest.TestCase):
 
     def test_bad_identity_stays_offline(self):
         for repo, version in [("owner/..", "1.0"), ("team/agency?token=x", "0.1.0"),
-                              ("team/agency", "v0.9.0-rc1"), ("team/other/path", "0.1")]:
+                              ("team/agency", "v0.9.0-rc1"), ("team/other/path", "0.1"), ("team/agency", "0.9")]:
             self.config.write_text(json.dumps(dict(repo=repo, version=version)))
             self.run_check(1)
         self.connect.assert_not_called()
+        self.github.assert_not_called()
 
     def test_numeric_published_tags_and_constructed_link(self):
         self.response.read.return_value = json.dumps([
-            dict(tag_name=tag, draft=draft, prerelease=tag=="1.2.0", published_at="2026-01-02", html_url="https://example.org/")
-            for tag, draft in [("v0.10.1", False), ("1.0.0", True), ("1.2.0", False), ("v0.9.5", False),
-                               ("v0.11\nbad", False), ("0.10.0", False)]]).encode()
-        self.assertEqual(self.run_check(), "Version 0.10.1 is available. https://github.com/team/agency/releases/tag/v0.10.1")
-        self.connect.assert_called_once_with("api.github.com", timeout=8)
-        self.client.request.assert_called_once_with("GET", "/repos/team/agency/releases?per_page=100",
-                                                    headers={"Accept": "application/vnd.github+json", "User-Agent": "AgencyEdition"})
-        self.client.close.assert_called_once()
+            release("v0.10.1", link("v0.10.1", updates.update_index("Windows" if os.name == "nt" else "Linux"))), release("v1.0.0", draft=True), release("v1.2.0", prerelease=True),
+            release("v0.9.5"), release("v0.11\nbad"), release("2.0.0"), release("v2.0", upcoming_release=True),
+            release("v3.0", _links={"self": "https://example.org/"}), release("v4.0", released_at="2025-01-01"),
+            release("v5.0", released_at="2999-01-01T00:00:00Z"), release("v6.0", released_at=None), {}]).encode()
+        self.response.read.side_effect = [self.response.read.return_value, pointer()]
+        self.assertIn("update|v0.10.1|GitHub unavailable", self.run_check())
+        self.connect.assert_called_with("gitlab.com", timeout=8)
+        self.assertEqual(self.client.request.call_args_list[0].args, ("GET", API + "/releases?per_page=30"))
+        self.assertEqual(self.client.close.call_count, 2)
 
     def test_current_and_no_published_releases(self):
-        self.response.read.return_value = b'[{"tag_name":"v0.9","draft":false,"published_at":"2026-05-01"}]'
+        self.github.side_effect = None
+        self.github.return_value = b"[]"
+        name = updates.update_index("Windows" if os.name == "nt" else "Linux")
+        self.response.read.return_value = json.dumps([release("v0.9", link("v0.9", name))]).encode()
         self.assertIn("up to date", self.run_check())
         self.response.read.return_value = b"[]"
         self.assertIn("No numbered", self.run_check())
 
-    def test_install_offer_requires_uploaded_platform_index_with_digest(self):
+    def test_install_offer_requires_pinned_platform_index_and_lfs_metadata(self):
         platform = "Windows" if os.name == "nt" else "Linux"
-        asset = dict(name=updates.update_index(platform), state="uploaded", size=256, digest="sha256:" + "b" * 64)
-        for changes in ({}, {"state": "starter"}, {"name": "game.zip"}, {"digest": None}):
-            self.response.read.return_value = json.dumps([dict(
-                tag_name="v1.0.0", draft=False, published_at="2026-01-02", assets=[asset | changes])]).encode()
-            result = self.run_check()
-            if changes:
-                self.assertIn("https://github.com/team/agency/", result)
-            else:
-                self.assertEqual(result, "update|v1.0.0")
+        name = updates.update_index(platform)
+        index = link("v1.0.0", name)
+        package = link("v1.0.0", "Crackdown-The-Agency-Edition-1.0.0-" +
+                       ("Windows.zip" if platform == "Windows" else "Linux-experimental.tar.gz"))
+        feed = json.dumps([release("v1.0.0", package, index)]).encode()
+        self.response.read.side_effect = [feed, pointer()]
+        self.assertIn("update|v1.0.0|GitHub unavailable", self.run_check())
+        self.assertEqual(self.client.request.call_args.args,
+                         ("GET", f"{API}/repository/files/v1.0.0%2F{name}/raw?ref={COMMIT}&lfs=false"))
+        self.assertEqual(self.client.close.call_count, 2)
+        for bad in (b"invalid", pointer(0), pointer(updates.LIMIT + 1), pointer(digest="z" * 64), pointer() + b"x"):
+            self.response.read.side_effect = [feed, bad]
+            self.assertIn("Check unavailable", self.run_check(1))
+
+    def test_rejects_untrusted_or_mismatched_asset_before_pointer_request(self):
+        name = updates.update_index("Windows" if os.name == "nt" else "Linux")
+        index = link("v1.0.0", name)
+        url = index["url"]
+        for bad in (url.replace("gitlab.com", "example.org"), url.replace("linkssy4", "other"),
+                    url.replace(COMMIT, "release-assets"), url.replace("v1.0.0", "v0.1"),
+                    url.replace(name, "other.zip"), url + "&redirect=1", None):
+            with self.subTest(url=bad):
+                self.response.read.return_value = json.dumps([release("v1.0.0", index | dict(url=bad))]).encode()
+                self.assertIn("Check unavailable", self.run_check(1))
+        self.assertTrue(all(c.args[1] == API + "/releases?per_page=30" for c in self.client.request.call_args_list))
 
     def test_install_offer_for_exact_platform_archive(self):
         self.config.write_text('{"repo":"linkssy2/Crackdown-The-Agency-Edition","version":"0.1.3"}')
         stem = "Crackdown-The-Agency-Edition-0.1.4-"
         windows, linux = stem + "Windows.zip", stem + "Linux-experimental.tar.gz"
         name, other = (windows, linux) if os.name == "nt" else (linux, windows)
-        package = dict(name=name, state="uploaded", size=2 << 30, digest="sha256:" + "a" * 64)
-        def check(*assets):
-            files = [package | dict(name=other), package | dict(name=stem + "Source.zip"), *assets]
-            self.response.read.return_value = json.dumps([dict(
-                tag_name="v0.1.4", draft=False, published_at="2026-01-02", assets=files)]).encode()
-            return self.run_check()
+        package = link("v0.1.4", name)
+        def check(*assets, metadata=pointer(2 << 30), expected=0):
+            files = [link("v0.1.4", other), link("v0.1.4", stem + "Source.zip"), *assets]
+            self.response.read.side_effect = [json.dumps([release("v0.1.4", *files)]).encode(), metadata]
+            return self.run_check(expected)
 
-        self.assertEqual(check(package), "update|v0.1.4")
-        self.assertIn("/releases/tag/v0.1.4", check())
-        self.assertIn("/releases/tag/v0.1.4", check(package, package))
-        for change in (dict(name=name.replace("0.1.4", "0.1.3")), dict(state="starter"),
-                       dict(size=0), dict(size=True), dict(size=(2 << 30) + 1),
-                       dict(digest=None), dict(digest="sha256:" + "z" * 64)):
-            with self.subTest(change=change):
-                self.assertIn("/releases/tag/v0.1.4", check(package | change))
+        self.assertIn("update|v0.1.4|GitHub unavailable", check(package))
+        self.assertNotIn("update|", check())
+        self.assertIn("Check unavailable", check(package, package, expected=1))
+        self.assertNotIn("update|", check(link("v0.1.4", name.replace("0.1.4", "0.1.3"))))
+        for bad in (pointer(0), pointer(True), pointer((2 << 30) + 1), pointer(digest=""), pointer(digest="z" * 64)):
+            with self.subTest(pointer=bad):
+                self.assertIn("Check unavailable", check(package, metadata=bad, expected=1))
 
     def test_failed_http_does_not_follow_redirects_or_print_response(self):
         for status in (301, 403, 404, 429, 503):
@@ -148,8 +187,50 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual(self.connect.call_count, 5)
         self.assertEqual(self.client.close.call_count, 5)
 
+    def test_matching_hosts_and_conflicts(self):
+        tag = "v1.0.1"
+        suffix = "Windows.zip" if os.name == "nt" else "Linux-experimental.tar.gz"
+        name = f"Crackdown-The-Agency-Edition-{tag[1:]}-{suffix}"
+        item = dict(name=name, size=256, digest="sha256:" + "a"*64, state="uploaded",
+                    browser_download_url=f"https://github.com/{updates.PROFILE}/releases/download/{tag}/{name}")
+        hub = dict(tag_name=tag, assets=[item], draft=False, prerelease=False, published_at="2025-01-01T00:00:00Z",
+                   html_url=f"https://github.com/{updates.PROFILE}/releases/tag/{tag}")
+        lab = release(tag, link(tag, name))
+        with patch.object(updates, "github", side_effect=lambda *_: json.dumps([hub]).encode()), \
+                patch.object(updates, "gitlab", side_effect=lambda path, _: pointer() if "files/" in path else json.dumps([lab]).encode()):
+            self.assertEqual(self.run_check(), "update|" + tag)
+            for change in (dict(digest="sha256:" + "b"*64), dict(size=257)):
+                with patch.dict(item, change):
+                    self.assertIn("Conflicting", self.run_check(1))
+            for number in ("0.9.1", "1.1.0"):
+                newer = "v"+number
+                with patch.dict(lab, release(newer, link(newer, name.replace("1.0.1", number)))):
+                    self.assertEqual(self.run_check(), "update|" + max(tag, newer))
+            with patch.object(updates, "gitlab", side_effect=TimeoutError):
+                self.assertIn("update|" + tag + "|GitLab unavailable", self.run_check())
+                with patch.dict(item, browser_download_url="https://example.org/file"):
+                    self.run_check(1)
+                with patch.dict(hub, prerelease=True):
+                    self.assertNotIn("update|", self.run_check())
+                with patch.object(updates, "github", side_effect=TimeoutError):
+                    self.assertIn("Check unavailable", self.run_check(1))
+            with patch.object(updates, "github", side_effect=TimeoutError):
+                self.assertIn("update|" + tag + "|GitHub unavailable", self.run_check())
+
+    def test_manual_appimage_verifies_link(self):
+        tag = "v1.0.0"
+        name = f"Crackdown-The-Agency-Edition-1.0.0-Linux-x86_64.AppImage"
+        lab = release(tag, link(tag, name))
+        self.response.read.side_effect = [json.dumps([lab]).encode(), pointer()]
+        self.response.getheader.return_value = "256"
+        with patch.dict(os.environ, CRACKDOWN_APPIMAGE="1"):
+            result = updates.latest_release(updates.PROFILE, (0, 9, 0), "Linux")
+            self.assertEqual(self.client.request.call_args.args[0], "HEAD")
+            self.assertEqual(result["page"], lab["_links"]["self"])
+            self.assertIsNone(updates.install_asset(result, "Linux"))
+
     def test_timeout_and_invalid_data(self):
-        for body in (b"null", b"not json", b"[{}]", b" " * updates.LIMIT + b"[]"):
+        for body in (b"null", b"not json", b"{}", b" " * updates.LIMIT + b"[]"):
             self.response.read.return_value = body
             self.run_check(1)
         self.response.read.assert_called_with(updates.LIMIT + 1)

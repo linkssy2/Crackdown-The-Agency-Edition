@@ -15,8 +15,9 @@ MENU = Path("native-menus")
 DLC = MENU / "Scene_CommonDLC.xzp"
 TRAFFIC = Path("max-traffic/crowdConcat.ccf")
 FILES = [MENU / rel for rel in menus.SOURCES] + [DLC, TRAFFIC]
-# SHA-256 of the ordered SHA-256 digests of the known-good PC runtime files.
-EXPECTED = "4a5ec431408ad7acdb0c6a799a5268717b3a49da0526fd4c1716c338799563cc"
+BASE_FILES = [rel for rel in FILES if rel != DLC]
+# Hash the ordered disc overlay digests independently of the Free-For-All menu.
+EXPECTED = "301bd07155e320146c17181b84b06d57c5d14055330f3235886e70c9c695deb9"
 WORLD = Path("cache/world-v1.bin")
 WORLD_SIZE = 1028202496
 WORLD_SHA256 = "a34224e99fa733ba75add3eb4ee6e1efec56829c2c17be972f222f1c3d771549"
@@ -30,6 +31,14 @@ def _target(root, relative):
     return path
 
 
+def _file_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for data in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(data)
+    return digest.digest()
+
+
 def world_requested(game_dir):
     return _target(game_dir, "NativeWorld.txt").is_file()
 
@@ -41,10 +50,8 @@ def prepare_world(assets, game_dir, say):
     target = _target(game_dir, WORLD)
     if target.is_relative_to(assets.resolve()):
         raise ValueError("World cache must be outside the source assets.")
-    if target.is_file() and target.stat().st_size == WORLD_SIZE:
-        with target.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() == WORLD_SHA256:
-                return
+    if target.is_file() and target.stat().st_size == WORLD_SIZE and _file_digest(target).hex() == WORLD_SHA256:
+        return
     say("progress 0.956 Preparing city geometry")
     name = "fullcity_0100_EnvironmentBlocks"
     src = _target(assets, name + ".dff")
@@ -104,40 +111,64 @@ def overlays_ready(game_dir, *, check_world=True):
                 continue
             raise ValueError(f"Move the unexpected file {entry} outside native-menus, then try again.")
     digest = hashlib.sha256()
-    for rel in FILES:
+    for rel in BASE_FILES:
         path = _target(game_dir, rel)
         if not path.is_file():
             return False
-        with path.open("rb") as stream:
-            file_hash = hashlib.sha256()
-            for data in iter(lambda: stream.read(1 << 20), b""):
-                file_hash.update(data)
-            digest.update(file_hash.digest())
+        digest.update(_file_digest(path))
     return digest.hexdigest() == EXPECTED
 
 
-def _dlc_menu(assets):
+def dlc_menu_ready(game_dir):
+    menu = _target(game_dir, DLC)
+    return menu.is_file() and _file_digest(menu).hex() == dlc.OUTPUT_SHA256
+
+
+def prepare_dlc_menu(assets, game_dir, path):
+    """Create only the add-on menu from a verified installed or staged package."""
+    if dlc_menu_ready(game_dir):
+        return
+    if game_dir.resolve().is_relative_to(assets.resolve()):
+        raise ValueError("Overlay output must be outside the source assets.")
     # Pinned Free-For-All, XUIFrontEnd/Scene_CommonDLC.xzp. See xex/package.cpp.
     # The 11-block header precedes one hash table per 170 blocks plus one level 1 table.
-    pack = PACKS[2]
-    path = _target(assets, pack[1])
-    verify_file(path, pack)
     first, size = 16333, 15807551
     data = bytearray()
     with path.open("rb") as stream:
         for block in range(first, first + (size + 4095) // 4096):
             stream.seek((11 + block + block // 170 + 2) * 4096)
             data.extend(stream.read(min(4096, size - len(data))))
-    return dlc.build(bytes(data), assets)
+    with tempfile.TemporaryDirectory(prefix=".dlc-menu-", dir=game_dir) as work:
+        stage = Path(work)
+        (stage / MENU).mkdir()
+        (stage / DLC).write_bytes(dlc.build(bytes(data), assets))
+        if not dlc_menu_ready(stage):
+            raise ValueError("Free-For-All menu generation failed verification.")
+        menu = _target(game_dir, DLC)
+        menu.parent.mkdir(exist_ok=True)
+        (stage / DLC).replace(menu)
 
 
 def prepare_overlays(assets, game_dir):
     """The setup lock protects publication. A failed or interrupted build can be repeated."""
+    _prepare_base(assets, game_dir)
+    # An absent or damaged add-on must never prevent base setup or play.
+    if dlc_menu_ready(game_dir):
+        return
+    try:
+        source = _target(assets, PACKS[2][1])
+        verify_file(source, PACKS[2])
+    except (OSError, ValueError):
+        return
+    prepare_dlc_menu(assets, game_dir, source)
+
+
+def _prepare_base(assets, game_dir):
     if overlays_ready(game_dir, check_world=False):
         return
     if game_dir.resolve().is_relative_to(assets.resolve()):
         raise ValueError("Overlay output must be outside the source assets.")
-    for rel in FILES:
+    for rel in BASE_FILES:
         path = _target(game_dir, rel)
         if path.exists() and not path.is_file():
             raise ValueError(f"Expected a generated file at {path}")
@@ -145,7 +176,6 @@ def prepare_overlays(assets, game_dir):
         stage = Path(work)
         # Verify the whole set before replacing any previous generated file.
         (stage / MENU).mkdir()
-        (stage / DLC).write_bytes(_dlc_menu(assets))
         packages = menus.build_all(assets)[1]
         for name, data in packages.items():
             path = _target(stage, MENU / name)
@@ -155,7 +185,7 @@ def prepare_overlays(assets, game_dir):
         (stage / TRAFFIC).write_bytes(traffic.build(assets))
         if not overlays_ready(stage):
             raise ValueError("PC menu or traffic generation failed verification.")
-        for rel in FILES:
+        for rel in BASE_FILES:
             path = _target(game_dir, rel)
             path.parent.mkdir(parents=True, exist_ok=True)
             (stage / rel).replace(path)

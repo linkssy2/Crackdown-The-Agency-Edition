@@ -186,7 +186,7 @@
           Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"/>
    <Grid x:Name="Home" KeyboardNavigation.TabNavigation="Continue">
     <Grid x:Name="DiscTitle" Visibility="Collapsed" VerticalAlignment="Top" Margin="0,7,0,0" IsHitTestVisible="False">
-     <Image Source="{DynamicResource DiscLogo}" Width="840" Height="472.5" Stretch="Fill" Margin="0,-43,0,0"
+     <Image Source="{DynamicResource DiscLogo}" Width="752" Height="423" Stretch="Fill" Margin="0,-35,0,0"
             RenderOptions.BitmapScalingMode="HighQuality">
       <Image.OpacityMask>
        <RadialGradientBrush RadiusX=".48" RadiusY=".5">
@@ -228,6 +228,7 @@
       <Button x:Name="Files" Style="{StaticResource Menu}" Content="Game files" Tag="&#xED25;"/>
       <Button x:Name="Options" Style="{StaticResource Menu}" Content="Settings" Tag="&#xE713;"/>
       <Button x:Name="Mods" Style="{StaticResource Menu}" Content="Mods" Tag="&#xE71D;"/>
+      <Button x:Name="Dlc" Style="{StaticResource Menu}" Content="DLC" Tag="&#xE896;"/>
      </StackPanel>
      <Canvas IsHitTestVisible="False" x:Name="Effects">
       <Path x:Name="Marker" Canvas.Left="53" Canvas.Top="22" Fill="#A5F5FF" Data="M0,0 L12,9 0,18 4,9 Z"><Path.Effect><DropShadowEffect Color="#00ACFF" ShadowDepth="0" BlurRadius="9"/></Path.Effect></Path>
@@ -248,6 +249,31 @@
      </Button>
      <Image Grid.Row="1" x:Name="PageStrip" Source="{DynamicResource DiscHeader}" Stretch="Fill" Margin="0,4,10,14" Visibility="Collapsed"/>
      <TextBlock Grid.Row="1" x:Name="Heading" FontSize="41" FontFamily="Segoe UI Semibold" Margin="10,2,0,14"/>
+     <StackPanel x:Name="DlcPage" Grid.Row="2" Visibility="Collapsed" Width="533" HorizontalAlignment="Left" Margin="12,0,0,0">
+      <TextBlock Style="{StaticResource Explanation}" Margin="0,0,0,16"
+                 Text="Both packs are optional. Put a package, ZIP or RAR in assets and refresh, or choose a file for the pack you want."/>
+      <DockPanel Margin="0,0,0,18">
+       <Button x:Name="Dlc1" DockPanel.Dock="Right" Style="{StaticResource Menu}" FontSize="19" Width="210" Height="48"
+               Margin="0" Content="Install" Tag="&#xE896;" AutomationProperties.LabeledBy="{Binding ElementName=Dlc1Name}"/>
+       <StackPanel>
+        <TextBlock x:Name="Dlc1Name" Text="Free-For-All Pack" FontSize="21" FontFamily="Segoe UI Semibold"/>
+        <TextBlock x:Name="Dlc1State" FontSize="16" Foreground="#75DEFF" AutomationProperties.LiveSetting="Polite"/>
+       </StackPanel>
+      </DockPanel>
+      <DockPanel Margin="0,0,0,18">
+       <Button x:Name="Dlc2" DockPanel.Dock="Right" Style="{StaticResource Menu}" FontSize="19" Width="210" Height="48"
+               Margin="0" Content="Install" Tag="&#xE896;" AutomationProperties.LabeledBy="{Binding ElementName=Dlc2Name}"/>
+       <StackPanel>
+        <TextBlock x:Name="Dlc2Name" Text="Four-Play Pack" FontSize="21" FontFamily="Segoe UI Semibold"/>
+        <TextBlock x:Name="Dlc2State" FontSize="16" Foreground="#75DEFF" AutomationProperties.LiveSetting="Polite"/>
+       </StackPanel>
+      </DockPanel>
+      <Button x:Name="RefreshDlc" Content="Refresh files" Tag="&#xE72C;" Style="{StaticResource Menu}" FontSize="19"
+              Width="252" Height="48" Margin="0" HorizontalAlignment="Left"/>
+      <TextBlock x:Name="DlcMessage" FontSize="16" Foreground="#A7DAFF" Margin="0,16,0,0" TextWrapping="Wrap"
+                 MaxHeight="100" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                 AutomationProperties.LiveSetting="Polite"/>
+     </StackPanel>
      <StackPanel x:Name="ModsPage" Grid.Row="2" Visibility="Collapsed" Width="533" HorizontalAlignment="Left" Margin="12,0,0,0">
       <DockPanel>
        <TextBlock x:Name="ModState" DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="16"
@@ -257,10 +283,10 @@
       <TextBlock Style="{StaticResource Explanation}" Margin="0,6,0,18"
                  Text="Adds Judge Dredd as a playable Agent. Choose him in the Campaign appearance menu."/>
       <Border BorderBrush="#444DB5FF" BorderThickness="0,1,0,0" Padding="0,14,0,0">
-       <TextBlock Text="Required game content" FontSize="19" FontFamily="Segoe UI Semibold"/>
+       <TextBlock Text="Required for Judge Dredd" FontSize="19" FontFamily="Segoe UI Semibold"/>
       </Border>
       <TextBlock Style="{StaticResource Explanation}" Margin="0,6,0,20"
-                 Text="Title Update 6, Free-For-All Pack and Four-Play Pack"/>
+                 Text="Title Update 6 and either Free-For-All or Four-Play"/>
       <TextBlock x:Name="ModMessage" FontSize="16" Foreground="#A7DAFF" Margin="0,0,0,16"
                  TextWrapping="Wrap" MaxHeight="110" TextTrimming="CharacterEllipsis"
                  ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite"/>
@@ -282,7 +308,7 @@
       <TextBlock x:Name="ManagedUpdates" Style="{StaticResource Explanation}" Visibility="Collapsed"
                  Text="RecompLauncher manages updates for this installation."/>
       <Button x:Name="CheckUpdates" Style="{StaticResource Link}" HorizontalAlignment="Left" Visibility="Collapsed"
-              AutomationProperties.Name="Check for updates" ToolTip="Check GitHub for a newer version of The Agency Edition">
+              AutomationProperties.Name="Check for updates" ToolTip="Check GitHub and GitLab for a newer version of The Agency Edition">
        <StackPanel Orientation="Horizontal">
         <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72C;" VerticalAlignment="Center" Foreground="#79DDFF" Margin="0,0,10,0"/>
         <TextBlock x:Name="UpdateCaption" Text="Check for updates"/>
@@ -298,7 +324,7 @@
       <TextBlock x:Name="GameState" Foreground="#A7DAFF" FontSize="16" TextWrapping="Wrap" Margin="0,5,0,12"
                  MaxHeight="66" AutomationProperties.LiveSetting="Polite"/>
       <Border BorderBrush="#444DB5FF" BorderThickness="0,1,0,0" Padding="0,14,0,0"/>
-      <TextBlock x:Name="FileListHeading" Text="Title update and DLC" FontSize="19" FontFamily="Segoe UI Semibold"/>
+      <TextBlock x:Name="FileListHeading" Text="Title update and optional DLC" FontSize="19" FontFamily="Segoe UI Semibold"/>
       <TextBlock x:Name="FileHelp" Style="{StaticResource Explanation}" Margin="0,6,10,12"
                  Text="DLC requires Title Update 6. The update may change existing saves."/>
       <StackPanel x:Name="Packages"/>

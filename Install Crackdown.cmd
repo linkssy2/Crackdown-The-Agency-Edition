@@ -2,9 +2,9 @@
 setlocal EnableExtensions DisableDelayedExpansion
 set "status=1"
 set "target=Crackdown Windows"
-set "package=Crackdown-The-Agency-Edition-0.1.8-Windows.zip"
-set "url=https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.8/%package%"
-set "sha=072ac486eab5fd62cc6690451e5ca4886b33ee0a321dbb039d8fb2d1f40bf946"
+set "package=Crackdown-The-Agency-Edition-0.1.10-Windows.zip"
+set "url=https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/download/v0.1.10/%package%"
+set "sha=966fdc20807974800ab6447d7b7df7b24126975d3a31bde3d79ee90d32fce678"
 set "bin=%SystemRoot%\System32"
 pushd "%~dp0" || exit /b 1
 if exist "%target%" (
@@ -18,8 +18,10 @@ mkdir "%work%" || goto finish
 if exist "%package%" (
     copy /b "%package%" "%work%\package.zip" >nul || goto failed
 ) else (
-    echo Downloading Crackdown: The Agency Edition 0.1.8 for Windows...
-    "%bin%\curl.exe" -q --fail --location --proto "=https" --proto-redir "=https" --output "%work%\package.zip" "%url%" || goto failed
+    echo Downloading Crackdown: The Agency Edition 0.1.10 for Windows...
+    "%bin%\curl.exe" -q --fail --location --proto "=https" --proto-redir "=https" --output "%work%\package.zip" "%url%" || (
+        "%bin%\curl.exe" -q --fail --location --proto "=https" --proto-redir "=https" --output "%work%\package.zip" "https://gitlab.com/linkssy4/crackdown-the-agency-edition/-/raw/release-assets/v0.1.10/%package%?inline=false" || goto failed
+    )
 )
 "%bin%\certutil.exe" -hashfile "%work%\package.zip" SHA256 >"%work%\checksum.txt" || goto failed
 "%bin%\findstr.exe" /I /X /L "%sha%" "%work%\checksum.txt" >nul || (
@@ -33,7 +35,7 @@ if not exist "%work%\assets\SETUP.txt" goto failed
 del "%work%\package.zip" "%work%\checksum.txt" || goto failed
 ren "%work%" "%target%" || goto failed
 echo Installed in "%CD%\%target%".
-echo Put your Xbox 360 ISO or extracted disc, Title Update 6 and both DLC packs in "%target%\assets".
+echo Put your Xbox 360 ISO or extracted disc and Title Update 6 in "%target%\assets".
 echo Open "%target%\Crackdown Launcher.exe" and choose Install, then Prepare files.
 set "status=0"
 goto finish

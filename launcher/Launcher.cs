@@ -82,7 +82,8 @@ namespace PacificCity
             diagnostic = Find<CheckBox>("Diagnostic");
             minimize = Find<CheckBox>("MinimizeOnPlay");
             intro = Find<CheckBox>("SkipIntro");
-            actions = new ButtonBase[] { play, Key("Files"), Key("Options"), Key("Mods"), Key("Back"), Key("ModAction"),
+            actions = new ButtonBase[] { play, Key("Files"), Key("Options"), Key("Mods"), Key("Dlc"), Key("Back"), Key("ModAction"),
+                Key("Dlc1"), Key("Dlc2"), Key("RefreshDlc"),
                 quiet, minimize, intro, diagnostic, Key("CheckUpdates"), Key("Prepare"), Key("Refresh"),
                 Key("Folder"), Key("Log"), Key("Minimize"), Key("Close") };
             LoadPreferences();
@@ -91,7 +92,12 @@ namespace PacificCity
             intro.Click += delegate { skipIntro = intro.IsChecked; SavePreferences(); };
             diagnostic.Click += delegate { ShowStatus(); };
             play.Click += delegate { if (NeedsInstall) Navigate("Files"); else Launch(); };
-            if (!portable) Find<StackPanel>("Choices").Children.Remove(Key("Mods"));
+            if (!portable)
+            {
+                Find<StackPanel>("Choices").Children.Remove(Key("Mods"));
+                Find<StackPanel>("Choices").Children.Remove(Key("Dlc"));
+            }
+            else SizeChoices(false);
             foreach (Button button in Find<StackPanel>("Choices").Children)
             {
                 var target = button;
@@ -119,6 +125,9 @@ namespace PacificCity
                     Find<TextBlock>("ManagedUpdates").Visibility = Visibility.Visible;
                 }
                 Key("ModAction").Click += delegate { ManageMod(modAction); };
+                Key("Dlc1").Click += delegate { ManageDlc("dlc1"); };
+                Key("Dlc2").Click += delegate { ManageDlc("dlc2"); };
+                Key("RefreshDlc").Click += delegate { ManageDlc(); };
             }
             Key("Folder").Click += delegate { Open(FolderPath()); };
             Key("Log").Click += delegate { Open(log); };
@@ -364,7 +373,7 @@ namespace PacificCity
             home.Visibility = main ? Visibility.Visible : Visibility.Collapsed;
             panel.Visibility = main ? Visibility.Collapsed : Visibility.Visible;
             play.IsDefault = main;
-            foreach (string key in new[] { "Options", "Files", "Mods" })
+            foreach (string key in new[] { "Options", "Files", "Mods", "Dlc" })
                 Find<FrameworkElement>(key+"Page").Visibility = key == page ? Visibility.Visible : Visibility.Collapsed;
             var old = current;
             current = page;
@@ -381,6 +390,7 @@ namespace PacificCity
                 Find<TextBlock>("Heading").Text = Key(page).Content.ToString();
                 if (page == "Files" && !loading && !checking) CheckFiles();
                 if (page == "Mods") ManageMod("status");
+                if (page == "Dlc") ManageDlc();
                 Key("Back").Focus();
             }
             if (portable) ShowStatus();
@@ -397,11 +407,13 @@ namespace PacificCity
             running = active;
             CheckFiles();
             if (current == "Mods") ManageMod("status");
+            if (current == "Dlc") ManageDlc();
         }
 
         string FolderPath()
         {
             if (portable && current == "Mods") return Path.Combine(data, "mods");
+            if (portable && current == "Dlc") return Runtime.InputDirectory(root);
             return portable && (current == "Files" || NeedsInstall) ? Path.Combine(data, "assets") : game;
         }
 
@@ -417,12 +429,12 @@ namespace PacificCity
             play.Tag = running ? "\uE7FC" : NeedsInstall ? "\uE896" : "\uE768";
             Key("Files").Visibility = NeedsInstall && !running ? Visibility.Collapsed : Visibility.Visible;
             Key("Files").IsEnabled = modOperation == null;
-            if (portable) Key("Mods").IsEnabled = !loading && !checking;
+            if (portable) Key("Mods").IsEnabled = Key("Dlc").IsEnabled = !loading && !checking && modOperation == null;
             if (current == "Files") Find<TextBlock>("Heading").Text = NeedsInstall ? "Install game" : "Game files";
             if (portable)
                 Find<TextBlock>("FileHelp").Text = NeedsInstall && !inputsReady ?
-                    "Put your ISO or extracted disc folder in assets. Add TU6 and both DLC packs as loose files, ZIPs or RARs, then refresh." :
-                    "Title Update 6 and both packs load automatically. The update may change existing saves.";
+                    "Put your ISO or extracted disc folder and Title Update 6 in assets, then refresh. Add-ons are optional." :
+                    "Title Update 6 may change existing saves. Install optional packs separately under DLC.";
             Find<FrameworkElement>("Glint").Visibility = playing && play.IsEnabled ? Visibility.Visible : Visibility.Hidden;
             Find<TextBlock>("Status").Text = status;
             Find<System.Windows.Shapes.Ellipse>("Signal").Fill = running || checking || loading || modOperation != null ? Cyan : problem != null && !inputsReady ? Brushes.Orange :
@@ -447,8 +459,8 @@ namespace PacificCity
             Find<StackPanel>("Packages").Children.Add(row);
         }
 
-        static readonly string[] InputKeys = { "game", "update", "dlc1", "dlc2" };
-        static readonly string[] InputNames = { "Game disc", "Title Update 6", "Free-For-All Pack", "Four-Play Pack" };
+        static readonly string[] InputKeys = { "game", "update" };
+        static readonly string[] InputNames = { "Game disc", "Title Update 6" };
 
         void ShowInputs(string[] states)
         {
@@ -551,6 +563,108 @@ namespace PacificCity
             }
         }
 
+        internal void ApplyDlcStatus(string key, string state, bool chooseFile = false)
+        {
+            var button = Key(key);
+            var label = Find<TextBlock>(key + "State");
+            switch (state)
+            {
+                case "installed": label.Text = "Installed and verified"; break;
+                case "ready": label.Text = "Ready to install"; break;
+                case "missing": label.Text = "Not installed"; break;
+                case "invalid": label.Text = "Invalid file"; break;
+                case "multiple": label.Text = "Multiple files found"; break;
+                case "damaged": label.Text = "Repair needed"; break;
+                case null: label.Text = "Unchecked"; break;
+                default: throw new InvalidDataException("Unknown DLC status.");
+            }
+            label.Foreground = state == "invalid" || state == "multiple" || state == "damaged" ? Brushes.Orange : Cyan;
+            if (state == "damaged" && chooseFile) state = "browse";
+            button.CommandParameter = state;
+            button.Content = state == "installed" ? "Verify" : state == "damaged" ? "Repair" :
+                             state == null || state == "ready" ? "Install" : "Browse…";
+            button.Tag = state == "installed" ? "\uE73E" : state == "damaged" ? "\uE90F" :
+                         state == null || state == "ready" ? "\uE896" : "\uE8B7";
+            button.IsEnabled = state != null && !running;
+        }
+
+        async void ManageDlc(string pack = null)
+        {
+            if (!portable || current != "Dlc" || checking || loading || modOperation != null) return;
+            var message = Find<TextBlock>("DlcMessage");
+            var refresh = Key("RefreshDlc");
+            running = Runtime.IsRunning();
+            if (running || NeedsInstall)
+            {
+                ApplyDlcStatus("Dlc1", null);
+                ApplyDlcStatus("Dlc2", null);
+                message.Text = running ? "Close Crackdown to manage DLC." : "Install the game and Title Update 6 first.";
+                refresh.IsEnabled = false;
+                ShowStatus();
+                return;
+            }
+            checking = true;
+            refresh.IsEnabled = false;
+            ShowStatus();
+            try
+            {
+                string result = "", browse = null;
+                if (pack != null)
+                {
+                    string key = pack == "dlc1" ? "Dlc1" : "Dlc2";
+                    string state = (string)Key(key).CommandParameter;
+                    if (state == null) return;
+                    string file = null;
+                    if (state != "installed" && state != "ready" && state != "damaged")
+                    {
+                        var dialog = new Microsoft.Win32.OpenFileDialog {
+                            Title = "Choose " + Find<TextBlock>(key + "Name").Text,
+                            InitialDirectory = Runtime.InputDirectory(root),
+                            Filter = "DLC package or archive|*.*"
+                        };
+                        if (dialog.ShowDialog(Window) != true) return;
+                        file = dialog.FileName;
+                    }
+                    Key("Dlc1").IsEnabled = Key("Dlc2").IsEnabled = false;
+                    bool verify = state == "installed";
+                    message.Text = verify ? "Verifying pack…" : "Installing pack…";
+                    try
+                    {
+                        await Runtime.RunHelper(Runtime.DlcStart(root, pack, verify, file), text => message.Text = text);
+                        result = Find<TextBlock>(key + "Name").Text + (verify ? " verified." : " installed.");
+                    }
+                    catch (Exception error)
+                    {
+                        result = error.Message;
+                        if (state == "damaged" || state == "browse") browse = key;
+                    }
+                }
+                ApplyDlcStatus("Dlc1", null);
+                ApplyDlcStatus("Dlc2", null);
+                message.Text = "Checking optional packs…";
+                string first = null, second = null;
+                await Runtime.RunHelper(Runtime.DlcStart(root), onAsset: line =>
+                {
+                    string[] fields = line.Split(' ');
+                    if (fields.Length != 3) return;
+                    if (fields[1] == "dlc1") first = fields[2];
+                    if (fields[1] == "dlc2") second = fields[2];
+                });
+                if (first == null || second == null) throw new InvalidDataException("Incomplete DLC check.");
+                ApplyDlcStatus("Dlc1", first, browse == "Dlc1");
+                ApplyDlcStatus("Dlc2", second, browse == "Dlc2");
+                message.Text = result;
+            }
+            catch (Exception error) { message.Text = "Could not check DLC. " + error.Message; }
+            finally
+            {
+                checking = false;
+                refresh.IsEnabled = true;
+                ShowStatus();
+                Poll();
+            }
+        }
+
         void ShowMod(string state, string message, string action = null,
                      string caption = "Download and install", string icon = "\uE896")
         {
@@ -638,8 +752,9 @@ namespace PacificCity
                         ?? "No update information received. Try again.";
                     if (message.StartsWith("update|", StringComparison.Ordinal))
                     {
-                        updateTag = message.Substring(7);
-                        message = "Close the game first. Reuses unchanged files and removes obsolete package files. Keeps saves, settings, mods and assets. Run Prepare files if prompted.";
+                        string[] fields = message.Split('|');
+                        updateTag = fields[1];
+                        message = (fields.Length == 3 ? fields[2] + " " : "") + "Close the game first. Reuses unchanged files and removes obsolete package files. Keeps saves, settings, mods and assets. Run Prepare files if prompted.";
                     }
                     result.Text = message;
                     return;
@@ -672,7 +787,7 @@ namespace PacificCity
                 var caption = updateTag == null ? "Check for updates" : "Install " + updateTag + " and restart launcher";
                 Find<TextBlock>("UpdateCaption").Text = caption;
                 System.Windows.Automation.AutomationProperties.SetName(button, caption);
-                button.ToolTip = updateTag == null ? "Check GitHub for a newer version of The Agency Edition" : caption;
+                button.ToolTip = updateTag == null ? "Check GitHub and GitLab for a newer version of The Agency Edition" : caption;
                 button.IsEnabled = true;
             }
             if (restart) Window.Close();

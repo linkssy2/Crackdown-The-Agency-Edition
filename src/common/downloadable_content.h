@@ -7,10 +7,11 @@
 namespace crackdown {
 
 // Populated before renderer startup, only after XAM checks the source and extracted pack.
-inline std::string verified_free_for_all;
+inline std::string verified_free_for_all, verified_four_play;
 
 inline void ConfigureDownloadableContent(uint32_t title, uint32_t entry) {
     verified_free_for_all.clear();
+    verified_four_play.clear();
     judge_dredd::Reset();
     // Independent containers. Both include agent assets and must remain distinct.
     static constexpr xam::MarketplaceSource packs[] = {
@@ -20,7 +21,7 @@ inline void ConfigureDownloadableContent(uint32_t title, uint32_t entry) {
              MountFreeForAllMenus(folder);
          }},
         {"E4DDBC100F97B6954B84E82ED807E79B5A4314C04D", 9089024, "f9263bd849255cbdaf8ffc58cdcea57250eed807",
-         [](const std::string& folder) { judge_dredd::Mount(verified_free_for_all, folder); }
+         [](const std::string& folder) { verified_four_play = folder; }
         },
     };
     xam::ConfigureMarketplace(packs, title == 0x4D5307DC && entry == 0x827CF278);

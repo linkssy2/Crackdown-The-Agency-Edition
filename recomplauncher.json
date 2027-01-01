@@ -1,7 +1,6 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
-  "repo": "linkssy2/Crackdown-The-Agency-Edition",
   "name": "Crackdown: The Agency Edition",
   "inputs": [
     {
@@ -40,7 +39,7 @@
       "role": "update",
       "optional": true,
       "label": "Title Update 6",
-      "help": "Choose the raw update for media ID 596F9615 or leave blank for a loose file, ZIP or RAR in the data folder's assets directory.",
+      "help": "Required to play. Choose the raw update for media ID 596F9615 or leave blank if the update is already installed or in assets as a loose file, ZIP or RAR.",
       "formats": [
         {
           "type": "file"
@@ -53,7 +52,7 @@
       "role": "dlc",
       "optional": true,
       "label": "Free-For-All Pack",
-      "help": "Choose the raw file starting with AA10729E or leave blank for a loose file, ZIP or RAR in the data folder's assets directory.",
+      "help": "Optional. Choose the raw file starting with AA10729E to add Free-For-All. Leave blank to keep your current setup.",
       "formats": [
         {
           "type": "file"
@@ -66,7 +65,7 @@
       "role": "dlc",
       "optional": true,
       "label": "Four-Play Pack",
-      "help": "Choose the raw file starting with E4DDBC10 or leave blank for a loose file, ZIP or RAR in the data folder's assets directory.",
+      "help": "Optional. Choose the raw file starting with E4DDBC10 to add Four-Play. Leave blank to keep your current setup.",
       "formats": [
         {
           "type": "file"
@@ -77,7 +76,7 @@
   ],
   "prepare": {
     "program": [
-      "Crackdown-The-Agency-Edition-0.1.8-Linux-x86_64.AppImage",
+      "Crackdown-The-Agency-Edition-0.1.10-Linux-x86_64.AppImage",
       "Play Crackdown.exe",
       "linux/recomplauncher.sh"
     ],
@@ -88,7 +87,7 @@
       "--dlc1={input:dlc1}",
       "--dlc2={input:dlc2}"
     ],
-    "label": "Prepare Crackdown, Title Update 6 and both DLC packs",
+    "label": "Prepare Crackdown and Title Update 6",
     "keeps_copy": true,
     "done": [
       "{data}/assets/.crackdown-ready-v3.json"
@@ -96,7 +95,7 @@
   },
   "start": {
     "program": [
-      "Crackdown-The-Agency-Edition-0.1.8-Linux-x86_64.AppImage",
+      "Crackdown-The-Agency-Edition-0.1.10-Linux-x86_64.AppImage",
       "Play Crackdown.exe",
       "linux/recomplauncher.sh"
     ],

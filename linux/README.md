@@ -1,12 +1,18 @@
 # Crackdown: The Agency Edition for Linux
 
-This x86-64 Linux build uses Vulkan. Setup needs your own disc, Title Update 6, Free-For-All and Four-Play. The package includes the application icon. It builds the game module and prepares menu and traffic files locally.
+Download 0.1.10 from [GitHub](https://github.com/linkssy2/Crackdown-The-Agency-Edition/releases/tag/v0.1.10) or [GitLab](https://gitlab.com/linkssy4/crackdown-the-agency-edition/-/releases/v0.1.10). Choose **Settings → Check for updates** to compare stable releases on GitHub and GitLab. Follow the verified release link to replace the AppImage while keeping your data folder. Older clients may require a manual download. Back up saves and settings first.
+
+This x86-64 Linux build uses Vulkan. Setup requires your own game disc and Title Update 6. Free-For-All and Four-Play are optional. The package includes the application icon. It builds the game module and prepares menu and traffic files locally.
 
 ## Start the game
 
 1. Make the AppImage executable and run it. Its default data directory is `~/.local/share/Crackdown`. RecompLauncher uses its own managed data directory. The launcher reads the original menus from a supported ISO or extracted disc in the active `assets/` folder, or from the installed files. Setup remains available without the artwork.
-2. Put your disc ISO or extracted folder, TU6 and both DLC packs in the data directory's `assets/` folder. Choose **Install → Prepare from assets**. Alternatively use RecompLauncher Easy Setup to select the four inputs directly.
+2. Put your disc ISO or extracted folder and TU6 in the data directory's `assets/` folder. Choose **Install → Prepare from assets**. Alternatively use RecompLauncher Easy Setup to select the disc and TU6 directly.
 3. Choose **Play**. To play directly pass `--play` to the AppImage. For headless installation use `prepare`.
+
+### Updating an AppImage
+
+Close the game, replace the AppImage and make it executable. Keep the same data directory. Run **Game files → Prepare from assets** once to rebuild the game module for the new version. Installed add-ons stay in place.
 
 ### Moving from Linux 0.1.7
 
@@ -16,7 +22,11 @@ The 0.1.7 Linux updater expects a tarball. Download the AppImage manually. Close
 2. Copy your `hdd` and numbered `hdd2` through `hdd8` folders, `settings.toml`, `linux-launcher.json` and any installed `mods/` into the data directory. Copy only what exists and back up any conflicts first.
 3. Make the AppImage executable and open it. Run **Prepare from assets** once to rebuild the matching game module. Verify your profile and progress before removing the old installation. Future manual updates can replace the AppImage while retaining the data directory.
 
-To add Judge Dredd on native Vulkan, finish setup with both packs, close the game and choose **Mods → Download and install**. Choose the last Agent in Campaign. Select a standard Agent before disabling the mod. Proton uses its own copy of the mod, installed through the Windows launcher. Keep the mod ZIP out of `assets/`.
+### Optional DLC and mods
+
+After setup, close the game and open **DLC**. Put either or both of your packs in `assets/` as loose packages, ZIPs or RARs and choose **Rescan DLC**. Install each pack you want, or choose a file directly if the launcher cannot identify one copy. You can verify or repair each installed pack separately. Base setup leaves the packs alone.
+
+Judge Dredd uses Agent 11 from Free-For-All or Four-Play. Either pack is enough. Once installed, choose **Mods → Download and install** on native Vulkan. Choose the last Agent in Campaign. Select a standard Agent before disabling the mod. Proton uses its own copy of the mod, installed through the Windows launcher. Keep the mod ZIP out of `assets/`.
 
 ## Steam Deck and controllers
 

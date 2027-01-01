@@ -37,10 +37,22 @@ namespace PacificCity
             var label = ui.Find<TextBlock>("UpdateCaption");
             var result = ui.Find<TextBox>("UpdateResult");
             var window = ui.Window;
+            string[] host = { "Crackdown.exe", "avcodec-62.dll", "avutil-60.dll", "swresample-6.dll", "dxcompiler.dll", "dxil.dll" };
             Directory.CreateDirectory(Path.GetDirectoryName(helper));
             try
             {
                 File.Copy(typeof(LauncherTests).Assembly.Location, helper);
+                foreach (string file in host) File.WriteAllText(Path.Combine(root, "game", file), "fixture");
+                window.Dispatcher.Invoke(DispatcherPriority.Background, new Action(() => ui.Navigate("Files")));
+                var timeoutScan = DateTime.UtcNow.AddSeconds(10);
+                while (!ui.Find<Button>("Refresh").IsEnabled)
+                {
+                    Check(DateTime.UtcNow < timeoutScan, "setup scan timed out");
+                    window.Dispatcher.Invoke(DispatcherPriority.Background, new Action(() => { }));
+                    System.Threading.Thread.Sleep(5);
+                }
+                Check(ui.Find<Button>("Prepare").IsEnabled && ui.Find<StackPanel>("Packages").Children.Count == 2,
+                    "game and TU6 alone must enable setup");
                 ui.Navigate("Options");
                 foreach (string bad in new[] { "", "v1.2 --wait-pid 3", "0.1.4\n", "1/2" })
                 {
@@ -84,6 +96,7 @@ namespace PacificCity
             {
                 File.Delete(Path.Combine(root, "allow-restart"));
                 File.Delete(helper);
+                foreach (string file in host) File.Delete(Path.Combine(root, "game", file));
                 foreach (string sub in new[] { @"support\payload\python", @"support\payload", "support" })
                     Directory.Delete(Path.Combine(root, sub));
             }
@@ -181,6 +194,17 @@ namespace PacificCity
                 press(B);
                 focus("Mods");
                 Check(install.IsDefault, "Play stopped being the default");
+                press(2);
+                focus("Dlc");
+                press(A);
+                focus("Back");
+                Check(ui.Find<TextBlock>("DlcMessage").Text.Contains("Title Update 6") &&
+                    !ui.Find<Button>("Dlc1").IsEnabled && !ui.Find<Button>("Dlc2").IsEnabled,
+                    "DLC offered before base setup");
+                press(B);
+                focus("Dlc");
+                press(1);
+                focus("Mods");
                 press(1);
                 focus("Options");
                 ui.ControllerInput(0, 0, 0);
@@ -236,11 +260,12 @@ namespace PacificCity
         static void ModPreviews(Launcher ui, string previews)
         {
             var choices = ui.Find<StackPanel>("Choices").Children.Cast<Button>();
-            Check(choices.Select(b => b.Name).SequenceEqual(new[] { "Play", "Files", "Options", "Mods" }),
+            Check(choices.Select(b => b.Name).SequenceEqual(new[] { "Play", "Files", "Options", "Mods", "Dlc" }),
                 "unexpected portable menu");
             var files = ui.Find<Button>("Files");
             var surface = ui.Find<Grid>("Surface");
             var mods = ui.Find<Button>("Mods");
+            var dlc = ui.Find<Button>("Dlc");
             var action = ui.Find<Button>("ModAction");
             var play = ui.Find<Button>("Play");
             var status = ui.Find<TextBlock>("Status");
@@ -251,7 +276,7 @@ namespace PacificCity
             status.Text = "Ready to play";
             Render(ui, Path.Combine(previews, "portable-menu.png"));
             Check(play.TranslatePoint(new Point(0, 0), surface).Y > 318 &&
-                mods.TranslatePoint(new Point(0, mods.ActualHeight), surface).Y < 637, "four menu choices overlap the title or footer");
+                dlc.TranslatePoint(new Point(0, dlc.ActualHeight), surface).Y < 637, "menu choices overlap the title or footer");
             var development = new Launcher(Directory.GetCurrentDirectory());
             var textures = System.Threading.Tasks.Task.Run(() =>
                 development.ReadTitle(Path.Combine(Directory.GetCurrentDirectory(), "assets"))).GetAwaiter().GetResult();
@@ -262,7 +287,29 @@ namespace PacificCity
             Check(ui.Find<Image>("City").Source == textures["background"] &&
                 ui.Find<Grid>("Poster").Visibility == Visibility.Collapsed &&
                 Math.Abs(play.TranslatePoint(new Point(play.ActualWidth / 2, 0), surface).X - 600) < 1 &&
-                mods.TranslatePoint(new Point(0, mods.ActualHeight), surface).Y < 606, "disc menu positioning");
+                dlc.TranslatePoint(new Point(0, dlc.ActualHeight), surface).Y < 606, "disc menu positioning");
+            dlc.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(ui.Find<TextBlock>("GameTab").Text == "DLC" && ui.Find<TextBlock>("DlcMessage").Text.Contains("Title Update 6"),
+                "DLC tab should explain base setup");
+            ui.ApplyDlcStatus("Dlc1", "installed");
+            ui.ApplyDlcStatus("Dlc2", "ready");
+            ui.Find<TextBlock>("DlcMessage").Text = "";
+            ui.Find<Button>("RefreshDlc").IsEnabled = true;
+            status.Text = "Ready to play";
+            var first = ui.Find<Button>("Dlc1");
+            var second = ui.Find<Button>("Dlc2");
+            Render(ui, Path.Combine(previews, "disc-dlc.png"));
+            Check(first.IsEnabled && (string)first.Content == "Verify" && second.IsEnabled &&
+                (string)second.Content == "Install" && second.TranslatePoint(new Point(0, second.ActualHeight),
+                    ui.Find<Button>("RefreshDlc")).Y < 0, "independent DLC actions or layout");
+            foreach (var state in new[] { "missing", "invalid", "multiple", "damaged" })
+            {
+                ui.ApplyDlcStatus("Dlc2", state);
+                Check((string)first.Content == "Verify" && (string)second.Content == (state == "damaged" ? "Repair" : "Browse…"),
+                    "DLC recovery " + state);
+            }
+            ui.ApplyDlcStatus("Dlc2", "damaged", true);
+            Check((string)second.Content == "Browse…", "manual selection after automatic repair fails");
             ui.Navigate("Options");
             Render(ui, Path.Combine(previews, "disc-settings.png"));
             Check(ui.Find<TextBlock>("GameTab").Text == "Settings", "disc menu tab");
@@ -290,7 +337,7 @@ namespace PacificCity
             preview("enabled", "Enabled", "Judge Dredd will appear when you next start the game.", "Disable");
             preview("disabled", "Disabled", "The mod is installed. Enable it to use Judge Dredd again.", "Enable");
             preview("repair", "Repair needed", "Some mod files are missing. Reinstall to restore them.", "Reinstall");
-            preview("unavailable", "Unavailable", "Install the game and both packs before adding Judge Dredd.", "Download and install");
+            preview("unavailable", "Unavailable", "Install Free-For-All or Four-Play before adding Judge Dredd.", "Download and install");
             foreach (string invalid in new[] { null, "available", "disabled| ", "unknown|Message" })
             {
                 bool rejected = false;
@@ -308,6 +355,11 @@ namespace PacificCity
             {
                 if (args[1] == @"support\payload\setup_backend.py")
                 {
+                    if (args.Length == 3 && args[2] == "scan")
+                    {
+                        Console.WriteLine("asset game ready\nasset update ready\nasset build missing");
+                        return 0;
+                    }
                     if (args.Length < 5 || args[2] != "--root=" + Directory.GetCurrentDirectory() + "\\" ||
                         args[3] != "--recomplauncher") return 2;
                     Console.OutputEncoding = new System.Text.UTF8Encoding(false);
@@ -438,7 +490,8 @@ namespace PacificCity
                 refresh = portable.Find<Button>("Refresh");
                 Check(prepare.Visibility == Visibility.Visible && !prepare.IsEnabled && refresh.IsEnabled &&
                     portable.Find<TextBlock>("Heading").Text == "Install game" &&
-                    portable.Find<StackPanel>("Packages").Children.Count == 4, "failed scan must allow retry only");
+                    portable.Find<StackPanel>("Packages").Children.Count == 2 &&
+                    portable.Find<TextBlock>("FileHelp").Text.Contains("optional"), "failed scan must offer base files only");
                 Check(portable.Find<Button>("Log").Visibility == Visibility.Collapsed && portable.Find<Button>("Folder").IsEnabled,
                     "old setup log visible or missing assets folder");
                 Check(prepare.TranslatePoint(new Point(prepare.ActualWidth, 0), refresh).X < 0 &&
@@ -454,7 +507,7 @@ namespace PacificCity
                 Check(updates.Visibility == Visibility.Visible && updates.IsEnabled && status.IsReadOnly,
                     "portable update check");
                 status.Visibility = Visibility.Visible;
-                status.Text = "Update checks will be available after the first GitHub release.";
+                status.Text = "Update checks will be available after the first GitLab release.";
                 Render(portable, Path.Combine(previews, "portable-options.png"));
                 Check(intro.ActualHeight >= 44 && intro.TranslatePoint(new Point(0, intro.ActualHeight),
                     portable.Find<CheckBox>("Diagnostic")).Y < 0, "intro switch size or overlap");

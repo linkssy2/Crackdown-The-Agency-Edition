@@ -147,17 +147,18 @@ class PortableTests(unittest.TestCase):
             return {path.relative_to(self.root).as_posix(): path.read_bytes()
                     for path in self.root.rglob("*") if path.is_file()}
         before = files()
-        ready = dict(game="ready", update="ready", dlc1="ready", dlc2="ready", build="missing")
+        ready = dict(game="ready", update="ready", build="missing")
         self.assertEqual(backend.scan_assets(self.root), ready)
+        self.assertEqual(backend.scan_dlc(self.root), dict(dlc1="ready", dlc2="ready"))
         self.assertEqual(files(), before)
         self.prepare()
-        installed = {"default.xex": b"XEX2", "Tracks/Title.dat": b"music", "title-update/TU6": b"tu",
-                     "dlc-packages/free": b"dlc1", "dlc-packages/four": b"dlc2"}
+        installed = {"default.xex": b"XEX2", "Tracks/Title.dat": b"music", "title-update/TU6": b"tu"}
         expected = dict(before)
         expected.update({"assets/.installed/" + name: data for name, data in installed.items()})
         expected["assets/" + backend.READY] = self.done.read_bytes()
         self.assertEqual(files(), expected)
         self.assertEqual(backend.scan_assets(self.root), dict.fromkeys(ready, "installed") | {"build": "missing"})
+        self.assertEqual(backend.scan_dlc(self.root), dict(dlc1="ready", dlc2="ready"))
 
     def test_explicit_prepare_accepts_three_zip_paths(self):
         args = ["setup_backend.py", "--root", str(self.root), "prepare"]
@@ -173,20 +174,42 @@ class PortableTests(unittest.TestCase):
                                ("dlc-packages/four", b"dlc2")):
             self.assertEqual((self.target / name).read_bytes(), expected)
 
+    def test_managed_base_ignores_unselected_packs_and_preserves_installed_dlc(self):
+        data = self.root / "managed"
+        assets = data / "assets"
+        assets.mkdir(parents=True)
+        self.args.game = self.iso
+        self.args.tu = self.assets / "raw tu"
+        self.write_zip(assets / "a.zip", {"free": b"dlc1", "four": b"bad"})
+        self.write_zip(assets / "b.zip", {"free": b"dlc1"})
+        target = assets / ".installed/dlc-packages"
+        with patch.dict(os.environ, RECOMPLAUNCHER_DATA=str(data)):
+            self.prepare()
+            self.assertFalse(target.exists())
+            self.args.dlc2 = self.assets / "raw dlc2"
+            self.prepare()
+            self.assertEqual((target / "four").read_bytes(), b"dlc2")
+            self.assertFalse((target / "free").exists())
+            (target / "free").write_bytes(b"damaged")
+            self.args.dlc2 = None
+            self.prepare()
+            self.assertEqual((target / "free").read_bytes(), b"damaged")
+            self.assertEqual((target / "four").read_bytes(), b"dlc2")
+
     def test_zip_and_loose_inputs_and_duplicate_archives(self):
         (self.assets / "raw tu").unlink()
         archive = self.assets / "update.zip"
         self.write_zip(archive, {"TU6": b"tu"})
         states = backend.scan_assets(self.root)
-        for key in ("update", "dlc1", "dlc2"):
-            self.assertEqual(states[key], "ready")
+        self.assertEqual(states["update"], "ready")
+        self.assertEqual(backend.scan_dlc(self.root), dict(dlc1="ready", dlc2="ready"))
         duplicate = self.assets / "other.zip"
         self.write_zip(duplicate, {"subfolder/TU6": b"tu"})
         self.assertEqual(backend.scan_assets(self.root)["update"], "multiple")
         duplicate.unlink()
         self.prepare()
         self.assertEqual((self.target / "title-update/TU6").read_bytes(), b"tu")
-        self.assertEqual((self.target / "dlc-packages/free").read_bytes(), b"dlc1")
+        self.assertFalse((self.target / "dlc-packages").exists())
 
     def test_mixed_rar_zip_duplicates_and_explicit_selection(self):
         (self.assets / "raw tu").unlink()
@@ -195,7 +218,8 @@ class PortableTests(unittest.TestCase):
         write_rar(archive, {"retail/TU6": b"tu"})
         self.write_zip(self.assets / "free.zip", {"free": b"dlc1"})
         states = backend.scan_assets(self.root)
-        self.assertEqual([states[k] for k in ("update", "dlc1", "dlc2")], ["ready"] * 3)
+        self.assertEqual(states["update"], "ready")
+        self.assertEqual(backend.scan_dlc(self.root), dict(dlc1="ready", dlc2="ready"))
         duplicate = self.assets / "copy.zip"
         self.write_zip(duplicate, {"one/TU6": b"tu"})
         self.assertEqual(backend.scan_assets(self.root)["update"], "multiple")
@@ -203,7 +227,7 @@ class PortableTests(unittest.TestCase):
         self.args.tu = archive.rename(self.root / archive.name)
         self.prepare()
         self.assertEqual((self.target / "title-update/TU6").read_bytes(), b"tu")
-        self.assertEqual((self.target / "dlc-packages/free").read_bytes(), b"dlc1")
+        self.assertFalse((self.target / "dlc-packages").exists())
 
     def test_invalid_named_rar_member_rejected(self):
         (self.assets / "raw tu").unlink()
@@ -277,7 +301,7 @@ class PortableTests(unittest.TestCase):
              patch.object(sys, "argv", ["setup_backend.py", "--root", str(self.root), "scan"]), \
              patch("builtins.print", side_effect=lambda line, **_: events.append(line)):
             self.assertEqual(0, backend.main())
-        self.assertEqual(events, ["asset update ready", "asset dlc1 ready", "asset dlc2 ready",
+        self.assertEqual(events, ["asset update ready",
                                   "disc verification", "asset game ready", "asset build missing"])
         self.runtime.assert_not_called()
         self.assertFalse(self.done.exists() or self.target.exists() or (self.root / ".launcher.lock").exists())
@@ -292,14 +316,14 @@ class PortableTests(unittest.TestCase):
         states = backend.scan_assets(self.root)
         self.assertEqual(states["game"], "multiple")
         self.assertEqual(states["update"], "invalid")
-        self.assertEqual(states["dlc1"], "multiple")
+        self.assertEqual(backend.scan_dlc(self.root)["dlc1"], "multiple")
         (self.assets / "extra.iso").unlink()
         self.iso.write_bytes(b"truncated")
         (self.assets / "other").unlink()
         (self.assets / "duplicate").unlink()
         states = backend.scan_assets(self.root)
         self.assertEqual(states["game"], "invalid")
-        self.assertEqual(states["dlc2"], "missing")
+        self.assertEqual(backend.scan_dlc(self.root)["dlc2"], "missing")
 
     def test_scan_extracted_inputs_and_existing_installs(self):
         folder = self.assets / "My Disc"
@@ -307,7 +331,7 @@ class PortableTests(unittest.TestCase):
         disc_import.import_disc(self.iso, backend.MANIFEST, folder)
         self.iso.unlink()
         (self.assets / "raw tu").rename(folder / "TU6")
-        loose = dict(game="ready", update="ready", dlc1="ready", dlc2="ready", build="missing")
+        loose = dict(game="ready", update="ready", build="missing")
         self.assertEqual(backend.scan_assets(self.root), loose)
         self.prepare()
         installed = dict.fromkeys(loose, "installed")
@@ -324,12 +348,15 @@ class PortableTests(unittest.TestCase):
         (assets / "loose.iso").write_bytes(image())
         states = backend.scan_assets(package)
         self.assertEqual(states, dict(dict.fromkeys(loose, "missing"), game="ready"))
+        (self.target / "dlc-packages").mkdir()
         (self.target / "dlc-packages/free").write_bytes(b"bad")
-        self.assertEqual(backend.scan_assets(self.root)["dlc1"], "invalid")
+        self.assertEqual(backend.scan_dlc(self.root)["dlc1"], "damaged")
+        self.assertEqual(backend.scan_assets(self.root), installed)
         for path in self.target.iterdir():
             path.rename(self.assets / path.name)
         self.target.rmdir()
-        self.assertEqual(backend.scan_assets(self.root), dict(installed, dlc1="invalid"))
+        self.assertEqual(backend.scan_assets(self.root), installed)
+        self.assertEqual(backend.scan_dlc(self.root)["dlc1"], "damaged")
 
     def test_scan_requires_reusable_module_and_overlays(self):
         import overlays
@@ -359,7 +386,7 @@ class PortableTests(unittest.TestCase):
     def test_auto_prepare_and_repeat_without_inputs(self):
         self.prepare()
         self.assertTrue(self.done.is_file())
-        self.assertEqual((self.target / "dlc-packages/four").read_bytes(), b"dlc2")
+        self.assertFalse((self.target / "dlc-packages").exists())
         self.assertEqual(self.iso.read_bytes(), image())
         self.iso.unlink()
         self.done.unlink()
@@ -458,13 +485,13 @@ class PortableTests(unittest.TestCase):
     def test_managed_data_is_independent_and_reused(self):
         data = self.root / "recompdata" / "Player 1"
         self.args.game = self.iso
-        for key in ("tu", "dlc1", "dlc2"):
-            setattr(self.args, key, self.assets / ("raw " + key))
+        self.args.tu = self.assets / "raw tu"
         with patch.dict(os.environ, RECOMPLAUNCHER_DATA=str(data)):
             self.prepare()
             marker = data / "assets" / backend.READY
             self.assertTrue(marker.is_file())
             self.assertTrue((data / "assets/.installed/default.xex").is_file())
+            self.assertFalse((data / "assets/.installed/dlc-packages").exists())
             self.assertFalse(self.done.exists())
             self.assertFalse(self.target.exists())
             self.assertEqual(backend.game_paths(self.root)[1], data)
@@ -670,12 +697,15 @@ class Contracts(unittest.TestCase):
     def test_manifests(self):
         data = json.loads((ROOT / "recomplauncher.json").read_bytes())
         release = json.loads((ROOT / "launcher/release.json").read_bytes())
-        self.assertEqual(data["repo"], release["repo"])
+        self.assertNotIn("repo", data)
+        self.assertTrue(data["settings"])
         programs = [f"Crackdown-The-Agency-Edition-{release['version']}-Linux-x86_64.AppImage",
                     "Play Crackdown.exe", "linux/recomplauncher.sh"]
         self.assertEqual(data["prepare"]["program"], programs)
         self.assertEqual(data["start"], dict(program=programs, opens="game", args=["launch"]))
         self.assertEqual([p["sha256"] for p in data["inputs"][1:]], [p[3] for p in backend.PACKS[1:]])
+        self.assertEqual([(p["id"], p.get("optional")) for p in data["inputs"] if p["role"] == "dlc"],
+                         [("dlc1", True), ("dlc2", True)])
         self.assertEqual(data["prepare"]["args"], ["prepare", "--game={input:game}", "--tu={input:update}",
                                                   "--dlc1={input:dlc1}", "--dlc2={input:dlc2}"])
         self.assertTrue(data["prepare"]["keeps_copy"])

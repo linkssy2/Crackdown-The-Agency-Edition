@@ -17,6 +17,41 @@ namespace PacificCity
             File.WriteAllText(file, "fixture");
         }
 
+        const string UpdatePath = @"title-update\596F9615\TU_16L61US_0000004000000.00000000001G1";
+
+        static void OptionalDlc(string root)
+        {
+            string source = Path.Combine(Directory.GetCurrentDirectory(), "assets");
+            string installed = Path.Combine(Runtime.InputDirectory(root), ".installed");
+            foreach (string path in new[] { "global.dff", "fullcity.dff", "fullcity_0100_EnvironmentBlocks.dff",
+                @"Streaming\global.resblock", @"Streaming\fullcity.resblock", @"Streaming\fullcity_0100_EnvironmentBlocks.resblock",
+                @"XUIFrontEnd\scene.xzp", @"crowd\crowdConcat.ccf" }) Stub(installed, path);
+            File.Copy(Path.Combine(source, "default.xex"), Path.Combine(installed, "default.xex"), true);
+            const string dlc = @"dlc-packages\4D5307DC\00000002\";
+            var packs = new[] { dlc + "AA10729E62721B4EAF674486684E31CD9B94AC4F4D",
+                                dlc + "E4DDBC100F97B6954B84E82ED807E79B5A4314C04D" };
+            Directory.CreateDirectory(Path.Combine(installed, dlc));
+            foreach (var path in packs) File.Delete(Path.Combine(installed, path));
+            Check(Runtime.Verify(root).Contains("Title Update 6"), "missing or invalid TU6 must block Play");
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(installed, UpdatePath)));
+            File.Copy(Path.Combine(source, UpdatePath), Path.Combine(installed, UpdatePath), true);
+            foreach (int mask in new[] { 0, 1, 3, 2 })
+            {
+                for (int i = 0; i < packs.Length; i++)
+                {
+                    string target = Path.Combine(installed, packs[i]);
+                    if ((mask & (1 << i)) == 0) File.Delete(target);
+                    else if (!File.Exists(target)) File.Copy(Path.Combine(source, packs[i]), target);
+                }
+                Check(Runtime.Verify(root) == null, "optional DLC blocked launch with mask " + mask);
+                if (!Runtime.Managed)
+                    Check(Runtime.StartCommand(root, false, true).FileName == Path.Combine(root, @"game\Crackdown.exe"),
+                        "Play shortcut sent a prepared game back to setup");
+            }
+            Stub(installed, packs[1]);
+            Check(Runtime.Verify(root) == null, "damaged optional pack blocked base startup");
+        }
+
         static void RecompFixture(string root, string data)
         {
             string oldMode = Environment.GetEnvironmentVariable("RECOMPLAUNCHER");
@@ -50,6 +85,9 @@ namespace PacificCity
                 Stub(data, "Crackdown.update.dll");
                 Stub(data, @"assets\.installed\default.xex");
                 Check(Runtime.Verify(root).Contains("global.dff"), "managed installed disc was ignored");
+                OptionalDlc(root);
+                Check(Runtime.DlcStart(root, "dlc1").EnvironmentVariables["RECOMPLAUNCHER_DATA"] == data,
+                    "managed DLC helper ignored the profile");
                 Stub(data, @"support\.prepare-required");
                 Check(Runtime.Verify(root).Contains("Prepare files"), "managed preparation requirement ignored");
                 Stub(data, "hdd7");
@@ -69,7 +107,9 @@ namespace PacificCity
                 }
                 var args = new[] { "prepare", "--game=" + data + "\\", "--tu=" + data + @"\update 6.zip",
                     "--dlc1=" + data + @"\free & all.rar", "--dlc2=" + data + @"\four=play" };
-                foreach (var command in new[] { args, new[] { "prepare" }, new[] { "launch" } })
+                Check(Runtime.RecompStart(root, new[] { "prepare", args[1], args[2], "--dlc1=", "--dlc2=" }).Arguments ==
+                    Runtime.RecompStart(root, new[] { "prepare", args[1], args[2] }).Arguments, "empty optional manager fields");
+                foreach (var command in new[] { args, new[] { "prepare", args[1], args[2] }, new[] { "prepare" }, new[] { "launch" } })
                 {
                     var start = Runtime.RecompStart(root + "\\", command);
                     Check(start.FileName == Path.Combine(root, @"support\payload\python\python.exe") &&
@@ -194,6 +234,11 @@ namespace PacificCity
                     "portable setup command");
                 Check(Runtime.PrepareStart(portable, true).Arguments == setup.Arguments + " --diagnostic", "opt-in setup logging");
                 var scan = Runtime.ScanStart(portable);
+                Check(Runtime.DlcStart(portable).Arguments == @"-B support\payload\setup_backend.py scan-dlc" &&
+                    Runtime.DlcStart(portable, "dlc1").Arguments == @"-B support\payload\setup_backend.py install-dlc dlc1" &&
+                    Runtime.DlcStart(portable, "dlc2", true).Arguments == @"-B support\payload\setup_backend.py verify-dlc dlc2" &&
+                    Runtime.DlcStart(portable, "dlc2", false, portable + @"\test file.zip").Arguments.EndsWith(
+                        " install-dlc dlc2 \"--file=" + portable + "\\test file.zip\""), "independent DLC helper commands");
                 Check(scan.FileName == setup.FileName && scan.WorkingDirectory == portable &&
                     scan.Arguments == @"-B support\payload\setup_backend.py scan" && scan.CreateNoWindow,
                     "read-only portable input scan");
@@ -267,6 +312,7 @@ namespace PacificCity
                 Check(Runtime.InputDirectory(portable) == assets, "loose local files must take precedence");
                 File.Delete(Path.Combine(assets, "local.iso"));
                 Stub(assets, path);
+                Stub(assets, UpdatePath);
                 Stub(assets, "default.xex");
                 Check(Runtime.InputDirectory(portable) == assets, "direct files must take precedence");
                 string last = null;
@@ -277,8 +323,10 @@ namespace PacificCity
                 Check(last == "Not installed", "mixed direct and incomplete prepared assets");
                 Stub(assets, @".installed\default.xex");
                 Stub(assets, Path.Combine(".installed", path));
+                Stub(assets, Path.Combine(".installed", UpdatePath));
                 Runtime.CheckPackages(portable, (name, state) => { last = state; });
                 Check(last == "Check size", "prepared portable assets");
+                OptionalDlc(portable);
                 Directory.CreateDirectory(Path.Combine(game, "assets"));
                 Check(Runtime.Verify(portable).Contains("hides"), "portable shadowed assets");
                 RecompFixture(portable, Path.Combine(temp, "Donn\u00e9es \u57ce\u5e02"));

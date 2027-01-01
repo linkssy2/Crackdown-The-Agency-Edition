@@ -36,11 +36,11 @@ class LaunchTests(unittest.TestCase):
         (self.root / "assets/SETUP.txt").write_text("fixture")
         self.opts = launcher.argparse.Namespace(instance=7, diagnostic=False)
         self.assets = self.base / "assets"
-        for name in (*launcher.CONTENT, "default.xex"):
+        cases = tuple((name, path, 7, hashlib.sha256(b"fixture").hexdigest()) for name, path, *_ in launcher.PACKS)
+        for name in (*launcher.CONTENT, cases[0][1], cases[1][1]):
             path = self.assets / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"fixture")
-        cases = (("test disc", "default.xex", 7, hashlib.sha256(b"fixture").hexdigest()),)
         guard = patch.object(launcher, "PACKS", cases)
         guard.start()
         self.addCleanup(guard.stop)
@@ -107,6 +107,31 @@ class LaunchTests(unittest.TestCase):
                 launcher.prepare(self.root, self.opts)
             child.assert_not_called()
 
+    def test_native_check_requires_tu6_only_and_ignores_optional_packs(self):
+        import setup_backend
+        data = self.managed_copy()
+        assets = data / "assets/.installed"
+        paths = [assets / pack[1] for pack in launcher.PACKS]
+        with patch.dict(os.environ, RECOMPLAUNCHER_DATA=str(data)), \
+                patch.object(setup_backend, "prepared_build", return_value=True), \
+                patch.object(launcher, "ROOT", self.root), patch.object(launcher, "ensure_menus"), \
+                patch.object(sys, "argv", ["launcher", "--check"]), patch.object(sys, "stdout", io.StringIO()) as output:
+            for installed in ((), (2,), (3,), (2, 3)):
+                with self.subTest(installed=installed):
+                    for i in (2, 3):
+                        if i in installed:
+                            paths[i].parent.mkdir(parents=True, exist_ok=True)
+                            paths[i].write_bytes(b"fixture")
+                        else:
+                            paths[i].unlink(missing_ok=True)
+                    self.assertEqual(launcher.main(), 0)
+            paths[2].write_bytes(b"damaged")
+            self.assertEqual(launcher.main(), 0)
+            self.assertNotIn("DLC", output.getvalue())
+            paths[1].unlink()
+            with self.assertRaisesRegex(ValueError, "Title Update 6"):
+                launcher.main()
+
     def test_managed_and_appimage_no_arguments_open_ui(self):
         for variable, flag in (("RECOMPLAUNCHER_DATA", "RECOMPLAUNCHER"), ("CRACKDOWN_DATA", "CRACKDOWN_APPIMAGE")):
             data = self.base / (variable + " first run")
@@ -140,7 +165,8 @@ class LaunchTests(unittest.TestCase):
         for target in (ui, backend):
             target.write_text(fixture)
         inputs = [f"--{name}=/test folder 雪/{name}" for name in ("game", "tu", "dlc1", "dlc2")]
-        for script, args in ((entry, []), (entry, ["prepare", *inputs]), (entry, ["prepare"]),
+        for script, args in ((entry, []), (entry, ["prepare", *inputs[:2]]), (entry, ["prepare", *inputs[:3]]),
+                             (entry, ["prepare", *inputs[:2], inputs[3]]), (entry, ["prepare", *inputs]), (entry, ["prepare"]),
                              (entry, ["launch"]), (standalone, ["launch"]), (standalone, [])):
             with self.subTest(entry=script.name, action=args[:1]):
                 result = subprocess.run(["/bin/sh", script, *args], cwd=self.base, text=True,

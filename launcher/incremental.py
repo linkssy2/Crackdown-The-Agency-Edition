@@ -13,13 +13,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from urllib.parse import urlsplit
 import zipfile
 import zlib
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from check_updates import install_asset, latest_release, release_info, update_index, version
+from check_updates import asset_response, verified_asset, install_asset, latest_release, release_info, update_index, version
 
 REPO = "linkssy2/Crackdown-The-Agency-Edition"
 PLATFORM = "Windows" if os.name == "nt" else "Linux"
@@ -47,47 +46,55 @@ def progress(value, message):
 
 @contextmanager
 def download(path, size, span=None):
-    """Accept only the requested bytes, including after the release storage redirect."""
-    host = "github.com"
+    """Accept only the requested bytes from the verified host or GitHub asset CDN."""
     headers = {"User-Agent": "AgencyEdition", "Accept-Encoding": "identity"}
     if span:
         first, count = span
         last = first + count - 1
         headers["Range"] = f"bytes={first}-{last}"
+    with asset_response(path, headers, HTTPSConnection) as response:
+        if span:
+            require(response.status == 206 and
+                    response.getheader("Content-Range") == f"bytes {first}-{last}/{size}",
+                    "The server did not return the requested range. No full download attempted.")
+        else:
+            require(response.status == 200, "Could not download the release file.")
+        require(response.length in (None, count if span else size), "Unexpected update size.")
+        yield response
+
+
+class Unavailable(ValueError):
+    """The remote transfer failed before verification."""
+
+
+def read(response, count, *, allow_eof=False):
+    try:
+        data = response.read(count)
+    except (HTTPException, OSError) as error:
+        raise Unavailable("Download interrupted. Retry the update.") from error
+    if not data and not allow_eof:
+        raise Unavailable("Incomplete download. Retry the update.")
+    return data
+
+
+def transfer(item, receive, target=None, span=None):
+    # Retry only remote failures. Never overwrite a local error or bad digest.
     for attempt in range(2):
-        client = HTTPSConnection(host, timeout=20)
         try:
-            client.request("GET", path, headers=headers)
-            response = client.getresponse()
-            if not attempt and response.status in (301, 302, 303, 307, 308):
-                target = urlsplit(response.getheader("Location", ""))
-                require(target.scheme == "https" and target.netloc in (
-                    "release-assets.githubusercontent.com", "objects.githubusercontent.com"),
-                    "Unexpected update download location.")
-                host = target.netloc
-                path = target.path + ("?" + target.query if target.query else "")
-                continue
-            if span:
-                require(response.status == 206 and
-                        response.getheader("Content-Range") == f"bytes {first}-{last}/{size}",
-                        "The server did not return the requested range. No full download attempted.")
-            else:
-                require(response.status == 200, "Could not download the release file.")
-            require(response.length in (None, count if span else size), "Unexpected update size.")
-            yield response
-            return
-        finally:
-            client.close()
+            with download(item["path"], item["size"], span) as response:
+                return receive(response)
+        except (HTTPException, Unavailable) as error:
+            if target is not None:
+                target.unlink(missing_ok=True)
+            if attempt or "mirror" not in item:
+                raise Unavailable("Download interrupted. Retry the update.") from error
+            progress(.05, "Restarting download from the other host")
+            item["path"] = item.pop("mirror")
 
 
 def asset(release, name):
-    assets = release.get("assets")
-    require(isinstance(assets, list))
-    matches = [a for a in assets if isinstance(a, dict) and a.get("name") == name
-               and a.get("state") == "uploaded"]
-    require(len(matches) == 1, f"Release file {name} unavailable. Check for updates again.")
-    item = matches[0]
-    require(type(item.get("size")) is int and item["size"] > 0)
+    item = verified_asset(release, name)
+    require(item, f"Release file {name} unavailable. Check for updates again.")
     return item
 
 
@@ -153,17 +160,24 @@ def check_required(files, platform):
 
 
 def fetch_index(release, tag, platform):
-    base = f"/{REPO}/releases/download/{tag}/"
     name = update_index(platform)
     item = asset(release, name)
     require(item["size"] <= LIMIT)
-    with download(base + name, item["size"]) as response:
-        data = response.read(item["size"] + 1)
+    def index_bytes(response):
+        data = read(response, item["size"] + 1)
+        if len(data) < item["size"]:
+            raise Unavailable("Incomplete index.")
+        return data
+    data = transfer(item, index_bytes)
     require(len(data) == item["size"] and item.get("digest") == "sha256:" + sha256(data).hexdigest(),
             "Release index failed SHA-256 verification.")
     filename, size, files = read_index(data, tag, platform)
-    require(asset(release, filename)["size"] == size)
-    return base + filename, size, files
+    expected = (f"Crackdown-The-Agency-Edition-{tag[1:]}-Windows.zip" if platform == "Windows"
+                else "Crackdown-Linux.update.bin")
+    require(filename == expected, "Unexpected platform archive in release index.")
+    archive = asset(release, filename)
+    require(archive["size"] == size)
+    return archive, files
 
 
 def local(root, name):
@@ -234,8 +248,7 @@ def unpack(response, target, row, report):
     received = written = 0
     with target.open("xb") as output:
         while received < packed:
-            block = response.read(min(128 << 10, packed - received))
-            require(block, "Incomplete download. Try again.")
+            block = read(response, min(128 << 10, packed - received))
             received += len(block)
             while block:
                 raw = inflater.decompress(block, min(LIMIT, size - written + 1))
@@ -245,11 +258,11 @@ def unpack(response, target, row, report):
                 output.write(raw)
                 block = inflater.unconsumed_tail
             report(received)
-        require(not response.read(1) and inflater.eof and written == size and value.hexdigest() == expected,
+        require(not read(response, 1, allow_eof=True) and inflater.eof and written == size and value.hexdigest() == expected,
                 f"Download verification failed for {target.name}.")
 
 
-def stage_files(stage, files, writes, url, length, platform):
+def stage_files(stage, files, writes, archive, platform):
     total = sum(files[name][3] for name in writes)
     done = 0
     for name in writes:
@@ -257,8 +270,7 @@ def stage_files(stage, files, writes, url, length, platform):
         target = stage / "new" / name
         def report(received):
             progress(.1 + .8 * (done + received) / total, "Downloading " + name)
-        with download(url, length, row[2:]) as response:
-            unpack(response, target, row, report)
+        transfer(archive, lambda response: unpack(response, target, row, report), target, row[2:])
         if platform == "Linux":
             target.chmod(0o755 if name in EXECUTABLES else 0o644)
         done += row[3]
@@ -287,19 +299,20 @@ def package_members(path, platform):
 def stage_package(stage, release, name, platform):
     item = asset(release, name)
     size = item["size"]
-    url = f"/{REPO}/releases/download/{release['tag_name']}/{name}"
     archive = stage / name
-    received, value = 0, sha256()
-    with download(url, size) as response, archive.open("xb") as output:
-        while received < size:
-            block = response.read(min(LIMIT, size - received))
-            require(block, "Incomplete package download.")
-            received += len(block)
-            value.update(block)
-            output.write(block)
-            progress(.05 + .65 * received / size, f"Downloading {platform} package")
-        require(received == size and not response.read(1) and item["digest"] == "sha256:" + value.hexdigest(),
-                "Package download failed SHA-256 verification.")
+    def receive(response):
+        received, value = 0, sha256()
+        with archive.open("xb") as output:
+            while received < size:
+                block = read(response, min(LIMIT, size - received))
+                received += len(block)
+                value.update(block)
+                output.write(block)
+                progress(.05 + .65 * received / size, f"Downloading {platform} package")
+            require(received == size and not read(response, 1, allow_eof=True) and item["digest"] == "sha256:" + value.hexdigest(),
+                    "Package download failed SHA-256 verification.")
+        return received
+    received = transfer(item, receive, archive)
 
     progress(.72, "Checking package files")
     prefix = name.removesuffix(".zip" if platform == "Windows" else ".tar.gz") + "/"
@@ -466,11 +479,14 @@ def finish(root, exclusive):
 
 
 def install(root, tag, wait_pid=0):
+    require(os.environ.get("RECOMPLAUNCHER") != "1" and not os.environ.get("RECOMPLAUNCHER_DATA"),
+            "RecompLauncher manages updates for this installation.")
+    require(os.environ.get("CRACKDOWN_APPIMAGE") != "1", "Replace the AppImage to update Crackdown.")
     progress(.01, "Checking release")
     repo, _, installed = release_info(local(root, PAYLOAD + "release.json"))
     require(repo == REPO, "Unrecognized standalone release.")
-    release = latest_release(repo)
-    require(release and (tag == "latest" or tag == release["tag_name"]) and
+    release = latest_release(repo, installed, PLATFORM)
+    require(release.get("tag_name") and (tag == "latest" or tag == release["tag_name"]) and
             version(release["tag_name"]) > installed, "No matching newer release. Check for updates again.")
     tag = release["tag_name"]
     source = install_asset(release, PLATFORM)
@@ -480,14 +496,14 @@ def install(root, tag, wait_pid=0):
     try:
         indexed = source == update_index(PLATFORM)
         if indexed:
-            url, length, files = fetch_index(release, tag, PLATFORM)
+            archive, files = fetch_index(release, tag, PLATFORM)
         else:
             files, done = stage_package(stage, release, source, PLATFORM)
         progress(.05 if indexed else .85, "Verifying installed files")
         changes = plan(root, files, PLATFORM)
         writes, obsolete, _ = changes
         if indexed:
-            done = stage_files(stage, files, writes, url, length, PLATFORM)
+            done = stage_files(stage, files, writes, archive, PLATFORM)
         identity = PAYLOAD + "release.json"
         new_release = (stage / "new" if identity in writes else root) / identity
         repo, _, target = release_info(new_release)
